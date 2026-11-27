@@ -4,6 +4,10 @@ const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
 
+const _dotenvResult = require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
+console.log('[main] dotenv:', _dotenvResult.error ? `error: ${_dotenvResult.error}` : 'loaded');
+console.log('[main] API_BASE_URL:', process.env.API_BASE_URL || '(not set)');
+
 if (process.env.NODE_ENV === 'development') {
   require('electron-reload')(__dirname, {
     electron: path.join(__dirname, '..', 'node_modules', '.bin', 'electron'),
@@ -30,6 +34,22 @@ const RENDERER_PORT = Number(process.env.RENDERER_PORT) || 5173;
 const RENDERER_BIND = '127.0.0.1';
 const RENDERER_HOST = 'localhost';
 const RENDERER_DIR  = path.join(__dirname, 'renderer');
+const API_BASE_URL  = (process.env.API_BASE_URL || 'http://localhost:8080').replace(/\/$/, '');
+
+// CSP connect-src needs just the origin (scheme+host+port) — a path in the source
+// expression restricts to that exact path, not subpaths.
+let _apiOrigin;
+try { _apiOrigin = new URL(API_BASE_URL).origin; } catch { _apiOrigin = API_BASE_URL; }
+
+const RENDERER_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  `connect-src ${_apiOrigin}`,
+  "img-src 'self' blob: data:",
+  "object-src blob:",
+  "frame-src blob:",
+].join('; ');
 
 function startRendererServer() {
   return new Promise((resolve, reject) => {
@@ -62,6 +82,7 @@ function startRendererServer() {
           '.ico':  'image/x-icon',
         };
         res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+        if (ext === '.html') res.setHeader('Content-Security-Policy', RENDERER_CSP);
         res.end(data);
       });
     });

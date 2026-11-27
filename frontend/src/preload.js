@@ -7,6 +7,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 // across restarts, so "remember me" is now implicit — log out to forget.
 contextBridge.exposeInMainWorld('electronAPI', {
 
+  // ---- Config ----
+
+  apiBaseUrl: process.env.API_BASE_URL || null,
+
+
+
   // ---- Directory browser ----
 
   selectDirectory: () => ipcRenderer.invoke('select-directory'),

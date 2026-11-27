@@ -1,8 +1,25 @@
 # Cloud Backup Server
 
-A monorepo containing the Cloud Backup service: a Go REST backend, an Electron desktop client, and a PostgreSQL database — all runnable locally with Docker Compose (or Colima on macOS).
+A monorepo containing the Cloud Backup service: a Go REST backend, an Electron desktop client, and a PostgreSQL database.
+
+The **Go backend** runs on the Pi as part of the homelab Docker Compose stack (see [homelab-infra](../homelab-infra/README.md)), accessible at `/backup/api/`. The **Electron frontend** runs on the client machine and connects to the Pi over Tailscale — it is never deployed to the Pi.
 
 ---
+
+## Homelab deployment
+
+```bash
+cd ~/services/infra
+./deploy.sh cloud-backup-server
+```
+
+The backend Dockerfile (`backend/Dockerfile`) builds for `linux/arm64`. Env file: `infra/env/cloud-backup-server.env`.
+
+> **Note:** Auth integration (OAuth 2.0 via account-manager) is planned for Step 4 of the infra build. Currently the API uses its own JWT approach.
+
+---
+
+## Local development
 
 ## Repository layout
 

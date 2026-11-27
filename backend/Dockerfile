@@ -10,7 +10,7 @@ RUN go mod download 2>/dev/null || go mod tidy
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
     -ldflags="-s -w" \
     -o /app/server \
     ./cmd/server

@@ -26,6 +26,7 @@
     "playwright": "^1.44.0"
   },
   "dependencies": {
+    "dotenv": "^17.4.2",
     "electron": "^28.2.0"
   }
 }

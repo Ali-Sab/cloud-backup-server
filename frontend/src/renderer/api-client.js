@@ -13,9 +13,9 @@
 'use strict';
 
 // BASE_URL is mutable — the Settings panel updates it without restart.
-let BASE_URL = (typeof process !== 'undefined' && process.env.API_BASE_URL)
-  ? process.env.API_BASE_URL
-  : (typeof localStorage !== 'undefined' && localStorage.getItem('settings_server_url'))
+// Priority: API_BASE_URL env var (via preload) → localStorage override → default.
+let BASE_URL = (typeof window !== 'undefined' && window.electronAPI?.apiBaseUrl)
+  || (typeof localStorage !== 'undefined' && localStorage.getItem('settings_server_url'))
   || 'http://localhost:8080';
 
 /** XSS-safe HTML escaping. Canonical definition — shared by other modules. */

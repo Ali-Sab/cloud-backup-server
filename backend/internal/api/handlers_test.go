@@ -374,7 +374,7 @@ func TestValidateRelativePath_Invalid(t *testing.T) {
 // ---- validatePassword unit tests ----
 
 func TestValidatePassword_Valid(t *testing.T) {
-	assert.NoError(t, validatePassword("pass"))       // exactly min length (4)
+	assert.NoError(t, validatePassword("pass")) // exactly min length (4)
 	assert.NoError(t, validatePassword("password"))
 	assert.NoError(t, validatePassword("C0mpl3x!Pass"))
 }
@@ -443,7 +443,9 @@ func TestPostRegister_WeakPassword(t *testing.T) {
 	assert.Contains(t, errResp.Error, "password")
 }
 
-func TestPostForgotPassword_MissingEmail(t *testing.T) {
+// The bodies are ones that a live handler rejects before it uses the nil DB,
+// so a route that still exists answers 400 and not 404.
+func TestForgotPasswordRouteRemoved(t *testing.T) {
 	r := newTestRouter()
 
 	body := strings.NewReader(`{"email":""}`)
@@ -452,10 +454,10 @@ func TestPostForgotPassword_MissingEmail(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
-func TestPostResetPassword_MissingToken(t *testing.T) {
+func TestResetPasswordRouteRemoved(t *testing.T) {
 	r := newTestRouter()
 
 	body := strings.NewReader(`{"reset_token":"","new_password":"newpassword"}`)
@@ -464,22 +466,7 @@ func TestPostResetPassword_MissingToken(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
-func TestPostResetPassword_WeakNewPassword(t *testing.T) {
-	r := newTestRouter()
-
-	body := strings.NewReader(`{"reset_token":"sometoken","new_password":"x"}`)
-	req := withAllowedOrigin(httptest.NewRequest(http.MethodPost, "/api/auth/reset-password", body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	var errResp ErrorResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
-	assert.Contains(t, errResp.Error, "password")
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 // ---- Folder endpoint validation (auth required, validation fires before DB) ----

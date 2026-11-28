@@ -37,17 +37,6 @@
       return APIClient.post('/api/auth/logout', {});
     },
 
-    forgotPassword(email) {
-      return APIClient.post('/api/auth/forgot-password', { email });
-    },
-
-    resetPassword(resetToken, newPassword) {
-      return APIClient.post('/api/auth/reset-password', {
-        reset_token: resetToken,
-        new_password: newPassword,
-      });
-    },
-
     // ---- Folders ----
 
     /** Returns { folders: [...FolderStats] } */
@@ -112,12 +101,9 @@
      * Atomically replaces the stored file list for a folder.
      * @param {number} id
      * @param {Array<{name, relative_path, is_directory, size, modified_ms}>} files
-     * @param {{ pruneDeleted?: boolean }} [opts]
      */
-    syncFolderFiles(id, files, opts) {
-      const body = { files };
-      if (opts && opts.pruneDeleted) body.prune_deleted = true;
-      return APIClient.put('/api/folders/' + id + '/sync', body);
+    syncFolderFiles(id, files) {
+      return APIClient.put('/api/folders/' + id + '/sync', { files });
     },
 
     // ---- Per-folder backups ----

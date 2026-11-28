@@ -196,20 +196,5 @@ func (h *Handler) PutSyncFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.PruneDeleted {
-		currentPaths := make([]string, 0, len(watchedFiles))
-		for _, f := range watchedFiles {
-			if !f.IsDirectory {
-				currentPaths = append(currentPaths, f.RelativePath)
-			}
-		}
-		objectKeys, pruneErr := db.PruneDeletedBackups(r.Context(), h.db, wp.ID, currentPaths)
-		if pruneErr != nil {
-			log.Printf("warn: prune deleted backups failed for folder %d: %v", wp.ID, pruneErr)
-		} else {
-			h.deleteObjectKeys(r.Context(), userID, objectKeys)
-		}
-	}
-
 	w.WriteHeader(http.StatusNoContent)
 }

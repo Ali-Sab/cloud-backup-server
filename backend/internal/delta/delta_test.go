@@ -86,14 +86,14 @@ func TestShouldDelta(t *testing.T) {
 		want    bool
 	}{
 		{"file.txt", 1024, 2, true},
-		{"file.txt", 1024, 1, false},                       // version 1 has no prior
-		{"file.txt", 1024, 11, false},                      // keyframe version (11 % 10 == 1)
-		{"file.txt", 1024, 21, false},                      // keyframe
-		{"file.txt", 1024, 12, true},                       // not a keyframe
-		{"photo.jpg", 1024, 2, false},                      // incompressible ext
-		{"archive.zip", 1024, 2, false},                    // incompressible ext
+		{"file.txt", 1024, 1, false},                        // version 1 has no prior
+		{"file.txt", 1024, 11, false},                       // keyframe version (11 % 10 == 1)
+		{"file.txt", 1024, 21, false},                       // keyframe
+		{"file.txt", 1024, 12, true},                        // not a keyframe
+		{"photo.jpg", 1024, 2, false},                       // incompressible ext
+		{"archive.zip", 1024, 2, false},                     // incompressible ext
 		{"file.txt", delta.MaxDeltaInputSize + 1, 2, false}, // too large
-		{"file.txt", delta.MaxDeltaInputSize, 2, true},     // exactly at limit — allowed
+		{"file.txt", delta.MaxDeltaInputSize, 2, true},      // exactly at limit — allowed
 	}
 	for _, c := range cases {
 		got := delta.ShouldDelta(c.path, c.size, c.version)

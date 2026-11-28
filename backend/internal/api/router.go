@@ -45,8 +45,6 @@ func newRouter(h *Handler) *chi.Mux {
 			r.Post("/register", h.PostRegister)
 			r.Post("/refresh", h.PostRefresh)
 			r.Post("/logout", h.PostLogout)
-			r.Post("/forgot-password", h.PostForgotPassword)
-			r.Post("/reset-password", h.PostResetPassword)
 		})
 
 		r.Route("/folders", func(r chi.Router) {

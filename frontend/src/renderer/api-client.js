@@ -77,7 +77,7 @@ const APIClient = {
     return resp;
   },
 
-  /** Unauthenticated POST (login, register, forgot-password, etc.). */
+  /** Unauthenticated POST (login, register). */
   async post(path, body) {
     return fetch(`${BASE_URL}${path}`, {
       method: 'POST',

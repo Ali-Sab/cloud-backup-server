@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/models"
@@ -193,46 +193,6 @@ func RevokeAllUserRefreshTokens(ctx context.Context, pool *pgxpool.Pool, userID 
 	)
 	if err != nil {
 		return fmt.Errorf("revoking all user refresh tokens: %w", err)
-	}
-	return nil
-}
-
-// ---- Password reset tokens ----
-
-// CreatePasswordResetToken inserts a new password-reset token row.
-func CreatePasswordResetToken(ctx context.Context, pool *pgxpool.Pool, userID int64, tokenHash string, expiresAt time.Time) error {
-	_, err := pool.Exec(ctx,
-		`INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
-		userID, tokenHash, expiresAt,
-	)
-	if err != nil {
-		return fmt.Errorf("creating password reset token: %w", err)
-	}
-	return nil
-}
-
-// GetPasswordResetTokenByHash returns the password-reset token matching the given hash.
-func GetPasswordResetTokenByHash(ctx context.Context, pool *pgxpool.Pool, hash string) (*models.PasswordResetToken, error) {
-	prt := &models.PasswordResetToken{}
-	err := pool.QueryRow(ctx,
-		`SELECT id, user_id, token_hash, expires_at, used, created_at
-		 FROM password_reset_tokens WHERE token_hash = $1`,
-		hash,
-	).Scan(&prt.ID, &prt.UserID, &prt.TokenHash, &prt.ExpiresAt, &prt.Used, &prt.CreatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("getting password reset token: %w", err)
-	}
-	return prt, nil
-}
-
-// MarkPasswordResetTokenUsed marks a reset token as consumed so it cannot be reused.
-func MarkPasswordResetTokenUsed(ctx context.Context, pool *pgxpool.Pool, id int64) error {
-	_, err := pool.Exec(ctx,
-		`UPDATE password_reset_tokens SET used = TRUE WHERE id = $1`,
-		id,
-	)
-	if err != nil {
-		return fmt.Errorf("marking password reset token used: %w", err)
 	}
 	return nil
 }
@@ -505,7 +465,7 @@ type FileVersion struct {
 	// DeltaBaseVersionID is non-nil when ObjectKey points to a binary delta
 	// (bsdiff patch) rather than a full copy of the file. The referenced version
 	// holds the base bytes to apply the patch against.
-	DeltaBaseVersionID    *int64    `json:"delta_base_version_id"`
+	DeltaBaseVersionID *int64 `json:"delta_base_version_id"`
 }
 
 // GetFileVersions returns all preserved versions for a file, newest first.

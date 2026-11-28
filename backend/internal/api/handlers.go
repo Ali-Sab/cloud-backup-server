@@ -26,7 +26,7 @@ var Version = "dev"
 
 // Handler holds shared dependencies for all HTTP handlers.
 type Handler struct {
-	db         *pgxpool.Pool   // may be nil in unit tests that don't touch the DB
+	db         *pgxpool.Pool // may be nil in unit tests that don't touch the DB
 	sessionSvc *session.Service
 	storage    storage.Backend // may be nil in unit tests that don't touch storage
 	bcryptCost int
@@ -72,7 +72,7 @@ const (
 	cookieAccessToken  = "access_token"
 	cookieRefreshToken = "refresh_token"
 
-	maxJSONBody        = 1 << 20              // 1 MiB
+	maxJSONBody        = 1 << 20 // 1 MiB
 	maxRelativePathLen = 1024
 	maxBackupSize      = 10 * 1024 * 1024 * 1024 // 10 GiB
 )
@@ -98,30 +98,6 @@ type LoginRequest struct {
 type RegisterRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
-}
-
-// ForgotPasswordRequest is the body expected by POST /api/auth/forgot-password.
-type ForgotPasswordRequest struct {
-	Email string `json:"email"`
-}
-
-// ForgotPasswordResponse is returned by POST /api/auth/forgot-password.
-//
-// TODO(forgot-password): the entire forgot/reset flow is under development.
-// Today it leaks account existence (404 when email unknown) and returns the
-// reset token in the response body. Before shipping, switch to an always-200
-// generic response, deliver the token via email, and remove ResetToken/DevNote
-// fields. Tracked separately — left as-is for now per product decision.
-type ForgotPasswordResponse struct {
-	Message    string `json:"message"`
-	ResetToken string `json:"reset_token,omitempty"` // DEV ONLY — see TODO above
-	DevNote    string `json:"_dev_note,omitempty"`
-}
-
-// ResetPasswordRequest is the body expected by POST /api/auth/reset-password.
-type ResetPasswordRequest struct {
-	ResetToken  string `json:"reset_token"`
-	NewPassword string `json:"new_password"`
 }
 
 // AddFolderRequest is the body expected by POST /api/folders.
@@ -176,8 +152,9 @@ type FileEntry struct {
 
 // SyncWatchedFilesRequest is the body expected by PUT /api/folders/{id}/sync.
 type SyncWatchedFilesRequest struct {
-	Files         []FileEntry `json:"files"`
-	PruneDeleted  bool        `json:"prune_deleted"`
+	Files []FileEntry `json:"files"`
+	// Ignored. The server never deletes backups because a local file is missing.
+	PruneDeleted bool `json:"prune_deleted"`
 }
 
 // WatchedFilesResponse is returned by GET /api/folders/{id}/files.
@@ -256,6 +233,7 @@ func validatePassword(p string) error {
 	}
 	return nil
 }
+
 // issueTokenPair creates a new access token and refresh token for the given user,
 // persists the refresh token hash to the database, and returns both raw tokens.
 func (h *Handler) issueTokenPair(r *http.Request, user *models.User) (accessToken, rawRefresh string, err error) {

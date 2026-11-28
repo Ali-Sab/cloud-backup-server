@@ -1,5 +1,5 @@
 /**
- * Auth UI — session check, login, register, forgot/reset password, logout.
+ * Auth UI — session check, login, register, logout.
  *
  * Cookie-only: tokens live in the Electron / browser session and attach
  * automatically. There is no client-side TokenStore, no remember-me toggle,
@@ -177,12 +177,10 @@
           <div class="form-error" id="form-error">${errorMsg ? escapeHtml(errorMsg) : ''}</div>
           <button type="submit" id="login-submit-btn">Sign In</button>
           <button type="button" id="register-btn">Create Account</button>
-          <button type="button" id="forgot-btn" class="link-btn">Forgot password?</button>
         </form>
       `;
       document.getElementById('login-form').addEventListener('submit', handleLogin);
       document.getElementById('register-btn').addEventListener('click', renderRegisterForm.bind(null, el));
-      document.getElementById('forgot-btn').addEventListener('click', renderForgotPasswordForm.bind(null, el));
       el.querySelectorAll('.password-toggle').forEach(attachPasswordToggle);
     }
 
@@ -279,127 +277,6 @@
       } catch {
         errorEl.textContent = 'Connection error — please try again.';
         setButtonLoading(submitBtn, false, 'Register');
-      }
-    }
-
-    // -- Forgot password flow ------------------------------------------------
-    // TODO(forgot-password): backend flow is under development; this UI stays
-    // as-is until the email-delivery path lands. See backend handlers.go.
-
-    function renderForgotPasswordForm(el) {
-      el.className = 'card logged-out';
-      el.innerHTML = `
-        <h2>Forgot Password</h2>
-        <p>Enter your email to receive a reset token.</p>
-        <form id="forgot-form">
-          <label>Email <input type="email" id="fp-email" required /></label>
-          <div class="form-error" id="fp-error"></div>
-          <button type="submit" id="fp-submit-btn">Send Reset Token</button>
-          <button type="button" id="back-btn">Back to Sign In</button>
-        </form>
-      `;
-      document.getElementById('forgot-form').addEventListener('submit', handleForgotPassword.bind(null, el));
-      document.getElementById('back-btn').addEventListener('click', () => renderLoginForm(el));
-    }
-
-    async function handleForgotPassword(el, e) {
-      e.preventDefault();
-      const emailInput = document.getElementById('fp-email');
-      const email      = emailInput.value.trim();
-      const errorEl    = document.getElementById('fp-error');
-      const submitBtn  = document.getElementById('fp-submit-btn');
-      errorEl.textContent = '';
-      clearFieldErrors([emailInput]);
-
-      setButtonLoading(submitBtn, true, 'Sending…');
-      try {
-        const resp = await API.forgotPassword(email);
-        if (!resp.ok) {
-          let msg = 'Request failed';
-          try { msg = (await resp.json()).error || msg; } catch {}
-          errorEl.textContent = msg;
-          markFieldError(emailInput);
-          setButtonLoading(submitBtn, false, 'Send Reset Token');
-          return;
-        }
-        const data = await resp.json();
-        renderResetPasswordForm(el, data.reset_token || '');
-      } catch {
-        errorEl.textContent = 'Connection error — please try again.';
-        setButtonLoading(submitBtn, false, 'Send Reset Token');
-      }
-    }
-
-    function renderResetPasswordForm(el, prefillToken) {
-      el.className = 'card logged-out';
-      el.innerHTML = `
-        <h2>Reset Password</h2>
-        ${prefillToken
-          ? `<p class="dev-note">Dev mode: reset token pre-filled below.<br>In production this would arrive by email.</p>`
-          : '<p>Enter the reset token from your email and choose a new password.</p>'
-        }
-        <form id="reset-form">
-          <label>
-            Reset Token
-            <input type="text" id="reset-token" value="${escapeHtml(prefillToken)}" required />
-          </label>
-          <label>
-            New Password
-            <div class="password-wrapper">
-              <input type="password" id="new-password" required />
-              <button type="button" class="password-toggle" aria-label="Show password" data-target="new-password">👁</button>
-            </div>
-          </label>
-          <label>
-            Confirm Password
-            <div class="password-wrapper">
-              <input type="password" id="confirm-password" required />
-              <button type="button" class="password-toggle" aria-label="Show password" data-target="confirm-password">👁</button>
-            </div>
-          </label>
-          <div class="form-error" id="reset-error"></div>
-          <button type="submit" id="reset-submit-btn">Reset Password</button>
-          <button type="button" id="back-btn">Back to Sign In</button>
-        </form>
-      `;
-      document.getElementById('reset-form').addEventListener('submit', handleResetPassword.bind(null, el));
-      document.getElementById('back-btn').addEventListener('click', () => renderLoginForm(el));
-      el.querySelectorAll('.password-toggle').forEach(attachPasswordToggle);
-    }
-
-    async function handleResetPassword(el, e) {
-      e.preventDefault();
-      const newPassInput  = document.getElementById('new-password');
-      const confPassInput = document.getElementById('confirm-password');
-      const resetToken    = document.getElementById('reset-token').value.trim();
-      const newPassword   = newPassInput.value;
-      const confirmPass   = confPassInput.value;
-      const errorEl       = document.getElementById('reset-error');
-      const submitBtn     = document.getElementById('reset-submit-btn');
-      errorEl.textContent = '';
-      clearFieldErrors([newPassInput, confPassInput]);
-
-      if (newPassword !== confirmPass) {
-        errorEl.textContent = 'Passwords do not match';
-        markFieldError(confPassInput);
-        return;
-      }
-
-      setButtonLoading(submitBtn, true, 'Resetting…');
-      try {
-        const resp = await API.resetPassword(resetToken, newPassword);
-        if (!resp.ok) {
-          let msg = 'Reset failed';
-          try { msg = (await resp.json()).error || msg; } catch {}
-          errorEl.textContent = msg;
-          markFieldError(newPassInput);
-          setButtonLoading(submitBtn, false, 'Reset Password');
-          return;
-        }
-        renderLoginForm(el, 'Password updated. Please sign in with your new password.');
-      } catch {
-        errorEl.textContent = 'Connection error — please try again.';
-        setButtonLoading(submitBtn, false, 'Reset Password');
       }
     }
 

@@ -77,8 +77,6 @@ The full OpenAPI 3.0 specification lives at [`backend/api/openapi.yaml`](backend
 | `POST` | `/api/auth/login` | — | Log in, receive token pair |
 | `POST` | `/api/auth/refresh` | — | Rotate refresh token, get new pair |
 | `POST` | `/api/auth/logout` | — | Revoke refresh token |
-| `POST` | `/api/auth/forgot-password` | — | Request a password reset token |
-| `POST` | `/api/auth/reset-password` | — | Reset password using reset token |
 | `GET` | `/api/files/path` | Bearer token | Get user's saved watched directory path |
 | `PUT` | `/api/files/path` | Bearer token | Set or replace the watched directory path |
 | `GET` | `/api/files/` | Bearer token | Get the last-synced file list |

@@ -21,16 +21,6 @@ type RefreshToken struct {
 	CreatedAt time.Time
 }
 
-// PasswordResetToken represents a single-use password reset token.
-type PasswordResetToken struct {
-	ID        int64
-	UserID    int64
-	TokenHash string
-	ExpiresAt time.Time
-	Used      bool
-	CreatedAt time.Time
-}
-
 // WatchedPath represents one of a user's local backup directories.
 // A user may have many watched paths (no unique constraint on user_id).
 type WatchedPath struct {

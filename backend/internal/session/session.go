@@ -19,8 +19,6 @@ const (
 	AccessTokenTTL = 5 * time.Minute
 	// RefreshTokenTTL is the lifetime of an opaque refresh token.
 	RefreshTokenTTL = 30 * 24 * time.Hour
-	// PasswordResetTokenTTL is the lifetime of a password-reset token.
-	PasswordResetTokenTTL = 1 * time.Hour
 
 	// MinPasswordLength is the minimum password length we accept.
 	// Intentionally lenient — paired with a password-strength UI hint client-side.

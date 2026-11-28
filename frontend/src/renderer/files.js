@@ -519,7 +519,7 @@ if (typeof module !== 'undefined') {
     allEntries = entries;
     renderView();
 
-    // Sync file metadata and prune cloud backups for locally-deleted files.
+    // Sync file metadata. The server never deletes backups for missing local files.
     // Include cloud-only files so the backend doesn't treat them as deleted.
     const syncFiles = entries.map(function (e) {
       return {
@@ -544,7 +544,7 @@ if (typeof module !== 'undefined') {
       }
     }
     try {
-      await window.API.syncFolderFiles(currentFolderId, syncFiles, { pruneDeleted: true });
+      await window.API.syncFolderFiles(currentFolderId, syncFiles);
     } catch {
       // Non-fatal — continue with upload.
     }

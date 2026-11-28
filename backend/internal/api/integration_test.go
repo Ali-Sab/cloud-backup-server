@@ -155,6 +155,17 @@ func setupTestServerWithStore(t *testing.T) (*httptest.Server, *memStore) {
 	return srv, store
 }
 
+// snapshotObjects returns a copy of the stored objects, keyed by object key.
+func snapshotObjects(m *memStore) map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]string, len(m.objects))
+	for k, v := range m.objects {
+		out[k] = string(v)
+	}
+	return out
+}
+
 // ---- helpers ----
 
 // newTestClient returns an http.Client with a cookie jar so auth cookies are
@@ -473,65 +484,6 @@ func TestIntegration_Logout(t *testing.T) {
 	// Logout again must still succeed (idempotent).
 	logoutResp2 := postLogout(t, client, srv.URL)
 	assert.Equal(t, http.StatusNoContent, logoutResp2.StatusCode)
-}
-
-func TestIntegration_ForgotAndResetPassword(t *testing.T) {
-	srv := setupTestServer(t)
-	defer srv.Close()
-
-	postJSON(t, srv.URL+"/api/auth/register",
-		`{"email":"henry@example.com","password":"oldpass"}`)
-
-	// Forgot password
-	fpResp := postJSON(t, srv.URL+"/api/auth/forgot-password", `{"email":"henry@example.com"}`)
-	assert.Equal(t, http.StatusOK, fpResp.StatusCode)
-
-	var fp api.ForgotPasswordResponse
-	decodeJSON(t, fpResp, &fp)
-	require.NotEmpty(t, fp.ResetToken, "dev mode must return reset_token")
-
-	// Reset password
-	resetResp := postJSON(t, srv.URL+"/api/auth/reset-password",
-		fmt.Sprintf(`{"reset_token":%q,"new_password":"newpass"}`, fp.ResetToken))
-	assert.Equal(t, http.StatusOK, resetResp.StatusCode)
-
-	// Old password must no longer work
-	resp := postJSON(t, srv.URL+"/api/auth/login", `{"email":"henry@example.com","password":"oldpass"}`)
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-
-	// New password must work
-	resp = postJSON(t, srv.URL+"/api/auth/login", `{"email":"henry@example.com","password":"newpass"}`)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-}
-
-func TestIntegration_ResetTokenSingleUse(t *testing.T) {
-	srv := setupTestServer(t)
-	defer srv.Close()
-
-	postJSON(t, srv.URL+"/api/auth/register",
-		`{"email":"iris@example.com","password":"pass"}`)
-
-	fpResp := postJSON(t, srv.URL+"/api/auth/forgot-password", `{"email":"iris@example.com"}`)
-	var fp api.ForgotPasswordResponse
-	decodeJSON(t, fpResp, &fp)
-
-	// Use it once
-	postJSON(t, srv.URL+"/api/auth/reset-password",
-		fmt.Sprintf(`{"reset_token":%q,"new_password":"newpass"}`, fp.ResetToken))
-
-	// Use it again — must fail
-	resp := postJSON(t, srv.URL+"/api/auth/reset-password",
-		fmt.Sprintf(`{"reset_token":%q,"new_password":"anotherpass"}`, fp.ResetToken))
-	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-}
-
-func TestIntegration_ForgotPasswordUnknownUser(t *testing.T) {
-	srv := setupTestServer(t)
-	defer srv.Close()
-
-	// Unknown email — dev mode returns 404 so missing accounts are easy to spot.
-	resp := postJSON(t, srv.URL+"/api/auth/forgot-password", `{"email":"nobody@example.com"}`)
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
 // ---- Folder endpoint integration tests ----
@@ -1080,33 +1032,6 @@ func TestIntegration_RefreshToken_Expired(t *testing.T) {
 	assert.Contains(t, errResp.Error, "expired")
 }
 
-func TestIntegration_ResetToken_Expired(t *testing.T) {
-	srv, _, pool := setupTestEnv(t)
-	defer srv.Close()
-
-	postJSON(t, srv.URL+"/api/auth/register", `{"email":"resetexpiry@example.com","password":"pass"}`)
-
-	var userID int64
-	err := pool.QueryRow(context.Background(),
-		`SELECT id FROM users WHERE email = $1`, "resetexpiry@example.com",
-	).Scan(&userID)
-	require.NoError(t, err)
-
-	// Insert a password-reset token that is already expired.
-	rawToken, hash, err := session.GenerateRefreshToken() // same generation logic applies
-	require.NoError(t, err)
-	expiredAt := time.Now().Add(-1 * time.Hour)
-	require.NoError(t, db.CreatePasswordResetToken(context.Background(), pool, userID, hash, expiredAt))
-
-	resp := postJSON(t, srv.URL+"/api/auth/reset-password",
-		fmt.Sprintf(`{"reset_token":%q,"new_password":"newpass"}`, rawToken))
-	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
-
-	var errResp api.ErrorResponse
-	decodeJSON(t, resp, &errResp)
-	assert.Contains(t, errResp.Error, "expired")
-}
-
 // ---- Account management tests ----
 
 func TestIntegration_RenameFolder(t *testing.T) {
@@ -1319,7 +1244,8 @@ func TestIntegration_DeleteFileBackup_OtherUserCannotDelete(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-func TestIntegration_SyncFiles_PruneDeleted(t *testing.T) {
+// Old clients still send prune_deleted. The server accepts it and deletes nothing.
+func TestIntegration_SyncFiles_PruneFlagIgnored(t *testing.T) {
 	srv, store := setupTestServerWithStore(t)
 	defer srv.Close()
 
@@ -1328,30 +1254,44 @@ func TestIntegration_SyncFiles_PruneDeleted(t *testing.T) {
 	base := folderURL(srv.URL, folderID)
 
 	// Upload two files.
-	authUpload(t, client, base+"/backup/keep.txt", []byte("keep me"))
-	authUpload(t, client, base+"/backup/delete.txt", []byte("delete me"))
-
-	store.mu.Lock()
-	countBefore := len(store.objects)
-	store.mu.Unlock()
-	require.GreaterOrEqual(t, countBefore, 2, "both files should have objects in store")
+	require.Equal(t, http.StatusOK, authUpload(t, client, base+"/backup/keep.txt", []byte("keep me")).StatusCode)
+	require.Equal(t, http.StatusOK, authUpload(t, client, base+"/backup/delete.txt", []byte("delete me")).StatusCode)
+	objectsBefore := snapshotObjects(store)
 
 	// Sync with only keep.txt present and prune_deleted=true.
 	syncBody := `{"files":[{"name":"keep.txt","relative_path":"keep.txt","is_directory":false,"size":7,"modified_ms":0}],"prune_deleted":true}`
-	req, _ := http.NewRequest(http.MethodPut, base+"/sync", bytes.NewBufferString(syncBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", testOrigin)
-	resp, err := client.Do(req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	resp := authPut(t, client, base+"/sync", syncBody)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
 
-	// download of pruned file must now return 404.
-	resp = authGet(t, client, base+"/backup/delete.txt")
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.Equal(t, objectsBefore, snapshotObjects(store), "sync must not change object storage")
 
-	// keep.txt must still be downloadable.
-	resp = authGet(t, client, base+"/backup/keep.txt")
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	// The sync itself must still replace the file listing.
+	resp = authGet(t, client, base+"/files")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var files api.WatchedFilesResponse
+	decodeJSON(t, resp, &files)
+	require.Len(t, files.Files, 1)
+	assert.Equal(t, "keep.txt", files.Files[0].RelativePath)
+
+	// Both backups must still be listed.
+	resp = authGet(t, client, base+"/backups")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var backups api.FileBackupsResponse
+	decodeJSON(t, resp, &backups)
+	paths := make([]string, 0, len(backups.Backups))
+	for _, b := range backups.Backups {
+		paths = append(paths, b.RelativePath)
+	}
+	assert.ElementsMatch(t, []string{"keep.txt", "delete.txt"}, paths)
+
+	// Both files must still download with their original bytes.
+	for name, want := range map[string]string{"keep.txt": "keep me", "delete.txt": "delete me"} {
+		resp = authGet(t, client, base+"/backup/"+name)
+		require.Equal(t, http.StatusOK, resp.StatusCode, name)
+		got, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got), name)
+	}
 }
 
 func TestIntegration_SyncFiles_NoPruneByDefault(t *testing.T) {
@@ -1785,43 +1725,41 @@ func TestIntegration_Versions_AllDeletedWhenBackupDeleted(t *testing.T) {
 	assert.Empty(t, vr2.Versions)
 }
 
-func TestIntegration_Versions_PrunedWhenFileRemovedLocally(t *testing.T) {
-	srv, _ := setupTestServerWithStore(t)
+// An empty listing is what an unreadable or disconnected folder produces.
+func TestIntegration_Versions_KeptWhenSyncListIsEmpty(t *testing.T) {
+	srv, store := setupTestServerWithStore(t)
 	defer srv.Close()
 
-	client := registerAndLogin(t, srv, "ver-prune-all@example.com", "pass")
+	client := registerAndLogin(t, srv, "ver-keep-all@example.com", "pass")
 	folderID := addFolder(t, client, srv.URL, "/watched")
 	base := folderURL(srv.URL, folderID)
 
-	authUpload(t, client, base+"/backup/gone.txt", []byte("v1"))
-	authUpload(t, client, base+"/backup/gone.txt", []byte("v2"))
+	require.Equal(t, http.StatusOK, authUpload(t, client, base+"/backup/gone.txt", []byte("v1")).StatusCode)
+	require.Equal(t, http.StatusOK, authUpload(t, client, base+"/backup/gone.txt", []byte("v2")).StatusCode)
 
 	vr := listVersions(t, client, base, "gone.txt")
 	require.Len(t, vr.Versions, 2)
+	objectsBefore := snapshotObjects(store)
 
 	// Sync with gone.txt absent and prune_deleted=true.
-	syncBody := `{"files":[],"prune_deleted":true}`
-	req, _ := http.NewRequest(http.MethodPut, base+"/sync", bytes.NewBufferString(syncBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", testOrigin)
-	syncResp, err := client.Do(req)
-	require.NoError(t, err)
+	syncResp := authPut(t, client, base+"/sync", `{"files":[],"prune_deleted":true}`)
 	require.Equal(t, http.StatusNoContent, syncResp.StatusCode)
 
-	// All version objects must be gone from storage and DB.
-	for _, v := range vr.Versions {
-		_, resp := downloadVersion(t, client, base, v.ID)
-		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.Equal(t, objectsBefore, snapshotObjects(store), "sync must not change object storage")
+	assert.Equal(t, vr.Versions, listVersions(t, client, base, "gone.txt").Versions)
+	// Versions are listed newest first.
+	for i, want := range []string{"v2", "v1"} {
+		body, resp := downloadVersion(t, client, base, vr.Versions[i].ID)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, want, string(body))
 	}
-	vr2 := listVersions(t, client, base, "gone.txt")
-	assert.Empty(t, vr2.Versions)
 }
 
-func TestIntegration_Versions_OnlyStaleVersionsPruned(t *testing.T) {
+func TestIntegration_Versions_KeptWhenSyncOmitsSomeFiles(t *testing.T) {
 	srv, _ := setupTestServerWithStore(t)
 	defer srv.Close()
 
-	client := registerAndLogin(t, srv, "ver-partial-prune@example.com", "pass")
+	client := registerAndLogin(t, srv, "ver-keep-partial@example.com", "pass")
 	folderID := addFolder(t, client, srv.URL, "/watched")
 	base := folderURL(srv.URL, folderID)
 
@@ -1830,29 +1768,19 @@ func TestIntegration_Versions_OnlyStaleVersionsPruned(t *testing.T) {
 	authUpload(t, client, base+"/backup/delete.txt", []byte("delete v1"))
 	authUpload(t, client, base+"/backup/delete.txt", []byte("delete v2"))
 
-	deleteVr := listVersions(t, client, base, "delete.txt")
-	require.Len(t, deleteVr.Versions, 2)
+	omittedVr := listVersions(t, client, base, "delete.txt")
+	require.Len(t, omittedVr.Versions, 2)
 
 	syncBody := `{"files":[{"name":"keep.txt","relative_path":"keep.txt","is_directory":false,"size":7,"modified_ms":0}],"prune_deleted":true}`
-	req, _ := http.NewRequest(http.MethodPut, base+"/sync", bytes.NewBufferString(syncBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", testOrigin)
-	syncResp, err := client.Do(req)
-	require.NoError(t, err)
+	syncResp := authPut(t, client, base+"/sync", syncBody)
 	require.Equal(t, http.StatusNoContent, syncResp.StatusCode)
 
-	// delete.txt versions must be gone.
-	for _, v := range deleteVr.Versions {
-		_, resp := downloadVersion(t, client, base, v.ID)
-		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-	}
-
-	// keep.txt versions must still exist and be downloadable.
+	assert.Equal(t, omittedVr.Versions, listVersions(t, client, base, "delete.txt").Versions)
 	keepVr := listVersions(t, client, base, "keep.txt")
 	require.Len(t, keepVr.Versions, 2, "keep.txt must retain both versions")
-	for _, v := range keepVr.Versions {
+	for _, v := range append(keepVr.Versions, omittedVr.Versions...) {
 		_, resp := downloadVersion(t, client, base, v.ID)
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "version %d", v.ID)
 	}
 }
 

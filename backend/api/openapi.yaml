@@ -23,12 +23,6 @@ info:
     Every call to `/api/auth/refresh` issues a *new* refresh token and revokes the old one.
     If a revoked refresh token is presented, all sessions for that user are immediately revoked
     (theft detection).
-
-    ### Password reset (development)
-    `/api/auth/forgot-password` currently returns `reset_token` directly in the response body
-    and returns a 404 when the email is not found (anti-enumeration is disabled).
-    Both behaviours will be reversed before production: the token will be delivered by email
-    and the response will look identical regardless of whether the email exists.
   version: 0.8.4
   license:
     name: GNU General Public License v3.0
@@ -46,7 +40,7 @@ tags:
   - name: Health
     description: Server health and readiness
   - name: Auth
-    description: Authentication, session management, and password reset
+    description: Authentication and session management
   - name: Folders
     description: Watched folder management — list, add, remove (requires auth)
   - name: Files
@@ -224,61 +218,6 @@ paths:
       responses:
         "204":
           description: Logged out (refresh token revoked)
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
-  /api/auth/forgot-password:
-    post:
-      summary: Request a password reset token
-      description: |
-        Generates a single-use password reset token (1 hour TTL).
-
-        **Development only**: anti-enumeration is disabled — a 404 is returned when the
-        email is not found. `reset_token` is returned directly in the response body.
-      operationId: forgotPassword
-      tags: [Auth]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ForgotPasswordRequest"
-      responses:
-        "200":
-          description: Reset token issued successfully
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ForgotPasswordResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          description: No account found with that email (dev only)
-
-  /api/auth/reset-password:
-    post:
-      summary: Reset password using a reset token
-      operationId: resetPassword
-      tags: [Auth]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ResetPasswordRequest"
-      responses:
-        "200":
-          description: Password updated successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    example: "Password updated successfully. Please log in again."
         "400":
           $ref: "#/components/responses/BadRequest"
 
@@ -958,38 +897,6 @@ components:
           type: string
           description: Optional — used by clients that cannot send cookies.
 
-    ForgotPasswordRequest:
-      type: object
-      required: [email]
-      properties:
-        email:
-          type: string
-          format: email
-          example: alice@example.com
-
-    ForgotPasswordResponse:
-      type: object
-      required: [message]
-      properties:
-        message:
-          type: string
-          example: "If the account exists, a reset token has been issued."
-        reset_token:
-          type: string
-          description: "DEV ONLY — will be removed when email delivery is added"
-        _dev_note:
-          type: string
-
-    ResetPasswordRequest:
-      type: object
-      required: [reset_token, new_password]
-      properties:
-        reset_token:
-          type: string
-        new_password:
-          type: string
-          format: password
-
     AddFolderRequest:
       type: object
       required: [path]
@@ -1104,10 +1011,7 @@ components:
         prune_deleted:
           type: boolean
           default: false
-          description: |
-            When `true`, cloud backups for files not present in `files` are permanently deleted
-            from object storage. Intended for use during a backup run so that locally-deleted
-            files are also removed from the cloud.
+          description: Accepted and ignored. The server never deletes backups because a local file is missing.
 
     WatchedFilesResponse:
       type: object

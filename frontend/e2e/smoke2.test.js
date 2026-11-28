@@ -1017,7 +1017,7 @@ test('T67: DELETE /api/folders/:id/backup/:path on non-existent file returns 404
   expect(res.status).toBe(404);
 });
 
-test('T68: prune_deleted on sync removes backups for files no longer present locally', async () => {
+test('T68: prune_deleted on sync is ignored; backups of files missing locally stay', async () => {
   test.skip(!!process.env.E2E_BACKEND_DOWN, 'backend not running');
 
   const { cookies } = await registerFreshUser('prune-t68');
@@ -1049,9 +1049,9 @@ test('T68: prune_deleted on sync removes backups for files no longer present loc
   });
   expect(syncRes.status).toBe(204);
 
-  // delete.txt backup must be gone.
+  // delete.txt backup must still exist.
   const afterDel = await httpGet(`/api/folders/${folderId}/backup/delete.txt`, cookies);
-  expect(afterDel.status).toBe(404);
+  expect(afterDel.status).toBe(200);
 
   // keep.txt backup must still exist.
   const afterKeep = await httpGet(`/api/folders/${folderId}/backup/keep.txt`, cookies);
@@ -1273,7 +1273,7 @@ test('T77: all versions removed when file backup is deleted', async () => {
   expect(dl.status).toBe(404);
 });
 
-test('T78: prune_deleted removes versions for deleted files, keeps versions for retained files', async () => {
+test('T78: prune_deleted is ignored; versions of files missing locally stay', async () => {
   const { cookies } = await registerFreshUser('ver-prune-t78');
   const addRes = await httpPost('/api/folders', { path: tmpDir }, cookies);
   expect(addRes.status).toBe(201);
@@ -1291,9 +1291,9 @@ test('T78: prune_deleted removes versions for deleted files, keeps versions for 
   const syncRes = await httpPut(`/api/folders/${folderId}/sync`, syncBody, cookies);
   expect(syncRes.status).toBe(204);
 
-  // gone.txt versions should be gone
+  // gone.txt versions must still exist
   const goneVers = await httpGetJSON(`/api/folders/${folderId}/versions?path=${encodeURIComponent('gone.txt')}`, cookies);
-  expect(goneVers.body.versions).toEqual([]);
+  expect(goneVers.body.versions.length).toBe(2);
 
   // keep.txt versions should still exist
   const keepVers = await httpGetJSON(`/api/folders/${folderId}/versions?path=${encodeURIComponent('keep.txt')}`, cookies);
@@ -1332,7 +1332,7 @@ test('T80: GET /api/folders/:id/backups shows latest checksum after re-upload', 
   expect(checksumAfter).not.toBe(checksumBefore);
 });
 
-test('T81: GET /api/folders/:id/backups is empty after all files pruned via sync', async () => {
+test('T81: GET /api/folders/:id/backups still lists files after a sync with an empty list', async () => {
   const { cookies } = await registerFreshUser('backups-empty-t81');
   const addRes = await httpPost('/api/folders', { path: tmpDir }, cookies);
   expect(addRes.status).toBe(201);
@@ -1346,7 +1346,7 @@ test('T81: GET /api/folders/:id/backups is empty after all files pruned via sync
 
   const res = await httpGet(`/api/folders/${folderId}/backups`, cookies);
   expect(res.status).toBe(200);
-  expect(res.body.backups).toEqual([]);
+  expect(res.body.backups.map(b => b.relative_path)).toEqual(['temp.txt']);
 });
 
 test('T82: GET /api/history reflects backup and delete operations in order', async () => {

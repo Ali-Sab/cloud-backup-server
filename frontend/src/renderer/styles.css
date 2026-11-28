@@ -270,18 +270,6 @@ input.input-error:focus {
 }
 .password-toggle:hover { color: var(--color-primary); }
 
-/* ---- Link-style button (forgot password) ---- */
-button.link-btn {
-  background: transparent;
-  border: none;
-  color: var(--color-muted);
-  font-size: 0.85rem;
-  padding: 4px 0;
-  text-decoration: underline;
-  cursor: pointer;
-}
-button.link-btn:hover { color: var(--color-primary); }
-
 /* ---- Utility ---- */
 .hidden { display: none !important; }
 

@@ -18,7 +18,6 @@ global.API = {
   login: jest.fn(),
   register: jest.fn(),
   logout: jest.fn(),
-  resetPassword: jest.fn(),
 };
 
 const { renderSessionState, passwordStrength } = require('../src/renderer/auth');

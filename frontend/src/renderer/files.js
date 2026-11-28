@@ -520,7 +520,7 @@ if (typeof module !== 'undefined') {
     renderView();
 
     // Sync file metadata. The server never deletes backups for missing local files.
-    // Include cloud-only files so the backend doesn't treat them as deleted.
+    // Include cloud-only files so they stay in the folder's synced file list.
     const syncFiles = entries.map(function (e) {
       return {
         name: e.name,

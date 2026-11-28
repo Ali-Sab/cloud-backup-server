@@ -1,0 +1,50 @@
+package store
+
+// schemaV1 is the first schema. Every row ID uses AUTOINCREMENT, so an ID is never reused.
+const schemaV1 = `
+CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, am_uid INTEGER NOT NULL UNIQUE, created_at INTEGER NOT NULL);
+CREATE INDEX users_subject ON users(subject);
+CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+token_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('web','device')), device_name TEXT NOT NULL DEFAULT '',
+am_refresh_token TEXT NOT NULL, am_checked_at INTEGER NOT NULL,
+created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE INDEX sessions_user ON sessions(user_id);
+CREATE INDEX sessions_check ON sessions(am_checked_at);
+CREATE TABLE device_grants (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+challenge TEXT NOT NULL, device_name TEXT NOT NULL, port INTEGER NOT NULL, dstate TEXT NOT NULL,
+am_refresh_token TEXT NOT NULL, am_checked_at INTEGER NOT NULL,
+approve_hash TEXT NOT NULL UNIQUE, code_hash TEXT UNIQUE, expires_at INTEGER NOT NULL);
+CREATE INDEX device_grants_user ON device_grants(user_id);
+CREATE TABLE trash (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+kind TEXT NOT NULL CHECK (kind IN ('file','version','folder','all')),
+folder_id INTEGER, file_id INTEGER, version_id INTEGER, label TEXT NOT NULL,
+deleted_at INTEGER NOT NULL, aged_ms INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX trash_user ON trash(user_id);
+CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+name TEXT NOT NULL, created_at INTEGER NOT NULL, trash_id INTEGER REFERENCES trash(id));
+CREATE INDEX folders_user ON folders(user_id);
+CREATE INDEX folders_trash ON folders(trash_id);
+CREATE TABLE blobs (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, sha256 TEXT NOT NULL,
+size INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, sha256)) WITHOUT ROWID;
+CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+path TEXT NOT NULL, current_version_id INTEGER, next_version INTEGER NOT NULL DEFAULT 1,
+last_seen_scan_id INTEGER, missing_since INTEGER, trash_id INTEGER REFERENCES trash(id));
+CREATE UNIQUE INDEX files_live_path ON files(folder_id, path) WHERE trash_id IS NULL;
+CREATE INDEX files_path ON files(folder_id, path);
+CREATE INDEX files_trash ON files(trash_id);
+CREATE TABLE versions (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+version INTEGER NOT NULL, user_id INTEGER NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+mtime_ms INTEGER NOT NULL, created_at INTEGER NOT NULL,
+restored_from_version_id INTEGER REFERENCES versions(id) ON DELETE SET NULL,
+device_name TEXT NOT NULL DEFAULT '', trash_id INTEGER REFERENCES trash(id),
+UNIQUE (file_id, version),
+FOREIGN KEY (user_id, sha256) REFERENCES blobs(user_id, sha256));
+CREATE INDEX versions_blob ON versions(user_id, sha256);
+CREATE INDEX versions_user_id ON versions(user_id, id DESC);
+CREATE INDEX versions_trash ON versions(trash_id);
+CREATE INDEX versions_restored_from ON versions(restored_from_version_id);
+CREATE TABLE scans (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+started_at INTEGER NOT NULL, finished_at INTEGER, complete INTEGER);
+`
+
+var migrations = []string{schemaV1}

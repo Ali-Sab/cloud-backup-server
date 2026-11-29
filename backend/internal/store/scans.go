@@ -135,8 +135,10 @@ func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete
 	if !complete {
 		return 0, tx.Commit()
 	}
+	// Files in a binned folder get no label, so a restore does not show them as missing.
 	res, err = tx.ExecContext(ctx, `UPDATE files SET missing_since=? WHERE folder_id=? AND trash_id IS NULL
-		AND missing_since IS NULL AND (last_seen_scan_id IS NULL OR last_seen_scan_id < ?)`, now, folderID, scanID)
+		AND missing_since IS NULL AND (last_seen_scan_id IS NULL OR last_seen_scan_id < ?)
+		AND EXISTS (SELECT 1 FROM folders WHERE id=? AND trash_id IS NULL)`, now, folderID, scanID, folderID)
 	if err != nil {
 		return 0, err
 	}

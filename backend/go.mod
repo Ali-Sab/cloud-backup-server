@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/gabstv/go-bsdiff v1.0.5
 	github.com/go-chi/chi/v5 v5.0.11
-	github.com/golang-jwt/jwt/v5 v5.2.0
+	github.com/golang-jwt/jwt/v5 v5.2.2
 	github.com/jackc/pgx/v5 v5.5.3
 	github.com/minio/minio-go/v7 v7.0.100
 	github.com/pressly/goose/v3 v3.18.0

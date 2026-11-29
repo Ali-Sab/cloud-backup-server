@@ -893,3 +893,84 @@ func TestTrashRowInUseCannotBeDeleted(t *testing.T) {
 	require.ErrorContains(t, err, "FOREIGN KEY")
 	require.Equal(t, int64(1), rowCount(t, st, "folders"))
 }
+
+// ---- Scans of binned folders and bulk purges ----
+
+func TestFinishScanInBinnedFolderLabelsNothing(t *testing.T) {
+	st, uid, fid := setup(t)
+	a := rec(t, st, uid, fid, "a.txt", "one")
+	scan := startScan(t, st, fid)
+	trashID := trashFolder(t, st, uid, fid)
+
+	require.Zero(t, finish(t, st, fid, scan, true, tick()))
+	require.False(t, missingSince(t, st, a.FileID).Valid)
+	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM scans WHERE id=? AND finished_at IS NOT NULL AND complete=1", scan),
+		"the scan is still closed")
+
+	restore(t, st, uid, trashID, "folder", "")
+	require.False(t, missingSince(t, st, a.FileID).Valid)
+}
+
+func TestFinishScanLiveFolderStillLabels(t *testing.T) {
+	st, uid, fid := setup(t)
+	a := rec(t, st, uid, fid, "a.txt", "one")
+	b := rec(t, st, uid, fid, "b.txt", "two")
+	binned := folder(t, st, uid, "binned").ID
+	trashFolder(t, st, uid, binned) // another binned folder does not stop the labels
+	scan := startScan(t, st, fid)
+	apply(t, st, uid, fid, scan, blobsOK, entry("a.txt", "one"))
+
+	require.Equal(t, int64(1), finish(t, st, fid, scan, true, tick()))
+	require.False(t, missingSince(t, st, a.FileID).Valid)
+	require.True(t, missingSince(t, st, b.FileID).Valid)
+}
+
+func TestPurgeAgedSweepsOncePerUser(t *testing.T) {
+	st, a, other := setup(t)
+	b := user(t, st, 2).ID
+	bBinned := folder(t, st, b, "binned").ID
+	bLive := folder(t, st, b, "live").ID
+	rec(t, st, b, bBinned, "x", "bee binned")
+	rec(t, st, b, bLive, "y", "bee live")
+	old := rec(t, st, a, other, "v.txt", "old")
+	rec(t, st, a, other, "v.txt", "new")
+
+	trashFolder(t, st, b, bBinned) // B holds the lowest entry ID
+	binFileThenFolder(t, st, a)
+	trashVersion(t, st, a, other, old.VersionID, "version")
+	require.NoError(t, st.AgeTrash(ctx, 90*testDay))
+
+	users, err := st.PurgeAged(ctx, 90*testDay)
+	require.NoError(t, err)
+	require.Equal(t, []int64{a, b}, users)
+	require.Zero(t, rowCount(t, st, "trash"))
+	require.Equal(t, 2, getFile(t, st, other, "v.txt").Current.Version)
+	require.Equal(t, int64(2), rowCount(t, st, "folders"))
+	require.Equal(t, int64(2), rowCount(t, st, "files"))
+	require.Equal(t, int64(2), rowCount(t, st, "versions"))
+	folders, err := st.ListFolders(ctx, b)
+	require.NoError(t, err)
+	require.Len(t, folders, 1)
+	require.Equal(t, bLive, folders[0].ID)
+	require.Equal(t, int64(1), folders[0].FileCount)
+}
+
+func TestEmptyTrashLeavesOtherUser(t *testing.T) {
+	st, a, fa := setup(t)
+	b := user(t, st, 2).ID
+	fb := folder(t, st, b, "b").ID
+	rec(t, st, a, fa, "a", "aaa")
+	rec(t, st, b, fb, "b", "bbb")
+	trashFolder(t, st, a, fa)
+	bEntry := trashFolder(t, st, b, fb)
+	bBin := listTrash(t, st, b)
+
+	require.NoError(t, st.EmptyTrash(ctx, a))
+	require.Empty(t, listTrash(t, st, a))
+	require.Equal(t, bBin, listTrash(t, st, b))
+	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM folders WHERE id=? AND trash_id=?", fb, bEntry))
+	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM files WHERE folder_id=?", fb))
+	require.Equal(t, int64(1), rowCount(t, st, "folders"))
+	restore(t, st, b, bEntry, "folder", "")
+	getFile(t, st, fb, "b")
+}

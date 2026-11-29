@@ -43,3 +43,10 @@ func (s *Store) UpsertUser(ctx context.Context, subject string, amUID, now int64
 	}
 	return u, nil
 }
+
+// UserSubject returns the current subject of a user row. ErrNotFound if there is no row.
+func (s *Store) UserSubject(ctx context.Context, userID int64) (string, error) {
+	var sub string
+	err := s.db.QueryRowContext(ctx, "SELECT subject FROM users WHERE id=?", userID).Scan(&sub)
+	return sub, notFound(err)
+}

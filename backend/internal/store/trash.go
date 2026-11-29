@@ -157,16 +157,8 @@ func (s *Store) TrashAllUserData(ctx context.Context, userID int64, now int64) (
 		return 0, err
 	}
 	// Only live folders move, so a folder already in the bin keeps its own entry.
-	res, err := tx.ExecContext(ctx, "UPDATE folders SET trash_id=? WHERE user_id=? AND trash_id IS NULL", id, userID)
-	if err != nil {
+	if err := requireAffected(tx.ExecContext(ctx, "UPDATE folders SET trash_id=? WHERE user_id=? AND trash_id IS NULL", id, userID)); err != nil {
 		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		return 0, ErrNotFound
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -373,28 +365,8 @@ func (s *Store) EmptyTrash(ctx context.Context, userID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM trash WHERE user_id=? ORDER BY id", userID)
-	if err != nil {
+	if _, err := purgeRefsTx(ctx, tx, "SELECT id, user_id FROM trash WHERE user_id=? ORDER BY id", userID); err != nil {
 		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		// A parent purge in this loop may already have swept this entry.
-		if err := purgeTx(ctx, tx, userID, id); err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -415,36 +387,10 @@ func (s *Store) PurgeAged(ctx context.Context, maxAgeMs int64) ([]int64, error) 
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, "SELECT id, user_id FROM trash WHERE aged_ms >= ? ORDER BY id", maxAgeMs)
+	users, err := purgeRefsTx(ctx, tx, "SELECT id, user_id FROM trash WHERE aged_ms >= ? ORDER BY id", maxAgeMs)
 	if err != nil {
 		return nil, err
 	}
-	type aged struct{ id, userID int64 }
-	var found []aged
-	for rows.Next() {
-		var a aged
-		if err := rows.Scan(&a.id, &a.userID); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		found = append(found, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	users := []int64{}
-	for _, a := range found {
-		// A parent purge earlier in this loop may already have swept this entry.
-		if err := purgeTx(ctx, tx, a.userID, a.id); err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, err
-		}
-		if !slices.Contains(users, a.userID) {
-			users = append(users, a.userID)
-		}
-	}
-	slices.Sort(users)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -474,6 +420,15 @@ func ConflictName(p string, when time.Time, n int) string {
 // purgeTx deletes one bin entry's rows. Cascades remove the rows below it, and the entry
 // is then swept with any child entries the cascade emptied.
 func purgeTx(ctx context.Context, tx *sql.Tx, userID, trashID int64) error {
+	if err := purgeRowsTx(ctx, tx, userID, trashID); err != nil {
+		return err
+	}
+	return sweepTx(ctx, tx, userID)
+}
+
+// purgeRowsTx deletes the rows of one bin entry. The kind lookup also checks that the entry
+// belongs to userID.
+func purgeRowsTx(ctx context.Context, tx *sql.Tx, userID, trashID int64) error {
 	var kind string
 	if err := tx.QueryRowContext(ctx, "SELECT kind FROM trash WHERE id=? AND user_id=?", trashID, userID).Scan(&kind); err != nil {
 		return notFound(err)
@@ -487,12 +442,59 @@ func purgeTx(ctx context.Context, tx *sql.Tx, userID, trashID int64) error {
 	case "version":
 		query = "DELETE FROM versions WHERE trash_id=?"
 	}
-	if _, err := tx.ExecContext(ctx, query, trashID); err != nil {
-		return err
-	}
+	_, err := tx.ExecContext(ctx, query, trashID)
+	return err
+}
+
+// sweepTx removes the user's bin entries that hold no rows any more.
+func sweepTx(ctx context.Context, tx *sql.Tx, userID int64) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM trash WHERE user_id=?
 		AND NOT EXISTS (SELECT 1 FROM folders WHERE trash_id=trash.id)
 		AND NOT EXISTS (SELECT 1 FROM files WHERE trash_id=trash.id)
 		AND NOT EXISTS (SELECT 1 FROM versions WHERE trash_id=trash.id)`, userID)
 	return err
+}
+
+type trashRef struct{ id, userID int64 }
+
+// purgeRefsTx purges the entries that query selects, then sweeps once per user after the loop,
+// so an entry emptied by a parent purge is removed at the end. It returns the users in ascending order.
+func purgeRefsTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var refs []trashRef
+	for rows.Next() {
+		var r trashRef
+		if err := rows.Scan(&r.id, &r.userID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		refs = append(refs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, r := range refs {
+		// A parent purge earlier in this loop may already have removed this entry's rows.
+		if err := purgeRowsTx(ctx, tx, r.userID, r.id); err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	users := []int64{}
+	for _, r := range refs {
+		if !slices.Contains(users, r.userID) {
+			users = append(users, r.userID)
+		}
+	}
+	slices.Sort(users)
+	for _, u := range users {
+		if err := sweepTx(ctx, tx, u); err != nil {
+			return nil, err
+		}
+	}
+	return users, nil
 }

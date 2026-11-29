@@ -1037,6 +1037,23 @@ func TestUpsertUser(t *testing.T) {
 	require.Equal(t, int64(2), rowCount(t, st, "users"))
 }
 
+func TestUserSubject(t *testing.T) {
+	st := newStore(t)
+	u := user(t, st, 1)
+	sub, err := st.UserSubject(ctx, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, "subject-1", sub)
+
+	_, err = st.UpsertUser(ctx, "renamed", 1, tick())
+	require.NoError(t, err)
+	sub, err = st.UserSubject(ctx, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, "renamed", sub)
+
+	_, err = st.UserSubject(ctx, 999)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
 // ---- Sessions ----
 
 const farFuture = int64(1) << 50

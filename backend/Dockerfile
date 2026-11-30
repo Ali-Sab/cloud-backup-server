@@ -1,29 +1,15 @@
-# ---- Build stage ----
-FROM golang:1.27.4-alpine AS builder
-
-WORKDIR /app
-
-# Copy module definition first; go mod tidy will fetch deps and generate go.sum
-COPY go.mod go.sum* ./
-# If go.sum is missing (first-time setup), tidy will create it
-RUN go mod download 2>/dev/null || go mod tidy
-
+FROM golang:1.27.4-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags="-s -w" \
-    -o /app/server \
-    ./cmd/server
-
-# ---- Runtime stage ----
-FROM alpine:3.19
-
-RUN apk --no-cache add ca-certificates tzdata
-
-WORKDIR /app
-
-COPY --from=builder /app/server .
-
-EXPOSE 8080
-
-CMD ["./server"]
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates tzdata sqlite && mkdir -p -m 700 /data && chown 1000:1000 /data
+COPY --from=build /out/server /app/server
+USER 1000:1000
+ENV DATA_DIR=/data
+EXPOSE 8085
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8085/backup/healthz || exit 1
+ENTRYPOINT ["/app/server"]

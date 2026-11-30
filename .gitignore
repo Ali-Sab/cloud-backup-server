@@ -10,14 +10,13 @@ frontend/node_modules/
 frontend/dist/
 frontend/.cache/
 
-# ---- Playwright E2E ----
-frontend/e2e-report/
-frontend/test-results/
-
 # ---- Environment ----
 .env
 *.env.local
 *.env.*.local
+
+# ---- Data (databases and blobs; owner-only) ----
+/data/
 
 # ---- Docker ----
 .docker/

@@ -1,5 +1,5 @@
-.PHONY: setup up down db-reset ps logs build \
-        test test-backend test-frontend test-integration test-e2e \
+.PHONY: setup up down ps logs build \
+        test test-backend test-backend-pi test-frontend \
         clean help
 
 # ---- Setup ---------------------------------------------------------------
@@ -14,31 +14,26 @@ setup:
 	cd frontend && npm install
 	@echo ""
 	@echo "Done! Next steps:"
-	@echo "  1. Edit .env (set a real JWT_SECRET)"
-	@echo "  2. Run 'make up' to start the services"
+	@echo "  1. Edit .env (set PUBLIC_ORIGIN, ACCOUNT_MANAGER_URL, JWT_ISSUER and both OAuth client secrets)"
+	@echo "  2. Run 'make up' to start the server"
 
 # ---- Docker Compose -------------------------------------------------------
 
-## up: rebuild backend image and start all services
+## up: create the data directory, rebuild the image and start the server
 up:
+	mkdir -p -m 700 data
 	docker compose up -d --build
-	@echo "Backend → http://localhost:$$(grep BACKEND_PORT .env 2>/dev/null | cut -d= -f2 || echo 8080)"
+	@echo "Health check: http://127.0.0.1:8085/backup/healthz"
 
 ## down: stop all services
 down:
 	docker compose down
 
-## db-reset: wipe the database volume and restart fresh
-db-reset:
-	docker compose down
-	docker volume rm cloudbackupserver_postgres_data
-	docker compose up -d --build
-
 ## ps: show running service status
 ps:
 	docker compose ps
 
-## logs: follow logs for all services (Ctrl-C to exit)
+## logs: follow the server log (Ctrl-C to exit)
 logs:
 	docker compose logs -f
 
@@ -55,26 +50,13 @@ test: test-backend test-frontend
 test-backend:
 	cd backend && go test -v -race ./...
 
+## test-backend-pi: run Go tests in a memory-limited container
+test-backend-pi:
+	docker run --rm -m 900m --oom-score-adj=1000 --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=false -v "$(CURDIR)/backend:/src" -w /src golang:1.27.4-bookworm go test -p=1 ./...
+
 ## test-frontend: run Jest tests
 test-frontend:
 	cd frontend && npm test -- --ci
-
-## test-integration: start postgres if needed, then run Go integration tests
-test-integration:
-	@echo "==> Ensuring postgres is running"
-	docker compose up -d postgres
-	@echo "==> Waiting for postgres to be healthy"
-	@until docker compose exec postgres pg_isready -U cloudbackup -d cloudbackup > /dev/null 2>&1; do sleep 1; done
-	@echo "==> Creating test database (if absent)"
-	@docker compose exec postgres psql -U cloudbackup -c "CREATE DATABASE cloudbackup_test;" 2>&1 | grep -v "already exists" || true
-	@echo "==> Running integration tests"
-	@set -a && . ./.env && set +a && \
-	cd backend && TEST_DATABASE_URL="postgres://cloudbackup:$${POSTGRES_PASSWORD:-cloudbackup_dev}@localhost:$${POSTGRES_PORT:-5432}/cloudbackup_test?sslmode=disable" go test $(if $(VERBOSE),-v,) -race -tags integration ./...
-
-## test-e2e: run Electron smoke tests (requires: make up)
-test-e2e:
-	@echo "==> Running Electron E2E smoke tests (backend must be running)"
-	cd frontend && npm run test:e2e
 
 # ---- Misc ----------------------------------------------------------------
 

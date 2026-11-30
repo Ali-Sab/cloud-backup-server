@@ -1,171 +1,125 @@
-# Development Guide
-
-## Prerequisites
-
-See [README.md](../README.md#prerequisites) for the full tool list.
+# Development
 
 ---
 
-## First-time setup
+## Setup
 
 ```bash
-git clone https://github.com/ali-sab/cloudbackupserver.git
-cd cloudbackupserver
-
-make setup
-# → copies .env.example to .env
-# → runs go mod tidy (generates go.sum)
-# → runs npm install in frontend/
-
-# Edit .env — at minimum set a real JWT_SECRET:
-openssl rand -hex 32   # copy the output into JWT_SECRET in .env
+make setup     # creates .env from .env.example, runs go mod tidy and npm install
 ```
+
+Edit `.env`. Set the sign-in values (see the README, Configuration).
 
 ---
 
-## Starting services
+## Running the server
 
 ```bash
-make up       # starts postgres + backend in Docker
-make ps       # verify both are "healthy" / "running"
-make logs     # follow combined logs
+make up        # creates data/ (mode 700), builds the image and starts the server
+make logs      # follow the server log
+make down      # stop the server
 ```
 
-### Colima (macOS)
+Check the server with `curl http://127.0.0.1:8085/backup/healthz`.
 
-```bash
-colima start --cpu 2 --memory 4   # first time, or after a reboot
-make up
-```
+### Running with a local account-manager
+
+Use these values in `.env` for a local run:
+
+| Variable | Value |
+|----------|-------|
+| `PUBLIC_ORIGIN` | `http://localhost:8085` |
+| `COOKIE_SECURE` | `false` |
+| `ACCOUNT_MANAGER_URL` | the account-manager address, for example `http://localhost:3001` |
+| `JWT_ISSUER` | the issuer of that account-manager |
+
+The OAuth redirect URI that account-manager must allow is
+`http://localhost:8085/backup/oauth/callback`.
+
+account-manager needs:
+
+- the `cloud-backup` client and the `cloud-backup-device` client, each with its secret,
+- the `uid` claim in the access token.
+
+A container needs an address that it can reach for `ACCOUNT_MANAGER_INTERNAL_URL`. Set it when
+`localhost` in the container is not the account-manager.
 
 ---
 
-## Running the frontend
+## Running the backend without Docker
+
+```bash
+cd backend
+go run ./cmd/server serve
+```
+
+Set the variables in the environment first. `DATA_DIR` defaults to `/data`. Set it to a local
+directory, for example `DATA_DIR=$PWD/../data`.
+
+---
+
+## Tests
+
+```bash
+make test-backend      # go test -race ./... (needs Go on the host)
+make test-backend-pi   # go test -p=1 in a golang container, 900 MB limit
+make test-frontend     # Jest
+make test              # both
+```
+
+The Go tests use temporary SQLite files and temporary data directories. They need no network
+beyond loopback.
+
+`make test-backend-pi` runs one package at a time (`-p=1`). Use it on a small machine.
+
+---
+
+## CI
+
+The workflow in `.github/workflows/ci.yml` runs these steps:
+
+| Job | Steps |
+|-----|-------|
+| `backend-unit` | `gofmt -l .` must print nothing; `go vet ./...`; `go test -race` with coverage |
+| `frontend-unit` | `npm ci`; `npm test -- --ci`; `ELECTRON_SKIP_BINARY_DOWNLOAD=1` is set |
+
+Run the same commands locally before you push.
+
+---
+
+## Frontend
 
 ```bash
 cd frontend
-npm start     # opens an Electron window pointing at http://localhost:8080
+npm install
+npm test -- --ci
 ```
 
-The window shows the session state. Use the Sign In / Create Account forms to authenticate.
-
-For a live-reload workflow, consider [electron-reload](https://github.com/yan-foto/electron-reload):
-
-```bash
-npm install --save-dev electron-reload
-```
-
-Then add to `src/main.js`:
-```js
-if (process.env.NODE_ENV === 'development') {
-  require('electron-reload')(__dirname);
-}
-```
+Jest tests are in `frontend/__tests__/`. The Electron app is not started in the tests. The
+`__mocks__/electron.js` file replaces Electron.
 
 ---
 
-## Running tests
-
-### Backend unit tests (no database)
-
-```bash
-make test-backend
-# or
-cd backend && go test -v -race ./...
-```
-
-### Frontend tests
-
-```bash
-make test-frontend
-# or
-cd frontend && npm test
-```
-
-### Backend integration tests
-
-Integration tests exercise the full HTTP stack against a real PostgreSQL database.
-
-```bash
-# Using the compose database
-export TEST_DATABASE_URL="postgres://cloudbackup:cloudbackup_dev@localhost:5432/cloudbackup?sslmode=disable"
-make test-integration
-```
-
-Tests skip automatically if `TEST_DATABASE_URL` is not set.
-
----
-
-## Adding a migration
-
-```bash
-# 1 — Create the SQL file (use the next sequential number)
-cat > backend/migrations/00002_add_files_table.sql <<'SQL'
--- +goose Up
--- +goose StatementBegin
-CREATE TABLE IF NOT EXISTS files (
-    id         BIGSERIAL PRIMARY KEY,
-    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    path       TEXT NOT NULL,
-    size_bytes BIGINT NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
-);
--- +goose StatementEnd
-
--- +goose Down
--- +goose StatementBegin
-DROP TABLE IF EXISTS files;
--- +goose StatementEnd
-SQL
-
-# 2 — Rebuild the backend image so the migration is embedded
-make build
-
-# 3 — Restart the backend — migration applies on startup
-make down && make up
-```
-
----
-
-## Rebuilding after code changes
-
-```bash
-make build      # rebuilds Docker images
-make down       # stop running containers
-make up         # restart with new images
-```
-
-For fast iteration on the backend without Docker:
-
-```bash
-export DATABASE_URL="postgres://cloudbackup:cloudbackup_dev@localhost:5432/cloudbackup?sslmode=disable"
-export JWT_SECRET="dev-secret"
-cd backend && go run ./cmd/server
-```
-
----
-
-## Project structure quick reference
+## Project layout
 
 ```
-backend/cmd/server/main.go       Entry point
-backend/internal/api/handlers.go HTTP handlers (add new endpoints here)
-backend/internal/api/router.go   Route registration
-backend/internal/db/db.go        Database helpers
-backend/internal/session/        JWT logic
-backend/migrations/              SQL migration files
-backend/api/openapi.yaml         OpenAPI spec (keep in sync with handlers)
-
-frontend/src/renderer/app.js     Frontend logic (CloudBackup module)
-frontend/src/main.js             Electron main process
-frontend/__tests__/              Jest tests
+backend/cmd/server/          entry point, configuration, housekeeping
+backend/internal/api/        routes and handlers (one file per area)
+backend/internal/auth/       sign-in, sessions and revocation
+backend/internal/store/      SQLite metadata, versions, scans and the bin
+backend/internal/blobstore/  blob files
+backend/internal/config/     environment reading and checks
+frontend/src/                desktop app (Electron main process and renderer)
+frontend/__tests__/          Jest tests
+docs/                        architecture, API and this guide
 ```
+
+The API contract is in [api.md](api.md). The design is in [architecture.md](architecture.md).
 
 ---
 
 ## Code style
 
-- **Go**: follow standard `gofmt` formatting; run `golangci-lint` before committing.
-- **JavaScript**: no bundler — vanilla ES2020; keep the `CloudBackup` module pure/testable.
-- **SQL**: snake_case column names; add `NOT NULL` and `DEFAULT` where appropriate.
-- **Commits**: use conventional-commit style (`feat:`, `fix:`, `docs:`, `chore:`).
+- **Go:** `gofmt` formatting. Comments say why, not what. Keep them short.
+- **JavaScript:** no bundler. Plain ES2020.
+- **Commits:** one clean commit per change, with a message that says what changed and why.

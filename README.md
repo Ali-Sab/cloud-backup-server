@@ -1,193 +1,96 @@
 # Cloud Backup Server
 
-A monorepo containing the Cloud Backup service: a Go REST backend, an Electron desktop client, and a PostgreSQL database — all runnable locally with Docker Compose (or Colima on macOS).
+Cloud Backup is one Go service. It stores file metadata in SQLite and file content in a folder of
+files on disk. Users sign in through account-manager. Explicit deletes go to a 90-day recycle bin.
+
+> **Warning:** no client works with this server yet. The desktop app and the web page come in
+> later updates.
 
 ---
 
-## Repository layout
+## Requirements
 
-```
-CloudBackupServer/
-├── backend/          Go REST API (chi, pgx, goose, JWT)
-├── frontend/         Electron desktop client
-├── docs/             Architecture, development, and API guides
-├── docker-compose.yml
-├── .env.example
-└── Makefile          Top-level convenience targets
-```
-
----
-
-## Prerequisites
-
-| Tool | Version | Notes |
-|------|---------|-------|
-| Go | ≥ 1.21 | [go.dev/dl](https://go.dev/dl/) |
-| Node.js | ≥ 18 | For Electron frontend |
-| Docker + Compose | v2 | Bundled with Docker Desktop |
-| **Colima** *(macOS only)* | latest | See below |
-
-### Colima (macOS alternative to Docker Desktop)
-
-```bash
-brew install colima docker docker-compose
-colima start --cpu 2 --memory 4
-```
-
-After that, `docker compose` works exactly as it does on Linux.
+| Tool | Notes |
+|------|-------|
+| Docker with Compose v2 | Runs the server container |
+| account-manager | Issues the sign-in tokens. It must have both OAuth clients (see below) |
+| Go 1.27 | Only for development and tests |
 
 ---
 
 ## Quick start
 
 ```bash
-# 1 — Clone and install deps
-git clone https://github.com/ali-sab/cloudbackupserver.git
-cd cloudbackupserver
-make setup          # copies .env.example → .env, runs go mod tidy, npm install
-
-# 2 — Edit .env: set a real JWT_SECRET (and any other values you want to change)
+# 1. Create .env from the example, then set the sign-in values.
+cp .env.example .env
 $EDITOR .env
 
-# 3 — Start services
-make up             # builds and starts postgres + backend via docker compose
+# 2. Create data/ and start the server.
+make up
 
-# 4 — Verify
-curl http://localhost:8080/api/health
-# → {"status":"ok","version":"0.1.0"}
-
-curl http://localhost:8080/api/session
-# → {"logged_in":false}
-
-# 5 — Run the desktop frontend (in a separate terminal)
-cd frontend && npm run dev
+# 3. Check that the server answers.
+curl http://127.0.0.1:8085/backup/healthz
+# → ok
 ```
+
+`make up` creates `data/` with mode 700, owned by the user who runs it. The container runs as uid
+1000, so `data/` must be owned by uid 1000.
+
+account-manager must issue the `uid` claim and must have both OAuth clients: `cloud-backup` for
+web sessions and `cloud-backup-device` for desktop devices. Without them, sign-in fails. If
+account-manager is down when the server starts, the server exits after a few retries.
 
 ---
 
-## API
+## Configuration
 
-The full OpenAPI 3.0 specification lives at [`backend/api/openapi.yaml`](backend/api/openapi.yaml).
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `GET` | `/api/health` | — | Health check |
-| `GET` | `/api/session` | Bearer token | Current session state |
-| `POST` | `/api/auth/register` | — | Register with email + password |
-| `POST` | `/api/auth/login` | — | Log in, receive token pair |
-| `POST` | `/api/auth/refresh` | — | Rotate refresh token, get new pair |
-| `POST` | `/api/auth/logout` | — | Revoke refresh token |
-| `GET` | `/api/files/path` | Bearer token | Get user's saved watched directory path |
-| `PUT` | `/api/files/path` | Bearer token | Set or replace the watched directory path |
-| `GET` | `/api/files/` | Bearer token | Get the last-synced file list |
-| `PUT` | `/api/files/sync` | Bearer token | Replace the stored file list (full sync) |
-
-Authentication is **cookie-only** with a two-token scheme:
-- **Access token** — short-lived JWT (5 minutes), in the HttpOnly `access_token` cookie.
-- **Refresh token** — long-lived opaque token (30 days), in the HttpOnly `refresh_token` cookie.
-
-Cookies are set with `SameSite=Strict; HttpOnly` (and `Secure` when `COOKIE_SECURE=true`).
-Mutating requests are additionally protected by an `Origin`/`Referer` allowlist
-(`ALLOWED_ORIGINS` env). There is no `Authorization: Bearer` path.
-
-### Quick examples
-
-```bash
-# Register (cookies are returned via Set-Cookie headers)
-curl -s -c /tmp/cookies.txt \
-  -H 'Origin: http://localhost:5173' \
-  -X POST http://localhost:8080/api/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"alice@example.com","password":"hunter2"}' | jq .
-
-# Authenticated session check (uses the cookie jar)
-curl -s -b /tmp/cookies.txt http://localhost:8080/api/session | jq .
-```
-
----
-
-## Database migrations
-
-Migrations are embedded in the backend binary and run automatically at startup using [goose](https://github.com/pressly/goose).
-
-Migration files live in [`backend/migrations/`](backend/migrations/).  
-To add a new migration:
-
-```bash
-cat > backend/migrations/00007_my_migration.sql <<'SQL'
--- +goose Up
--- +goose StatementBegin
-ALTER TABLE watched_files ADD COLUMN checksum TEXT;
--- +goose StatementEnd
-
--- +goose Down
--- +goose StatementBegin
-ALTER TABLE watched_files DROP COLUMN checksum;
--- +goose StatementEnd
-SQL
-```
-
-The next time the backend starts (or `make up` is run), the migration will be applied.
-
-To wipe the database and start fresh:
-
-```bash
-make db-reset
-```
-
----
-
-## Testing
-
-```bash
-# Unit tests — no database needed
-make test-backend      # Go unit tests
-make test-frontend     # Jest tests
-
-# Both at once
-make test
-
-# Integration tests — starts postgres automatically if not running
-make test-integration
-```
-
----
-
-## Environment variables
+The server reads these variables from the environment. Required variables have no default.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_URL` | *(required)* | PostgreSQL connection string |
-| `JWT_SECRET` | *(required)* | JWT signing secret — use a long random value |
-| `PORT` | `8080` | Port the backend listens on |
-| `POSTGRES_PASSWORD` | `cloudbackup_dev` | Postgres password (docker compose) |
-| `POSTGRES_PORT` | `5432` | Exposed postgres port (docker compose) |
-| `BACKEND_PORT` | `8080` | Exposed backend port (docker compose) |
-| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS / CSRF origin allowlist (comma-separated) |
-| `COOKIE_SECURE` | `false` | Set `true` in production behind HTTPS |
+| `PUBLIC_ORIGIN` | *(required)* | Public origin of the server, such as `https://backup.example`. No path and no trailing slash |
+| `ACCOUNT_MANAGER_URL` | *(required)* | account-manager base URL, as the browser sees it |
+| `ACCOUNT_MANAGER_INTERNAL_URL` | `ACCOUNT_MANAGER_URL` | account-manager base URL, as the server sees it |
+| `JWT_ISSUER` | *(required)* | Must equal the issuer of account-manager |
+| `OAUTH_CLIENT_ID` | `cloud-backup` | Web client ID |
+| `OAUTH_CLIENT_SECRET` | *(required)* | Web client secret |
+| `OAUTH_DEVICE_CLIENT_ID` | `cloud-backup-device` | Desktop client ID. Must differ from `OAUTH_CLIENT_ID` |
+| `OAUTH_DEVICE_CLIENT_SECRET` | *(required)* | Desktop client secret |
+| `ALLOWED_USERS` | *(empty)* | Comma-separated subjects that may sign in. Admins always may |
+| `COOKIE_SECURE` | `true` | Only the value `false` turns it off. Use `false` for plain http on localhost |
+| `MIN_FREE_BYTES` | `1073741824` | Bytes that must stay free after an upload |
+| `MAX_UPLOAD_BYTES` | `10737418240` | Largest accepted file |
+| `LISTEN_ADDR` | `:8085` | Listen address inside the container |
+| `DATA_DIR` | `/data` | Data directory. The image sets it |
 
-Generate a secure JWT secret:
+The server does not start with a bad value. An error names the variable and never shows its value.
+
+---
+
+## Tests
 
 ```bash
-openssl rand -hex 32
+make test-backend      # Go unit and end-to-end tests (temporary SQLite files)
+make test-backend-pi   # same, in a container with a 900 MB memory limit
+make test-frontend     # Jest tests for the desktop app
+make test              # backend and frontend
 ```
 
 ---
 
-## Useful make targets
+## Make targets
 
 ```
-make setup             Install all deps, create .env
-make up                Build and start services (docker compose)
-make down              Stop services
-make db-reset          Wipe database volume and restart fresh
+make setup             Create .env, run go mod tidy, install npm packages
+make up                Create data/, build the image and start the server
+make down              Stop the server
 make ps                Show service status
-make logs              Follow logs
-make build             Rebuild Docker images
+make logs              Follow the server log
+make build             Rebuild the image
 make test              Run all tests
-make test-backend      Go unit tests
+make test-backend      Go tests
+make test-backend-pi   Go tests in a memory-limited container
 make test-frontend     Jest tests
-make test-integration  Integration tests (starts postgres automatically)
 make clean             Remove build artefacts
 ```
 
@@ -197,10 +100,9 @@ make clean             Remove build artefacts
 
 | Doc | Description |
 |-----|-------------|
-| [docs/architecture.md](docs/architecture.md) | System design and component overview |
-| [docs/development.md](docs/development.md) | Local development workflow |
-| [docs/api.md](docs/api.md) | API reference and usage patterns |
-| [backend/api/openapi.yaml](backend/api/openapi.yaml) | Machine-readable OpenAPI 3.0 spec |
+| [docs/architecture.md](docs/architecture.md) | Storage, bin, sign-in and revocation design |
+| [docs/api.md](docs/api.md) | Routes, authentication, upload headers and errors |
+| [docs/development.md](docs/development.md) | Local development with a local account-manager |
 
 ---
 

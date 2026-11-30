@@ -2,13 +2,10 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
@@ -38,32 +35,20 @@ const (
 
 // refresh exchanges the stored AM refresh token. A rotated token comes back as newRefresh.
 func (o *OAuth) refresh(ctx context.Context, kind, amRefresh string) (newRefresh, accessToken string, res refreshResult) {
-	id, secret := o.cfg.creds(kind)
-	form := url.Values{
+	status, tok, decErr, err := o.postToken(ctx, kind, url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {amRefresh},
-		"client_id":     {id},
-		"client_secret": {secret},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.cfg.TokenURL, strings.NewReader(form.Encode()))
+	})
 	if err != nil {
 		return "", "", refreshTransient
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := o.http.Do(req)
-	if err != nil {
-		return "", "", refreshTransient
-	}
-	defer resp.Body.Close()
-	var tok tokenResponse
-	decErr := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&tok)
 
 	switch {
-	case resp.StatusCode == http.StatusOK && decErr == nil && tok.RefreshToken != "" && tok.AccessToken != "":
+	case status == http.StatusOK && decErr == nil && tok.RefreshToken != "" && tok.AccessToken != "":
 		return tok.RefreshToken, tok.AccessToken, refreshOK
-	case resp.StatusCode == http.StatusBadRequest && decErr == nil && tok.Error == "invalid_grant":
+	case status == http.StatusBadRequest && decErr == nil && tok.Error == "invalid_grant":
 		return "", "", refreshRevoked
-	case resp.StatusCode == http.StatusUnauthorized && decErr == nil && tok.Error == "invalid_client":
+	case status == http.StatusUnauthorized && decErr == nil && tok.Error == "invalid_client":
 		// A config error, not a revoked session: keep the session and try again later.
 		log.Printf("error: account-manager rejected the client credentials")
 		return "", "", refreshTransient
@@ -90,6 +75,17 @@ func (o *OAuth) due(c store.SessionCheck) bool {
 	return o.mono()-m > CheckAfter
 }
 
+// dropSession deletes a session that the AM no longer accepts and forgets its check stamp.
+// failMsg is the log text for a failed delete.
+func (o *OAuth) dropSession(ctx context.Context, id int64, failMsg string) {
+	if err := o.st.DeleteSessionByID(ctx, id); err != nil {
+		log.Printf("%s: %v", failMsg, err)
+	}
+	o.mu.Lock()
+	delete(o.sessChecked, id)
+	o.mu.Unlock()
+}
+
 // checkOne refreshes one session. The HTTP call and the DB writes each get their own timeout.
 func (o *OAuth) checkOne(ctx context.Context, c store.SessionCheck) {
 	sentWall, sentMono := o.now().UnixMilli(), o.mono()
@@ -103,12 +99,7 @@ func (o *OAuth) checkOne(ctx context.Context, c store.SessionCheck) {
 
 	switch res {
 	case refreshRevoked:
-		if err := o.st.DeleteSessionByID(dctx, c.ID); err != nil {
-			log.Printf("error: deleting revoked session failed: %v", err)
-		}
-		o.mu.Lock()
-		delete(o.sessChecked, c.ID)
-		o.mu.Unlock()
+		o.dropSession(dctx, c.ID, "error: deleting revoked session failed")
 		return
 	case refreshTransient:
 		log.Printf("warn: session check deferred")
@@ -131,12 +122,7 @@ func (o *OAuth) checkOne(ctx context.Context, c store.SessionCheck) {
 		return
 	}
 	if claims.UID != c.AMUID || !o.allowed(claims) {
-		if err := o.st.DeleteSessionByID(dctx, c.ID); err != nil {
-			log.Printf("error: deleting session failed: %v", err)
-		}
-		o.mu.Lock()
-		delete(o.sessChecked, c.ID)
-		o.mu.Unlock()
+		o.dropSession(dctx, c.ID, "error: deleting session failed")
 		return
 	}
 	// The send time is the conservative stamp: it is never later than the real check.

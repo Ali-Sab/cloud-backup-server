@@ -4,7 +4,6 @@ import (
 	"html/template"
 	"log"
 	"net/http"
-	"strconv"
 )
 
 type approvePage struct{ DeviceName, Subject, Grant string }
@@ -24,7 +23,7 @@ var approveTmpl = template.Must(template.New("approve").Parse(`<!DOCTYPE html>
 <p>Allow this desktop app to back up and restore files for {{.Subject}}?</p>
 <p>Device name:</p>
 <p><bdi>{{.DeviceName}}</bdi></p>
-<form method="post" action="/backup/oauth/device-approve">
+<form method="post" action="` + PathDeviceApprove + `">
 <input type="hidden" name="grant" value="{{.Grant}}">
 <button type="submit" name="decision" value="allow">Allow</button>
 <button type="submit" name="decision" value="deny">Deny</button>
@@ -49,7 +48,7 @@ var messageTmpl = template.Must(template.New("message").Parse(`<!DOCTYPE html>
 // approveCSP lets the approval form post back to the desktop app's loopback
 // listener. Chrome checks form-action against the redirect after the submit.
 func approveCSP(port int) string {
-	return "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' http://127.0.0.1:" + strconv.Itoa(port)
+	return "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + loopbackOrigin(port)
 }
 
 // renderMessage expects the caller to have set the page headers already.

@@ -39,7 +39,7 @@ type Config struct {
 	CookieSecure       bool
 }
 
-func (c Config) RedirectURI() string { return c.PublicOrigin + "/backup/oauth/callback" }
+func (c Config) RedirectURI() string { return c.PublicOrigin + PathCallback }
 
 // creds returns the device client for kind "device", else the web client.
 func (c Config) creds(kind string) (id, secret string) {
@@ -72,6 +72,9 @@ type OAuth struct {
 	revokeMu   sync.Mutex
 	revokedAll map[string]time.Duration // subject -> mono time of a notice that ends all sessions
 	revokedWeb map[string]time.Duration // subject -> mono time of a "logout" notice
+	// revokeSeam is a test hook, nil outside tests. It runs while revokeMu is held:
+	// "checked" after the revoke check, "created" after the row is created.
+	revokeSeam func(step string)
 }
 
 // signInCancelled is shown when a notice ended the sign-in while it was in progress.
@@ -88,6 +91,15 @@ const (
 	LoginTTL         = 10 * time.Minute // cb_login, cb_approve and pending grant
 	CodeTTL          = 2 * time.Minute  // approved device code
 	TouchEvery       = time.Hour
+)
+
+// URL paths of the app and its sign-in pages. The cookie paths and the router use them.
+const (
+	PathBase          = "/backup/"
+	PathOAuth         = PathBase + "oauth/"
+	PathStart         = PathOAuth + "start"
+	PathCallback      = PathOAuth + "callback"
+	PathDeviceApprove = PathOAuth + "device-approve"
 )
 
 var (
@@ -204,7 +216,7 @@ func (o *OAuth) Start(w http.ResponseWriter, r *http.Request) {
 		renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
 		return
 	}
-	o.setCookie(w, CookieLogin, o.signLogin(enc), "/backup/oauth/", int(LoginTTL.Seconds()))
+	o.setCookie(w, CookieLogin, o.signLogin(enc), PathOAuth, int(LoginTTL.Seconds()))
 
 	id, _ := o.cfg.creds(mode)
 	authz := url.Values{
@@ -220,24 +232,15 @@ func (o *OAuth) Start(w http.ResponseWriter, r *http.Request) {
 
 func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	pageHeaders(w)
-	o.setCookie(w, CookieLogin, "", "/backup/oauth/", -1)
+	o.setCookie(w, CookieLogin, "", PathOAuth, -1)
 	q := r.URL.Query()
 	if q.Get("error") != "" {
 		renderMessage(w, http.StatusForbidden, "Sign-in was cancelled.")
 		return
 	}
 
-	var ls loginState
-	ok := false
-	if c, err := r.Cookie(CookieLogin); err == nil {
-		// No field is used until the MAC is verified.
-		if raw, signed := o.openLogin(c.Value); signed && json.Unmarshal(raw, &ls) == nil {
-			ok = ls.S != "" && loginFieldsOK(ls) &&
-				subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(ls.S)) == 1
-		}
-	}
-	code := q.Get("code")
-	if !ok || code == "" {
+	ls, code, ok := o.loginFromRequest(r)
+	if !ok {
 		renderMessage(w, http.StatusBadRequest, "Sign-in expired. Try again.")
 		return
 	}
@@ -246,36 +249,22 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	sentWall := o.now().UnixMilli()
 	sentMono := o.mono()
 
-	id, secret := o.cfg.creds(ls.M)
-	form := url.Values{
+	status, tok, decodeErr, err := o.postToken(r.Context(), ls.M, url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {o.cfg.RedirectURI()},
 		"code_verifier": {ls.V},
-		"client_id":     {id},
-		"client_secret": {secret},
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, o.cfg.TokenURL, strings.NewReader(form.Encode()))
+	})
 	if err != nil {
 		renderMessage(w, http.StatusBadGateway, "Sign-in failed.")
 		return
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := o.http.Do(req)
-	if err != nil {
-		renderMessage(w, http.StatusBadGateway, "Sign-in failed.")
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "900")
 		renderMessage(w, http.StatusServiceUnavailable, "account-manager is limiting sign-ins. Try again in 15 minutes.")
 		return
 	}
-	var tok tokenResponse
-	if resp.StatusCode != http.StatusOK ||
-		json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&tok) != nil ||
-		tok.AccessToken == "" || tok.RefreshToken == "" {
+	if status != http.StatusOK || decodeErr != nil || tok.AccessToken == "" || tok.RefreshToken == "" {
 		renderMessage(w, http.StatusBadGateway, "Sign-in failed.")
 		return
 	}
@@ -297,65 +286,148 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// revokeMu covers the check and the create. A notice handled later finds the new row and
-	// ends it. It is never held during an AM call.
+	in := signedIn{
+		userID: u.ID, subject: claims.Subject, refreshToken: tok.RefreshToken,
+		sentWall: sentWall, sentMono: sentMono, now: now,
+	}
 	if ls.M == KindWeb {
-		raw, hash, err := NewToken()
-		if err != nil {
-			renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
-			return
-		}
-		o.revokeMu.Lock()
-		if o.revokedSince(claims.Subject, sentMono, true) {
-			o.revokeMu.Unlock()
-			renderMessage(w, http.StatusForbidden, signInCancelled)
-			return
-		}
-		s, err := o.st.CreateSession(r.Context(), u.ID, KindWeb, "", hash, tok.RefreshToken,
-			sentWall, now.UnixMilli(), now.Add(WebSessionTTL).UnixMilli())
-		if err == nil {
-			o.mu.Lock()
-			o.sessChecked[s.ID] = sentMono
-			o.mu.Unlock()
-		}
-		o.revokeMu.Unlock()
-		if err != nil {
-			renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
-			return
-		}
-		o.setCookie(w, CookieSession, raw, "/backup/", int(WebSessionTTL.Seconds()))
-		http.Redirect(w, r, "/backup/", http.StatusFound)
+		o.finishWebSignIn(w, r, in)
 		return
 	}
+	o.finishDeviceSignIn(w, r, ls, in)
+}
 
+// signedIn is a completed AM sign-in, ready to be stored.
+type signedIn struct {
+	userID                int64
+	subject, refreshToken string
+	sentWall              int64
+	sentMono              time.Duration
+	now                   time.Time
+}
+
+// loginFromRequest reads and verifies the cb_login cookie and returns the AM code. ok is false
+// unless the cookie MAC, the fields and the state all match.
+func (o *OAuth) loginFromRequest(r *http.Request) (ls loginState, code string, ok bool) {
+	q := r.URL.Query()
+	if c, err := r.Cookie(CookieLogin); err == nil {
+		// No field is used until the MAC is verified.
+		if raw, signed := o.openLogin(c.Value); signed && json.Unmarshal(raw, &ls) == nil {
+			ok = ls.S != "" && loginFieldsOK(ls) &&
+				subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(ls.S)) == 1
+		}
+	}
+	code = q.Get("code")
+	return ls, code, ok && code != ""
+}
+
+// postToken sends a form to the AM token endpoint with the client credentials of kind. The
+// body is decoded up to maxBodyBytes. err covers building and sending the request only.
+func (o *OAuth) postToken(ctx context.Context, kind string, form url.Values) (status int, tok tokenResponse, decodeErr, err error) {
+	id, secret := o.cfg.creds(kind)
+	form.Set("client_id", id)
+	form.Set("client_secret", secret)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.cfg.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, tokenResponse{}, nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := o.http.Do(req)
+	if err != nil {
+		return 0, tokenResponse{}, nil, err
+	}
+	defer resp.Body.Close()
+	decodeErr = json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&tok)
+	return resp.StatusCode, tok, decodeErr, nil
+}
+
+// finishWebSignIn stores the web session and sets its cookie. revokeMu is released before the
+// response is written.
+func (o *OAuth) finishWebSignIn(w http.ResponseWriter, r *http.Request, in signedIn) {
+	raw, hash, err := NewToken()
+	if err != nil {
+		renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
+		return
+	}
+	cancelled, err := func() (bool, error) {
+		o.revokeMu.Lock()
+		defer o.revokeMu.Unlock()
+		if o.revokedSince(in.subject, in.sentMono, true) {
+			return true, nil
+		}
+		o.seam("checked")
+		s, err := o.st.CreateSession(r.Context(), in.userID, KindWeb, "", hash, in.refreshToken,
+			in.sentWall, in.now.UnixMilli(), in.now.Add(WebSessionTTL).UnixMilli())
+		if err != nil {
+			return false, err
+		}
+		o.seam("created")
+		o.mu.Lock()
+		o.sessChecked[s.ID] = in.sentMono
+		o.mu.Unlock()
+		return false, nil
+	}()
+	if err != nil {
+		renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
+		return
+	}
+	if cancelled {
+		renderMessage(w, http.StatusForbidden, signInCancelled)
+		return
+	}
+	o.setCookie(w, CookieSession, raw, PathBase, int(WebSessionTTL.Seconds()))
+	http.Redirect(w, r, PathBase, http.StatusFound)
+}
+
+// finishDeviceSignIn stores the device grant and shows the approval page. revokeMu is released
+// before the response is written.
+func (o *OAuth) finishDeviceSignIn(w http.ResponseWriter, r *http.Request, ls loginState, in signedIn) {
 	approveRaw, approveHash, err := NewToken()
 	if err != nil {
 		renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
 		return
 	}
-	o.revokeMu.Lock()
-	if o.revokedSince(claims.Subject, sentMono, false) {
-		o.revokeMu.Unlock()
-		renderMessage(w, http.StatusForbidden, signInCancelled)
-		return
-	}
-	grantID, err := o.st.CreateDeviceGrant(r.Context(), store.DeviceGrant{
-		UserID: u.ID, Challenge: ls.C, DeviceName: ls.N, Port: ls.P, DState: ls.DS,
-		AMRefreshToken: tok.RefreshToken, AMCheckedAt: sentWall, ExpiresAt: now.Add(LoginTTL).UnixMilli(),
-	}, approveHash)
-	if err == nil {
+	cancelled, err := func() (bool, error) {
+		o.revokeMu.Lock()
+		defer o.revokeMu.Unlock()
+		if o.revokedSince(in.subject, in.sentMono, false) {
+			return true, nil
+		}
+		o.seam("checked")
+		grantID, err := o.st.CreateDeviceGrant(r.Context(), store.DeviceGrant{
+			UserID: in.userID, Challenge: ls.C, DeviceName: ls.N, Port: ls.P, DState: ls.DS,
+			AMRefreshToken: in.refreshToken, AMCheckedAt: in.sentWall, ExpiresAt: in.now.Add(LoginTTL).UnixMilli(),
+		}, approveHash)
+		if err != nil {
+			return false, err
+		}
+		o.seam("created")
 		o.mu.Lock()
-		o.grantChecked[grantID] = sentMono
+		o.grantChecked[grantID] = in.sentMono
 		o.mu.Unlock()
-	}
-	o.revokeMu.Unlock()
+		return false, nil
+	}()
 	if err != nil {
 		renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
 		return
 	}
-	o.setCookie(w, CookieApprove, approveRaw, "/backup/oauth/", int(LoginTTL.Seconds()))
-	renderApprove(w, ls.P, approvePage{DeviceName: ls.N, Subject: claims.Subject, Grant: approveGrant(approveRaw)})
+	if cancelled {
+		renderMessage(w, http.StatusForbidden, signInCancelled)
+		return
+	}
+	o.setCookie(w, CookieApprove, approveRaw, PathOAuth, int(LoginTTL.Seconds()))
+	renderApprove(w, ls.P, approvePage{DeviceName: ls.N, Subject: in.subject, Grant: approveGrant(approveRaw)})
 }
+
+// seam is a test hook. It runs while revokeMu is held and does nothing outside tests.
+func (o *OAuth) seam(step string) {
+	if o.revokeSeam != nil {
+		o.revokeSeam(step)
+	}
+}
+
+// loopbackOrigin is the origin of the desktop app's loopback listener on port.
+func loopbackOrigin(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
 
 func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 	pageHeaders(w)
@@ -369,7 +441,7 @@ func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, cookieErr := r.Cookie(CookieApprove)
-	o.setCookie(w, CookieApprove, "", "/backup/oauth/", -1)
+	o.setCookie(w, CookieApprove, "", PathOAuth, -1)
 	if cookieErr != nil || c.Value == "" {
 		renderMessage(w, http.StatusBadRequest, "Sign-in expired. Try again.")
 		return
@@ -386,7 +458,6 @@ func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	approveHash := HashToken(c.Value)
 	nowMs := o.now().UnixMilli()
-	base := "http://127.0.0.1:"
 
 	switch r.PostForm.Get("decision") {
 	case "allow":
@@ -404,7 +475,7 @@ func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 			renderMessage(w, http.StatusInternalServerError, "Sign-in failed.")
 			return
 		}
-		http.Redirect(w, r, base+strconv.Itoa(g.Port)+"/callback?"+
+		http.Redirect(w, r, loopbackOrigin(g.Port)+"/callback?"+
 			url.Values{"code": {codeRaw}, "state": {g.DState}}.Encode(), http.StatusFound)
 	case "deny":
 		g, err := o.st.DenyDeviceGrant(r.Context(), approveHash, nowMs)
@@ -419,7 +490,7 @@ func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 		o.mu.Lock()
 		delete(o.grantChecked, g.ID)
 		o.mu.Unlock()
-		http.Redirect(w, r, base+strconv.Itoa(g.Port)+"/callback?"+
+		http.Redirect(w, r, loopbackOrigin(g.Port)+"/callback?"+
 			url.Values{"error": {"access_denied"}, "state": {g.DState}}.Encode(), http.StatusFound)
 	default:
 		renderMessage(w, http.StatusBadRequest, "Invalid sign-in request.")
@@ -486,6 +557,7 @@ func (o *OAuth) redeemDevice(ctx context.Context, code, verifier string, nowMs i
 		o.forgetGrant(g.ID)
 		return http.StatusBadRequest, invalid
 	}
+	o.seam("checked")
 
 	raw, hash, err := NewToken()
 	if err != nil {
@@ -498,6 +570,7 @@ func (o *OAuth) redeemDevice(ctx context.Context, code, verifier string, nowMs i
 		o.forgetGrant(g.ID)
 		return http.StatusInternalServerError, serverErr
 	}
+	o.seam("created")
 	// Move the exchange stamp to the new session. Without one, the checker picks the session up.
 	o.mu.Lock()
 	o.sessChecked[s.ID] = m
@@ -531,7 +604,7 @@ func (o *OAuth) Logout(w http.ResponseWriter, r *http.Request) {
 	delete(o.sessChecked, p.SessionID)
 	o.mu.Unlock()
 	if p.Kind == KindWeb {
-		o.setCookie(w, CookieSession, "", "/backup/", -1)
+		o.setCookie(w, CookieSession, "", PathBase, -1)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -553,12 +626,13 @@ func (o *OAuth) Backchannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
-	// The revoke outlives a cancelled request, so the AM still sees it finish.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-	defer cancel()
 	// A sign-in holds revokeMu too, so it sees this time and this revoke together, or neither.
 	var n int64
 	o.revokeMu.Lock()
+	// Created after the lock, so waiting for it does not use up the 30 s.
+	// The revoke outlives a cancelled request, so the AM still sees it finish.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
 	if reason == "logout" {
 		o.revokedWeb[sub] = o.mono()
 		n, err = o.st.RevokeWebSessions(ctx, sub)

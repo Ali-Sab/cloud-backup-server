@@ -180,3 +180,14 @@ func (s *Store) DeleteExpired(ctx context.Context, now int64) error {
 	}
 	return tx.Commit()
 }
+
+// GetSessionByID returns an unexpired session. ErrNotFound if it is missing or expired.
+func (s *Store) GetSessionByID(ctx context.Context, id, now int64) (*Session, error) {
+	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+`
+		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.expires_at > ?`,
+		id, now))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return &sess, nil
+}

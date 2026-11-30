@@ -2,133 +2,178 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ali-sab/cloudbackupserver/backend/internal/api"
-	"github.com/ali-sab/cloudbackupserver/backend/internal/db"
-	"github.com/ali-sab/cloudbackupserver/backend/internal/session"
-	"github.com/ali-sab/cloudbackupserver/backend/internal/storage"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
+// maxTickCredit is the most bin age that one housekeeping tick can add.
+const maxTickCredit = 2 * time.Hour
+
 func main() {
-	databaseURL := mustEnv("DATABASE_URL")
-	jwtSecret := mustEnv("JWT_SECRET")
-
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+	if len(os.Args) > 1 && os.Args[1] != "serve" {
+		log.Fatalf("unknown command %q", os.Args[1])
 	}
-
-	// Tighten CORS / CSRF allowlist. Defaults to http://localhost:5173 (dev).
-	if origins := os.Getenv("ALLOWED_ORIGINS"); origins != "" {
-		api.SetAllowedOrigins(origins)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Getenv); err != nil {
+		log.Fatal(err)
 	}
-
-	// COOKIE_SECURE flips Set-Cookie's Secure flag; must be true behind HTTPS.
-	api.SetSecureCookies(os.Getenv("COOKIE_SECURE") == "true")
-
-	log.Println("Running database migrations...")
-	if err := db.RunMigrations(databaseURL); err != nil {
-		log.Fatalf("Migration failed: %v", err)
-	}
-	log.Println("Migrations complete")
-
-	ctx := context.Background()
-	pool, err := db.Connect(ctx, databaseURL)
-	if err != nil {
-		log.Fatalf("Database connection failed: %v", err)
-	}
-	defer pool.Close()
-
-	store, err := storage.New(
-		mustEnv("MINIO_ENDPOINT"),
-		mustEnv("MINIO_ACCESS_KEY"),
-		mustEnv("MINIO_SECRET_KEY"),
-		mustEnv("MINIO_BUCKET"),
-		os.Getenv("MINIO_USE_SSL") == "true",
-	)
-	if err != nil {
-		log.Fatalf("Storage init failed: %v", err)
-	}
-
-	sessionSvc := session.NewService(jwtSecret)
-	router := api.NewRouter(pool, sessionSvc, store)
-
-	// ReadTimeout is intentionally omitted: upload handlers stream multi-GiB bodies and must not
-	// be interrupted mid-transfer. ReadHeaderTimeout guards against slow-header attacks, and each
-	// handler wraps its body with MaxBytesReader to enforce size limits.
-	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           router,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-
-	// Periodic cleanup of expired refresh tokens. Runs once at startup, then hourly.
-	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
-	defer cancelCleanup()
-	go runRefreshCleanup(cleanupCtx, pool)
-
-	serverErr := make(chan error, 1)
-	go func() {
-		log.Printf("Server listening on :%s", port)
-		serverErr <- srv.ListenAndServe()
-	}()
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-serverErr:
-		log.Fatalf("Server error: %v", err)
-	case sig := <-quit:
-		log.Printf("Received %v — shutting down gracefully...", sig)
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Graceful shutdown failed: %v", err)
-	}
-	log.Println("Server stopped")
 }
 
-func runRefreshCleanup(ctx context.Context, pool *pgxpool.Pool) {
-	tick := func() {
-		n, err := db.CleanupExpiredRefreshTokens(ctx, pool, 7*24*time.Hour)
+// run serves until ctx is done.
+func run(ctx context.Context, getenv func(string) string) error {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return err
+	}
+	if err := prepareDataDir(cfg.DataDir); err != nil {
+		return err
+	}
+
+	st, err := store.Open(filepath.Join(cfg.DataDir, "db.sqlite"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	bs, err := blobstore.New(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	if st.IsNew() {
+		empty, err := bs.IsEmpty()
 		if err != nil {
-			log.Printf("warn: refresh token cleanup failed: %v", err)
-			return
+			return fmt.Errorf("check blob directory: %s", blobstore.ErrorText(err))
 		}
-		if n > 0 {
-			log.Printf("info: cleaned up %d expired refresh tokens", n)
+		if !empty {
+			log.Printf("WARNING: blob files exist but the database is new. Restore the latest snapshot from /data/snapshots before backing up (see docs/architecture.md, Recovery). The server will not delete these files.")
 		}
 	}
-	tick()
-	t := time.NewTicker(1 * time.Hour)
-	defer t.Stop()
+
+	keys, err := auth.NewJWKSProvider(cfg.AccountManagerInternalURL+"/.well-known/jwks.json", 10, 3*time.Second)
+	if err != nil {
+		return err
+	}
+	oa := auth.New(auth.Config{
+		PublicOrigin:       cfg.PublicOrigin,
+		AuthorizeURL:       cfg.AccountManagerURL + "/authorize",
+		TokenURL:           cfg.AccountManagerInternalURL + "/token",
+		Issuer:             cfg.JWTIssuer,
+		ClientID:           cfg.OAuthClientID,
+		ClientSecret:       cfg.OAuthClientSecret,
+		DeviceClientID:     cfg.OAuthDeviceClientID,
+		DeviceClientSecret: cfg.OAuthDeviceClientSecret,
+		AllowedUsers:       cfg.AllowedUsers,
+		CookieSecure:       cfg.CookieSecure,
+	}, st, keys)
+	if err := oa.Prepare(ctx); err != nil {
+		return err
+	}
+	s := api.New(cfg, st, bs, oa)
+
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return err
+	}
+
+	bgCtx, cancelBG := context.WithCancel(ctx)
+	checkerDone := make(chan struct{})
+	go func() {
+		defer close(checkerDone)
+		oa.RunSessionChecks(bgCtx)
+	}()
+	houseDone := make(chan struct{})
+	go func() {
+		defer close(houseDone)
+		housekeeping(bgCtx, st, s)
+	}()
+
+	// No read or write timeout, because uploads and downloads stream.
+	srv := &http.Server{Handler: s.Routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+	log.Printf("listening on %s", ln.Addr())
+
+	var serve error
+	select {
+	case <-ctx.Done():
+	case serve = <-serveErr:
+	}
+
+	cancelBG()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("error: shutdown: %v", err)
+		_ = srv.Close()
+	}
+	<-checkerDone
+	<-houseDone
+	if serve != nil && !errors.Is(serve, http.ErrServerClosed) {
+		return serve
+	}
+	return nil
+}
+
+// prepareDataDir makes the data directory owner-only, and new files owner-only too.
+func prepareDataDir(dir string) error {
+	setUmask()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// housekeeping runs every hour until ctx is done. Bin age follows the server running time.
+func housekeeping(ctx context.Context, st *store.Store, s *api.Server) {
+	lastTick := time.Now()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			tick()
+		case <-ticker.C:
+		}
+		elapsed := time.Since(lastTick)
+		lastTick = time.Now()
+
+		if err := st.DeleteExpired(ctx, time.Now().UnixMilli()); err != nil {
+			log.Printf("error: delete expired sessions: %v", err)
+		}
+		users, err := binTick(ctx, st, elapsed)
+		if err != nil {
+			log.Printf("error: bin tick: %v", err)
+			continue
+		}
+		for _, u := range users {
+			s.GCBlobs(ctx, u)
+		}
+		if len(users) > 0 {
+			log.Printf("info: bin purge removed entries for %d users", len(users))
 		}
 	}
 }
 
-func mustEnv(key string) string {
-	val := os.Getenv(key)
-	if val == "" {
-		log.Fatalf("Required environment variable %s is not set", key)
+// binTick adds elapsed (at most maxTickCredit) to every bin entry, purges old ones and returns the affected user IDs.
+func binTick(ctx context.Context, st *store.Store, elapsed time.Duration) ([]int64, error) {
+	elapsed = min(max(elapsed, 0), maxTickCredit)
+	if err := st.AgeTrash(ctx, elapsed.Milliseconds()); err != nil {
+		return nil, err
 	}
-	return val
+	return st.PurgeAged(ctx, (api.BinRetention + maxTickCredit).Milliseconds())
 }

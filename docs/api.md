@@ -1,181 +1,278 @@
-# API Reference
+# API
 
-The authoritative machine-readable spec is [`backend/api/openapi.yaml`](../backend/api/openapi.yaml).  
-This document provides human-friendly usage notes and `curl` examples.
-
-Base URL (local development): `http://localhost:8080`
+Base URL on the local machine: `http://127.0.0.1:8085`. All paths start with `/backup`.
 
 ---
 
 ## Authentication
 
-All protected endpoints use **Bearer token** authentication:
+Two kinds of credentials work on the API routes:
 
-```
-Authorization: Bearer <jwt>
-```
+- **Bearer token** (desktop app). Send `Authorization: Bearer <token>`. The token comes from the
+  device sign-in flow.
+- **Session cookie** (web page). The `cb_session` cookie is set by the web sign-in.
 
-Tokens are issued by `/api/auth/login` and `/api/auth/register`.  
-They expire after **24 hours** and use HS256 signing.
+**Origin rule for cookies.** A request that uses the cookie and that is not `GET` or `HEAD` must
+send an `Origin` header equal to `PUBLIC_ORIGIN`. Otherwise the server answers 403.
+A bearer request does not need this header.
 
----
+A session whose last account-manager check is too old answers 503 `auth_check_unavailable`.
 
-## Endpoints
-
-### `GET /api/health`
-
-Returns the server health status. No authentication required.
-
-**Response 200**
-```json
-{
-  "status": "ok",
-  "version": "0.1.0"
-}
-```
+A change (upload, PUT, POST, PATCH or DELETE) checks its session again just before it is saved.
+If the session has ended, the change answers 401 `authentication required`. If its check has
+gone stale, it answers 503 `auth_check_unavailable`. In both cases the change is not saved.
 
 ---
 
-### `GET /api/session`
+## Routes
 
-Returns the current session state. Always returns `200` — missing or invalid tokens produce `logged_in: false` rather than an error.
+Session means a bearer token or a valid cookie.
 
-**Without token**
-```bash
-curl http://localhost:8080/api/session
-```
-```json
-{ "logged_in": false }
-```
+| Method and path | Auth | Input | Success |
+|-----------------|------|-------|---------|
+| GET `/backup/healthz` | none | | 200 `ok` |
+| GET `/backup/oauth/start` | none | query | 302 to account-manager |
+| GET `/backup/oauth/callback` | none | query | 302 to `/backup/` for a web sign-in. A desktop sign-in shows an approval page |
+| POST `/backup/oauth/device-approve` | approval cookie | form | 302 to the desktop loopback |
+| POST `/backup/api/device/token` | none | `{code, code_verifier}` | `{token, session_id, subject, device_name}` |
+| POST `/backup/api/auth/backchannel-logout` | logout token | form | 200 |
+| GET `/backup/api/session` | session | | `{subject, kind, device_name, session_id}` |
+| POST `/backup/api/auth/logout` | session | | 204 |
+| GET `/backup/api/devices` | session | | `{devices}` |
+| DELETE `/backup/api/devices/{sessionID}` | session | | 204 |
+| GET `/backup/api/folders` | session | | `{folders}` |
+| POST `/backup/api/folders` | session | `{name}` | 201 folder |
+| PATCH `/backup/api/folders/{id}` | session | `{name}` | 204 |
+| DELETE `/backup/api/folders/{id}` | session | `{confirm_name}` | 200 `{trash_id, kind}` |
+| GET `/backup/api/folders/{id}/tree` | session | `?dir=` | `{dir, entries, truncated}` |
+| GET `/backup/api/folders/{id}/files` | session | `?after=&limit=` | `{files, next_after}` |
+| GET `/backup/api/folders/{id}/search` | session | `?q=&limit=` | `{files}` |
+| GET `/backup/api/folders/{id}/file` | session | `?path=` | `{file, versions}` |
+| DELETE `/backup/api/folders/{id}/file` | session | `?path=` | 200 `{trash_id, kind}` |
+| GET, HEAD `/backup/api/folders/{id}/file/content` | session | `?path=&version_id=` | file bytes |
+| PUT `/backup/api/folders/{id}/file/content` | session | `?path=&scan_id=`, headers, body | 200 upload result |
+| DELETE `/backup/api/folders/{id}/versions/{versionID}` | session | | 200 `{trash_id, kind}` |
+| POST `/backup/api/folders/{id}/scans` | session | | 201 `{scan_id}` |
+| POST `/backup/api/folders/{id}/scans/{scanID}/entries` | session | `{entries}` | 200 `{results}` |
+| POST `/backup/api/folders/{id}/scans/{scanID}/finish` | session | `{complete}` | 200 `{missing}` |
+| GET `/backup/api/history` | session | `?folder_id=&before_id=&limit=` | `{items}` |
+| DELETE `/backup/api/account/data` | session | `{confirm}` | 200 `{trash_id, kind}` |
+| GET `/backup/api/bin` | session | | `{items, total_size}` |
+| POST `/backup/api/bin/{id}/restore` | session | | 200 `{kind, path}` |
+| DELETE `/backup/api/bin/{id}` | session | | 204 |
+| DELETE `/backup/api/bin` | session | `{confirm}` | 204 |
 
-**With valid token**
-```bash
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/session
-```
-```json
-{
-  "logged_in": true,
-  "user": {
-    "id": 1,
-    "username": "alice",
-    "email": "alice@example.com"
-  }
-}
-```
-
----
-
-### `POST /api/auth/register`
-
-Creates a new user account and returns a JWT.
-
-**Request body**
-```json
-{
-  "username": "alice",
-  "email": "alice@example.com",
-  "password": "hunter2"
-}
-```
-
-**Response 201**
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "user": {
-    "id": 1,
-    "username": "alice",
-    "email": "alice@example.com"
-  }
-}
-```
-
-**Error responses**
-
-| Status | Reason |
-|--------|--------|
-| `400` | Missing or invalid fields |
-| `409` | Username or email already in use |
-
-**Example**
-```bash
-curl -s -X POST http://localhost:8080/api/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"alice","email":"alice@example.com","password":"hunter2"}' | jq .
-```
+The `/backup/oauth/*` pages are for people. The other routes return JSON. Every JSON response has
+`Cache-Control: no-store`.
 
 ---
 
-### `POST /api/auth/login`
+## Folders
 
-Authenticates an existing user and returns a JWT.
-
-**Request body**
-```json
-{
-  "username": "alice",
-  "password": "hunter2"
-}
-```
-
-**Response 200**
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "user": {
-    "id": 1,
-    "username": "alice",
-    "email": "alice@example.com"
-  }
-}
-```
-
-**Error responses**
-
-| Status | Reason |
-|--------|--------|
-| `400` | Missing username or password |
-| `401` | Wrong username or password |
-
-**Example**
-```bash
-TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"alice","password":"hunter2"}' | jq -r .token)
-
-echo "Token: $TOKEN"
-```
+- `name` is trimmed. It must be 1 to 100 characters.
+- `DELETE` a folder needs `confirm_name` equal to the folder name. The folder goes to the bin.
+- A folder in the bin answers 410 `folder_in_bin` on every folder route. Another user's folder
+  answers 404, also when it is in the bin.
 
 ---
 
-## Error format
+## Paths
 
-All error responses use the same JSON structure:
+A file path is checked in this order. The first failure gives the message.
 
-```json
-{ "error": "human-readable message" }
-```
+| Check | Message |
+|-------|---------|
+| empty | `path is required` |
+| more than 1024 bytes | `path is too long` |
+| not valid UTF-8 | `path is not valid UTF-8` |
+| a character below 0x20, 0x7f or `\` | `path contains a forbidden character` |
+| starts with `/` | `path must be relative` |
+| not in canonical form | `path must be in canonical form` |
+| an empty, `.` or `..` segment | `invalid path segment` |
+| a segment of more than 255 bytes | `path segment is too long` |
+
+The `dir` parameter of the tree route uses the same checks, and an empty `dir` is allowed.
 
 ---
 
-## Full workflow example
+## Uploads
 
-```bash
-BASE="http://localhost:8080"
+`PUT /backup/api/folders/{id}/file/content?path=<path>` stores the request body as a new version of
+the file.
 
-# Register
-curl -s -X POST $BASE/api/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"alice","email":"alice@example.com","password":"secret"}' | jq .
+| Header or query | Required | Meaning |
+|-----------------|----------|---------|
+| `X-Checksum-SHA256` | yes | SHA-256 of the body, hex. Upper case is accepted |
+| `X-File-Size` | yes | Exact body size in bytes |
+| `X-Mtime-Ms` | no | Modification time in ms. Default 0 |
+| `X-Restored-From-Version-Id` | no | Version that this upload restores. Ignored when it is not a version of the same file |
+| `scan_id` (query) | no | Open scan of this folder. An unknown or closed scan is ignored |
 
-# Login
-TOKEN=$(curl -s -X POST $BASE/api/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"alice","password":"secret"}' | jq -r .token)
+Chunked bodies work when `X-File-Size` is given. A body that is longer than `X-File-Size` answers
+413 `request body too large`. A body that is shorter answers 400 `checksum or size mismatch`.
 
-# Check session
-curl -s -H "Authorization: Bearer $TOKEN" $BASE/api/session | jq .
+The response is `{version_id, version, created, in_bin}`. `created` is true when a new version
+row was made. `in_bin` is true when the same path or content has a binned version.
 
-# Verify token expiry is ~24h from now
-echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | jq .exp | xargs -I{} date -d @{}
-```
+Uploads are limited to four at a time. A fifth waits for a slot. If no slot is free before the
+request ends, the response is 503 `server is busy`.
+
+An upload body has a 2 min idle limit. If no bytes arrive for 2 min, the response is 408
+`request body timeout` and the connection closes. A slow upload that keeps sending has no total
+time limit.
+
+---
+
+## Downloads
+
+`GET` and `HEAD` return the bytes as an attachment. `version_id` selects a version. Without it,
+the current version is returned. `Range` requests work.
+
+Each response has `X-Checksum-SHA256`, `Content-Disposition: attachment`, a sandbox
+`Content-Security-Policy` and `Cache-Control: private, no-store`.
+
+---
+
+## Scans
+
+A scan has three steps:
+
+1. `POST .../scans` gives `scan_id`.
+2. `POST .../scans/{scanID}/entries` sends 1 to 1000 entries. Each entry has `path`, `sha256`,
+   `size`, `mtime_ms` and optionally `restored_from_version_id`. Each result is `unchanged`,
+   `linked` or `upload`. A result has `in_bin` when the path or content is binned. One bad entry
+   refuses the whole request.
+
+   The body must arrive within 2 min, or the response is 408 `request body timeout`. The server
+   processes at most 2 scan requests at once. A scan request that waits more than 30 s for a slot
+   answers 503 `server is busy` with `Retry-After: 5`, and the body is not read.
+3. `POST .../scans/{scanID}/finish` with `complete`. When `complete` is true, every file that the
+   scan did not see gets `missing_since`. The response is `{missing}`.
+
+A scan of another folder, a finished scan or an unknown scan answers 409 `scan is closed`.
+
+---
+
+## Bin
+
+- `GET /backup/api/bin` lists the items. `days_left` is the number of days before the purge.
+  `total_size` is the sum of the item sizes.
+- `POST .../restore` restores an item. A restored file that conflicts with a live file gets a new
+  name, and the response has that path. A version needs its file to be live (409
+  `restore_file_first`). A file needs its folder to be live (409 `restore_folder_first`).
+- `DELETE .../bin/{id}` deletes one item for good and frees its blobs that no other version uses.
+- `DELETE /backup/api/bin` with `{"confirm": "EMPTY BIN"}` deletes every item for good.
+
+---
+
+## Limits
+
+| Item | Limit |
+|------|-------|
+| JSON request body | 4 KiB, read within 30 s |
+| Scan entries body | 2 MiB, read within 2 min |
+| Upload body | No total limit. No more than 2 min without data |
+| Scan requests processed at once | 2. A wait of more than 30 s for a slot answers 503 |
+| Entries per scan request | 1 to 1000 |
+| Folder name | 1 to 100 characters |
+| Path | 1024 bytes; each segment 255 bytes |
+| `limit` for files | 1 to 1000, default 1000 |
+| `limit` for search | 1 to 200, default 50 |
+| `limit` for history | 1 to 200, default 50 |
+| Tree entries | 5000 per response |
+| Search query | 1 to 200 characters |
+| Upload size | `MAX_UPLOAD_BYTES` |
+
+An ID in a path must be a positive integer. Any other value answers 400 `invalid id`.
+
+Every JSON array is sent as `[]` when it is empty, never as `null`.
+
+---
+
+## JSON shapes
+
+Times are Unix milliseconds. A field marked "nullable" is always sent, as `null` when it has no value.
+
+**Session** (`GET /backup/api/session`): `subject` string, `kind` (`web` or `device`), `device_name`
+string, `session_id` int.
+
+**Device** (one item of `devices`): `id` int, `device_name` string, `created_at` int,
+`last_used_at` int, `current` bool (true for the session that made the request).
+
+**Folder** (one item of `folders`, and the body of 201): `id` int, `name` string, `created_at` int,
+`file_count` int, `total_bytes` int, `missing_count` int, `last_backup_at` int, nullable. The 201
+response sends the counts as 0 and `last_backup_at` as `null`.
+
+**Version**: `id` int, `version` int, `sha256` string, `size` int, `mtime_ms` int, `created_at` int,
+`restored_from_version_id` int, nullable, `device_name` string.
+
+**File**: `path` string, `missing_since` int, nullable, `current` (a version).
+
+**Tree entry** (one item of `entries`): `name` string, `type` (`dir` or `file`), `file` (a file).
+`file` is left out for a `dir` entry.
+
+**Tree, files, file and history lists**:
+
+| Response | Fields |
+|----------|--------|
+| tree | `dir` string, `entries` (tree entries), `truncated` bool |
+| files | `files` (files), `next_after` string |
+| search | `files` (files) |
+| file | `file` (a file), `versions` (versions) |
+| history | `items` (history items) |
+
+`next_after` is the path of the last file of a full page. Send it as `after` to get the next page.
+It is `""` when the page is not full.
+
+**History item** (one item of `items`): `version_id` int, `folder_id` int, `folder_name` string,
+`path` string, `version` int, `size` int, `created_at` int, `device_name` string,
+`restored_from_version_id` int, nullable.
+
+**Upload result**: `version_id` int, `version` int, `created` bool, `in_bin` bool.
+
+**Scan entry** (one item of `entries` in the scan request): `path` string, `sha256` string,
+`size` int, `mtime_ms` int. `restored_from_version_id` int is optional and can be left out.
+
+**Scan result** (one item of `results`): `path` string, `status` (`unchanged`, `linked` or
+`upload`), `in_bin` bool.
+
+**Missing** (the finish response): `{missing}`, an int count of the files that the scan marked.
+
+**Trash result** (delete responses): `trash_id` int, `kind` (`file`, `version`, `folder` or `all`).
+
+**Bin** (`GET /backup/api/bin`): `items` (bin items) and `total_size` int.
+
+**Bin item** (one item of `items`): `id` int, `kind` (`file`, `version`, `folder` or `all`),
+`folder_id` int, `folder_name` string, `path` string, `version` int, `label` string, `deleted_at`
+int, `days_left` int, `size` int, `conflict` bool.
+
+**Restore result**: `kind` string, `path` string. `path` is the new name when the restore renamed
+the file.
+
+---
+
+## Errors
+
+Errors are JSON: `{"error": "<message>"}`.
+
+| Status | Message | Meaning |
+|--------|---------|---------|
+| 400 | `invalid request body` | Body is not one valid JSON object of known fields, or the text is not valid |
+| 400 | `checksum or size mismatch` | Upload body does not match its headers |
+| 400 | `confirm does not match` | A confirmation text is wrong |
+| 401 | `authentication required` | No valid session, or the session ended during a change |
+| 403 | `cross-origin request rejected` | Cookie request with a wrong `Origin` |
+| 404 | `not found` | Unknown item, or another user's item |
+| 409 | `scan is closed` | Scan is finished, unknown or of another folder |
+| 409 | `blob size mismatch` | Stored blob has another size |
+| 409 | `restore_folder_first` | File restore while its folder is in the bin |
+| 409 | `restore_file_first` | Version restore while its file is in the bin |
+| 410 | `folder_in_bin` | The folder is in the bin |
+| 408 | `request body timeout` | JSON body not received within 30 s (scan entries: 2 min), or upload idle for 2 min |
+| 413 | `request body too large` | Body is over its limit, or an upload body is longer than `X-File-Size` |
+| 413 | `file is too large` | Upload is over `MAX_UPLOAD_BYTES` or over its size header |
+| 503 | `auth_check_unavailable` | Session has no recent account-manager check, or its check went stale during a change |
+| 503 | `server is busy` | No upload slot, or no scan slot within 30 s. Scan responses send `Retry-After: 5` |
+| 507 | `server storage is full; empty the bin on the web page to free space` | Free space is below `MIN_FREE_BYTES` plus the upload size |
+| 500 | `stored content is missing` | A blob file that the database expects is not on disk |
+| 500 | `server_error` | Any other server error |

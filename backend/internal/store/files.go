@@ -136,23 +136,40 @@ func recordVersionTx(ctx context.Context, tx *sql.Tx, v NewVersion) (*RecordResu
 }
 
 // DeleteUnreferencedBlobs removes the user's blob rows that no version uses, and returns their shas.
-// Binned versions still hold their blobs.
+// Binned versions still hold their blobs. The shas are returned only after the delete is committed,
+// so a caller never removes a file whose row still exists.
 func (s *Store) DeleteUnreferencedBlobs(ctx context.Context, userID int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `DELETE FROM blobs WHERE user_id=? AND NOT EXISTS
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `DELETE FROM blobs WHERE user_id=? AND NOT EXISTS
 		(SELECT 1 FROM versions v WHERE v.user_id=blobs.user_id AND v.sha256=blobs.sha256) RETURNING sha256`, userID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
 		var sha string
 		if err := rows.Scan(&sha); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, sha)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListBlobs streams every blob row; fn must not call Store methods (one connection).

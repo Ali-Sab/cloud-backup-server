@@ -151,3 +151,11 @@ func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete
 	}
 	return n, nil
 }
+
+// ScanOpen reports whether scanID is an unfinished scan of folderID.
+func (s *Store) ScanOpen(ctx context.Context, folderID, scanID int64) (bool, error) {
+	var open bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scans WHERE id=? AND folder_id=? AND finished_at IS NULL)",
+		scanID, folderID).Scan(&open)
+	return open, err
+}

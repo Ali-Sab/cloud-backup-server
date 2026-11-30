@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -24,14 +25,10 @@ import (
 const maxTickCredit = 2 * time.Hour
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] != "serve" {
-		log.Fatalf("unknown command %q", os.Args[1])
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Getenv); err != nil {
-		log.Fatal(err)
-	}
+	code := command(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
 // run serves until ctx is done.
@@ -44,24 +41,62 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return err
 	}
 
-	st, err := store.Open(filepath.Join(cfg.DataDir, "db.sqlite"))
+	unlock, err := blobstore.Lock(cfg.DataDir)
+	if errors.Is(err, blobstore.ErrLocked) {
+		return fmt.Errorf("another server or a maintenance command is using the data directory: %w", err)
+	}
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() { _ = unlock() }()
 
 	bs, err := blobstore.New(cfg.DataDir)
 	if err != nil {
 		return err
 	}
-	if st.IsNew() {
-		empty, err := bs.IsEmpty()
+	dbPath := filepath.Join(cfg.DataDir, dbFileName)
+	noData := false
+	info, err := os.Stat(dbPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		noData = true
+	case err != nil:
+		return err
+	case info.Size() == 0:
+		noData = true
+	default:
+		v, err := store.SchemaVersion(ctx, dbPath)
 		if err != nil {
-			return fmt.Errorf("check blob directory: %s", blobstore.ErrorText(err))
+			return err
 		}
-		if !empty {
-			log.Printf("WARNING: blob files exist but the database is new. Restore the latest snapshot from /data/snapshots before backing up (see docs/architecture.md, Recovery). The server will not delete these files.")
+		noData = v == 0
+	}
+	// The marker is on disk before the schema is created, so a crash cannot lose it.
+	if noData {
+		if err := noteNewDatabase(cfg.DataDir, bs); err != nil {
+			return err
 		}
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	// Every start with a marker raises the IDs again. This repairs a start that stopped after
+	// the schema was made, and the second call changes nothing.
+	marker := filepath.Join(cfg.DataDir, recoveryMarkerName)
+	_, err = os.Stat(marker)
+	switch {
+	case err == nil:
+		if err := st.RaiseNewIDs(ctx); err != nil {
+			return err
+		}
+		log.Printf("WARNING: recovery-needed marker present; old snapshots are not pruned. Delete %s after recovery is finished.", marker)
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return err
 	}
 
 	keys, err := auth.NewJWKSProvider(cfg.AccountManagerInternalURL+"/.well-known/jwks.json", 10, 3*time.Second)
@@ -101,6 +136,11 @@ func run(ctx context.Context, getenv func(string) string) error {
 		defer close(houseDone)
 		housekeeping(bgCtx, st, s)
 	}()
+	snapshotDone := make(chan struct{})
+	go func() {
+		defer close(snapshotDone)
+		snapshotLoop(bgCtx, st, cfg.DataDir)
+	}()
 
 	// No read or write timeout, because uploads and downloads stream.
 	srv := &http.Server{Handler: s.Routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
@@ -123,6 +163,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 	<-checkerDone
 	<-houseDone
+	<-snapshotDone
 	if serve != nil && !errors.Is(serve, http.ErrServerClosed) {
 		return serve
 	}

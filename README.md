@@ -67,6 +67,15 @@ The server does not start with a bad value. An error names the variable and neve
 
 ---
 
+## Snapshots and recovery
+
+The server writes one database snapshot each UTC day into `data/snapshots/`, and it keeps the
+newest 7. Three commands help you recover: `verify` checks the stored files, `export` copies one
+folder to a readable directory, and `after-restore` prepares a restored database. Run them with
+`docker compose run --rm backend <command>`. See [Recovery](docs/architecture.md#recovery).
+
+---
+
 ## Tests
 
 ```bash

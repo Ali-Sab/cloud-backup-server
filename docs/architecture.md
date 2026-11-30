@@ -15,7 +15,9 @@ in later updates.
 | `internal/auth` | Sign-in with account-manager, sessions and revocation |
 | `internal/store` | SQLite metadata, versions, scans and the bin |
 | `internal/blobstore` | Blob files: receive, hash, commit and remove |
+| `internal/httpjson` | Writes JSON responses. Every JSON answer uses it |
 | `internal/config` | Reads and checks the environment |
+| `internal/fsutil` | Flushes files and directories to disk |
 
 The data directory holds:
 
@@ -23,7 +25,12 @@ The data directory holds:
 <DATA_DIR>/
 ├── db.sqlite                       metadata
 ├── blobs/<userID>/ab/cd/<sha256>   one file per distinct content
-└── tmp/                            uploads in progress
+├── tmp/                            uploads in progress
+├── snapshots/                      daily copies of db.sqlite (owner-only)
+├── quarantine/                     damaged blob files moved by verify
+├── exports/                        folders written by export
+├── server.lock                     held while a server or a maintenance command runs
+└── recovery-needed                 marker: old snapshots are kept while it exists
 ```
 
 `tmp/` is emptied at every start. A blob file is named by its SHA-256 and never changes.
@@ -37,6 +44,7 @@ The data directory holds:
 - A scan that finds a file missing sets `missing_since` on the file row. The file and its content
   stay.
 - Blob files are removed only by a purge or by an empty bin. Both run blob GC afterwards.
+- `verify --quarantine` moves damaged blob files to `quarantine/`. It deletes nothing.
 
 ---
 
@@ -168,3 +176,70 @@ The server uses two confidential clients of account-manager:
 - The data directory is mode 0700. Every directory in it is mode 0700 and every file is mode 0600.
 - The database holds the account-manager refresh tokens of the sessions. A copy of the data
   directory holds the same tokens. Protect every copy like a password.
+- Snapshots hold the same sign-in tokens as `db.sqlite`. They are mode 0600 in a mode 0700 folder.
+
+---
+
+## Recovery
+
+- **Snapshots:** the server makes one per UTC day. The first check is 1 minute after start. Later checks run hourly. The server keeps 7 snapshots. It keeps all of them while `recovery-needed` exists. A snapshot holds the database only, not file content. Snapshots are on the same disk as the data. They do not protect against disk loss.
+- **Lock:** one server per data directory. `after-restore` and `verify --quarantine` need the server stopped.
+- **Migrations:** only the server and `after-restore` change the database schema. `verify` and `export` ask you to start the server with the new version first.
+- **Replacement database:** when the server starts with no database data but with stored files, it makes `recovery-needed`. It also moves new folder, file and version IDs to large numbers (about 13 digits). This stops a saved folder link from reaching another folder. While the server runs on this database, do not use delete forever or empty bin. They can remove content that the old database needs.
+- **Database lost or damaged:**
+  1. `docker compose stop backend`.
+  2. Choose the newest file in `data/snapshots/` from **before** the problem. A later snapshot does not hold the old data.
+  3. Rename `data/db.sqlite` to `data/db.sqlite.damaged`. Rename `db.sqlite-wal` and `db.sqlite-shm`, if present, to `db.sqlite.damaged-wal` and `db.sqlite.damaged-shm`. No old `-wal` or `-shm` file may stay under the old name.
+     - If `db.sqlite.damaged` already exists, use new names instead, such as `db.sqlite.damaged-2`, `db.sqlite.damaged-2-wal` and `db.sqlite.damaged-2-shm`. Do not overwrite an earlier damaged copy.
+  4. `cp -p data/snapshots/<file> data/db.sqlite`.
+  5. Run `docker compose run --rm backend after-restore`.
+     - It checks the database. If the check fails, use another snapshot.
+     - It raises every ID, so no ID is used again.
+     - It closes open scans.
+     - It ends every sign-in.
+     - It restarts the 90-day count of every bin item.
+     - Then follow **Rule** before step 6.
+  6. `docker compose up -d backend`.
+  7. Sign in again on each computer. Run "Back up all now" (needs the desktop app update). A folder made after the snapshot shows "deleted on server". This includes a folder linked while the server ran on an empty database. Link it again. Stored content that matches is used again. History after the snapshot is lost.
+  8. Run `verify`.
+  9. Delete `data/recovery-needed` if it exists. Delete the damaged copies when you do not need them. They hold sign-in tokens.
+- **State after a restore:** items binned or deleted after the snapshot can come back. Items that were purged later can come back without content. `verify` shows them as `missing`. For those marked `(in bin)`, delete them forever. For a live one, back up again from a computer that has the file. Or delete it.
+- **Rule:** run `after-restore` each time you put back an older database. This includes an off-device copy. Do not start the server first.
+  - If an account-manager data reset has happened, run the reset command again after the restore. Skip it only if the database content is later than your last run of that command for the latest reset. Content time: for a snapshot, the UTC time in its file name; for a full copy, the time the server stopped for that copy (UTC). For any other copy, if you cannot show the content time, do not skip. If the command never ran for the latest reset, or you are not sure, run it.
+  - Running the command again cannot match an account to another user's backups. It does have one effect. A user who signed in after an earlier run is detached. Their next sign-in makes a new, empty user, and the app no longer reaches their earlier live files and history. Those stay on disk. The server still purges that user's bin items after the 90-day count.
+  - Record the time when you run the reset command, in UTC (for example, from `date -u`).
+  - Then start the server with `docker compose up -d backend`.
+- **All data lost (database and stored files):** the server cannot detect this. Stop the server with `docker compose stop backend` if it runs. Put back your copy before you start the server. Then follow **Rule**. If you already started the server and linked folders, unlink **all** folders on each computer after the restore. Then link them again before any backup. Stop automatic backup first.
+- **No snapshot:** start on an empty database.
+  1. Run `docker compose stop backend`.
+  2. Rename `data/db.sqlite` and any `db.sqlite-wal` and `db.sqlite-shm` as in step 3 of "Database lost or damaged". Do not delete them. Use the new-name rule in that step.
+  3. Run `docker compose up -d backend`.
+
+  If stored files exist, the warning appears, the marker is made, and pruning stops. Sign in again, add and link folders, and back up. Old history is lost. Delete the marker when done.
+- **account-manager data reset:** before anyone signs in again:
+  1. Run `docker compose stop backend`.
+  2. Run `docker compose run --rm --entrypoint sqlite3 backend /data/db.sqlite "DELETE FROM sessions; DELETE FROM device_grants; UPDATE users SET am_uid = -id;"`.
+  3. Run `docker compose up -d backend`.
+
+  No new account can then match an old user. Old live files and history stay on disk and cannot be reached in the app. The server still purges those users' bin items after the 90-day count. After a restore, follow **Rule** to see if you must run this again.
+- **Damaged file content:**
+  1. Run `docker compose stop backend`.
+  2. Run `docker compose run --rm backend verify --hash --quarantine`.
+  3. Run `docker compose up -d backend`.
+
+  Then back up from a computer that still has the file.
+- **Check:** run `docker compose run --rm backend verify`. Add `--hash` to read all content. It is slow. The check can run while the server runs. `run` starts a separate container, so the check does not share the server's memory limit. With a live server, the orphan count can include uploads in progress.
+- **Readable copy:**
+  1. Find the folder IDs: `docker compose run --rm --entrypoint sqlite3 backend /data/db.sqlite "SELECT id, name FROM folders WHERE trash_id IS NULL"`.
+  2. Run `docker compose run --rm backend export --folder <id> --to /data/exports/<name>`.
+
+  The export copies the current version of live files only. To export a binned folder, restore it first. It checks each file's hash and never overwrites a file. It lists skipped files and exits with 1. A file whose name is also a directory name is skipped. Download that file through the API. Ctrl-C removes the unfinished file. After a stopped or killed export, delete the target and run the export again. A killed process can leave part of a file. Exports use disk space. Delete them after you copy them.
+- **Exit codes:** 0 means success. 1 means that problems were found or the command failed. 2 means that the command could not start: bad arguments, no database, a pending migration, or the data directory is in use.
+- **Off-device backup, full (preferred):** stop the server, copy all of `data/`, and start the server. Never copy `db.sqlite` while the server runs. To restore this copy, stop the server and put back all of `data/`. Then follow **Rule** before you start the server.
+- **Off-device backup, server running:** keep this order.
+  1. Copy the newest `data/snapshots/db-*.sqlite` file. Do not copy a `.partial` file. Wait until the copy ends.
+  2. Then copy `data/blobs/`.
+  - Stored files do not change. So the copy holds what the snapshot names. The exception is content that was deleted forever or purged from the bin after the snapshot. Do not use delete forever or empty bin during the copy. Do not run `verify --quarantine` during it.
+  - The copy has no changes made after the snapshot. The snapshot can be one day old.
+  - To restore: put `blobs/` in an empty data directory (owner uid 1000, mode 700). Put the snapshot there as `db.sqlite`. Run `after-restore`. Then follow **Rule**. Then run `verify --hash`.
+- Every copy holds sign-in tokens: keep it owner-only.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -48,7 +49,7 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request, _ auth.Principal, 
 		fj := fileJSONOf(*e.File)
 		out = append(out, treeEntryJSON{Name: e.Name, Type: "file", File: &fj})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "entries": out, "truncated": truncated})
+	httpjson.Write(w, http.StatusOK, map[string]any{"dir": dir, "entries": out, "truncated": truncated})
 }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, _ auth.Principal, f *store.Folder) {
@@ -70,7 +71,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, _ auth.Princi
 	if len(files) == limit {
 		next = files[len(files)-1].Path
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out, "next_after": next})
+	httpjson.Write(w, http.StatusOK, map[string]any{"files": out, "next_after": next})
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request, _ auth.Principal, f *store.Folder) {
@@ -92,7 +93,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, _ auth.Principal
 	for _, fi := range files {
 		out = append(out, fileJSONOf(fi))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"files": out})
 }
 
 func (s *Server) fileDetails(w http.ResponseWriter, r *http.Request, _ auth.Principal, f *store.Folder) {
@@ -114,7 +115,7 @@ func (s *Server) fileDetails(w http.ResponseWriter, r *http.Request, _ auth.Prin
 	for _, v := range versions {
 		out = append(out, versionJSONOf(v))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"file": fileJSONOf(*fi), "versions": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"file": fileJSONOf(*fi), "versions": out})
 }
 
 func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
@@ -130,7 +131,7 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, p auth.Princ
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, trashedResp{TrashID: id, Kind: "file"})
+	httpjson.Write(w, http.StatusOK, trashedResp{TrashID: id, Kind: "file"})
 }
 
 func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
@@ -147,7 +148,7 @@ func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request, p auth.Pr
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, trashedResp{TrashID: id, Kind: kind})
+	httpjson.Write(w, http.StatusOK, trashedResp{TrashID: id, Kind: kind})
 }
 
 // content streams one stored version, given by version_id, or the current version of the file.
@@ -234,5 +235,5 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 			RestoredFromVersionID: it.RestoredFromVersionID,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"items": out})
 }

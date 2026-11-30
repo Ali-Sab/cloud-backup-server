@@ -24,6 +24,7 @@ import (
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -42,11 +43,13 @@ type Server struct {
 	now       func() time.Time
 	// unreferenced is st.DeleteUnreferencedBlobs. A test replaces it to return an error.
 	unreferenced func(ctx context.Context, userID int64) ([]string, error)
-	jsonTimeout  time.Duration // 30s: time to read a small JSON body
-	scanTimeout  time.Duration // 2m: time to read a scan entries body
-	uploadIdle   time.Duration // 2m: longest wait for the next bytes of an upload
-	scanWait     time.Duration // 30s: longest wait for a scan slot
-	scanSem      chan struct{} // capacity 2
+	// recordVersion is st.RecordVersion. A test wraps it to check the blob lock.
+	recordVersion func(ctx context.Context, v store.NewVersion) (*store.RecordResult, error)
+	jsonTimeout   time.Duration // 30s: time to read a small JSON body
+	scanTimeout   time.Duration // 2m: time to read a scan entries body
+	uploadIdle    time.Duration // 2m: longest wait for the next bytes of an upload
+	scanWait      time.Duration // 30s: longest wait for a scan slot
+	scanSem       chan struct{} // capacity 2
 	// beforeGate is a test hook, nil outside tests. It runs just before the session is checked again.
 	beforeGate func()
 }
@@ -65,18 +68,19 @@ const (
 
 func New(cfg *config.Config, st *store.Store, bs *blobstore.Store, oa *auth.OAuth) *Server {
 	return &Server{
-		cfg:          cfg,
-		st:           st,
-		blobs:        bs,
-		oa:           oa,
-		uploadSem:    make(chan struct{}, 4),
-		now:          time.Now,
-		unreferenced: st.DeleteUnreferencedBlobs,
-		jsonTimeout:  30 * time.Second,
-		scanTimeout:  2 * time.Minute,
-		uploadIdle:   2 * time.Minute,
-		scanWait:     30 * time.Second,
-		scanSem:      make(chan struct{}, 2),
+		cfg:           cfg,
+		st:            st,
+		blobs:         bs,
+		oa:            oa,
+		uploadSem:     make(chan struct{}, 4),
+		now:           time.Now,
+		unreferenced:  st.DeleteUnreferencedBlobs,
+		recordVersion: st.RecordVersion,
+		jsonTimeout:   30 * time.Second,
+		scanTimeout:   2 * time.Minute,
+		uploadIdle:    2 * time.Minute,
+		scanWait:      30 * time.Second,
+		scanSem:       make(chan struct{}, 2),
 	}
 }
 
@@ -203,15 +207,8 @@ func ValidatePath(p string) (string, error) {
 	return p, nil
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, errorResp{Error: msg})
+	httpjson.Write(w, status, errorResp{Error: msg})
 }
 
 // decodeJSON reads one JSON object of at most max bytes into v. It writes the error response and

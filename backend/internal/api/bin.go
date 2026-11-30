@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 )
 
 const binDayMs = int64(86_400_000)
@@ -37,7 +38,7 @@ func (s *Server) listBin(w http.ResponseWriter, r *http.Request) {
 			Size: it.Size, Conflict: it.Conflict,
 		})
 	}
-	writeJSON(w, http.StatusOK, binResp{Items: out, TotalSize: total})
+	httpjson.Write(w, http.StatusOK, binResp{Items: out, TotalSize: total})
 }
 
 func (s *Server) restoreBin(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,7 @@ func (s *Server) restoreBin(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, restoreResp{Kind: kind, Path: path})
+	httpjson.Write(w, http.StatusOK, restoreResp{Kind: kind, Path: path})
 }
 
 // purgeBin deletes one bin entry for good. Its blobs are freed by GC after the delete commits.

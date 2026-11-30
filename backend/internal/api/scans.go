@@ -13,6 +13,7 @@ import (
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -62,7 +63,7 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request, p auth.Princi
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]int64{"scan_id": id})
+	httpjson.Write(w, http.StatusCreated, map[string]int64{"scan_id": id})
 }
 
 func (s *Server) scanEntries(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
@@ -78,7 +79,7 @@ func (s *Server) scanEntries(w http.ResponseWriter, r *http.Request, p auth.Prin
 	for _, res := range results {
 		out = append(out, scanResultJSON{Path: res.Path, Status: res.Status, InBin: res.InBin})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"results": out})
 }
 
 // readAndApplyScan takes a scan slot, reads and checks the entries, and applies them. It writes
@@ -177,5 +178,5 @@ func (s *Server) finishScan(w http.ResponseWriter, r *http.Request, p auth.Princ
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int64{"missing": missing})
+	httpjson.Write(w, http.StatusOK, map[string]int64{"missing": missing})
 }

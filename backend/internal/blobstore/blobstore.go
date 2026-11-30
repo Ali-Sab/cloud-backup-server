@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/ali-sab/cloudbackupserver/backend/internal/fsutil"
 )
 
 var (
@@ -36,6 +38,19 @@ func New(dataDir string) (*Store, error) {
 		if err := os.RemoveAll(filepath.Join(tmp, e.Name())); err != nil {
 			return nil, err
 		}
+	}
+	return &Store{dataDir: dataDir}, nil
+}
+
+// OpenExisting returns a Store for an existing data directory. It creates and removes nothing,
+// so it is safe beside a running server.
+func OpenExisting(dataDir string) (*Store, error) {
+	info, err := os.Stat(filepath.Join(dataDir, "blobs"))
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("blobs is not a directory")
 	}
 	return &Store{dataDir: dataDir}, nil
 }
@@ -142,19 +157,7 @@ func place(p *Pending, dst string) error {
 	if err := os.Rename(p.tmpPath, dst); err != nil {
 		return err
 	}
-	return syncDir(dir)
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = d.Sync()
-	if cerr := d.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return fsutil.SyncPath(dir)
 }
 
 // discardWith removes the tmp file and returns err. A failed discard is joined to err.
@@ -228,6 +231,10 @@ func (s *Store) Walk(fn func(userID int64, sha string, size int64) error) error 
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			// A live server can remove a blob during the walk.
+			return nil
+		}
 		if err != nil {
 			return err
 		}

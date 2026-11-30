@@ -6,11 +6,12 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 )
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFrom(r.Context())
-	writeJSON(w, http.StatusOK, sessionResp{
+	httpjson.Write(w, http.StatusOK, sessionResp{
 		Subject: p.Subject, Kind: p.Kind, DeviceName: p.DeviceName, SessionID: p.SessionID,
 	})
 }
@@ -29,7 +30,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 			Current: d.ID == p.SessionID,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"devices": out})
 }
 
 func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
@@ -67,5 +68,5 @@ func (s *Server) deleteAccountData(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, trashedResp{TrashID: id, Kind: "all"})
+	httpjson.Write(w, http.StatusOK, trashedResp{TrashID: id, Kind: "all"})
 }

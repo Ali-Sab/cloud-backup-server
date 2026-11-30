@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -61,7 +62,7 @@ func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) {
 	for _, f := range list {
 		out = append(out, folderJSONOf(f))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"folders": out})
+	httpjson.Write(w, http.StatusOK, map[string]any{"folders": out})
 }
 
 func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +86,7 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, folderJSON{ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt})
+	httpjson.Write(w, http.StatusCreated, folderJSON{ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt})
 }
 
 func (s *Server) renameFolder(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
@@ -128,5 +129,5 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request, p auth.Pri
 	}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, trashedResp{TrashID: id, Kind: "folder"})
+	httpjson.Write(w, http.StatusOK, trashedResp{TrashID: id, Kind: "folder"})
 }

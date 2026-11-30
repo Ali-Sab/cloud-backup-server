@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// DefaultDataDir is the data directory when DATA_DIR is not set.
+const DefaultDataDir = "/data"
+
 type Config struct {
 	Addr, DataDir, PublicOrigin                  string
 	AccountManagerURL, AccountManagerInternalURL string
@@ -39,7 +42,7 @@ func Load(getenv func(string) string) (*Config, error) {
 
 	c := &Config{
 		Addr:                    opt("LISTEN_ADDR", ":8085"),
-		DataDir:                 opt("DATA_DIR", "/data"),
+		DataDir:                 opt("DATA_DIR", DefaultDataDir),
 		PublicOrigin:            req("PUBLIC_ORIGIN"),
 		AccountManagerURL:       req("ACCOUNT_MANAGER_URL"),
 		JWTIssuer:               req("JWT_ISSUER"),

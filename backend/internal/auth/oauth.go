@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -499,11 +500,11 @@ func (o *OAuth) DeviceApprove(w http.ResponseWriter, r *http.Request) {
 
 func (o *OAuth) DeviceToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "invalid_request"})
+		httpjson.Write(w, http.StatusMethodNotAllowed, map[string]string{"error": "invalid_request"})
 		return
 	}
 	if !o.tokenLimiter.allow(o.now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "slow_down"})
+		httpjson.Write(w, http.StatusTooManyRequests, map[string]string{"error": "slow_down"})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
@@ -514,12 +515,12 @@ func (o *OAuth) DeviceToken(w http.ResponseWriter, r *http.Request) {
 		CodeVerifier string `json:"code_verifier"`
 	}
 	if err := dec.Decode(&req); err != nil || !codeRe.MatchString(req.Code) || !verifierRe.MatchString(req.CodeVerifier) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		httpjson.Write(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
 
 	status, body := o.redeemDevice(r.Context(), req.Code, req.CodeVerifier, o.now().UnixMilli())
-	writeJSON(w, status, body)
+	httpjson.Write(w, status, body)
 }
 
 // redeemDevice takes the grant and creates its session. It returns the status and the body.
@@ -592,12 +593,12 @@ func (o *OAuth) forgetGrant(id int64) {
 func (o *OAuth) Logout(w http.ResponseWriter, r *http.Request) {
 	p, ok := PrincipalFrom(r.Context())
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		httpjson.Write(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
 	// A session that is already gone counts as logged out.
 	if err := o.st.DeleteSession(r.Context(), p.UserID, p.SessionID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		httpjson.Write(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return
 	}
 	o.mu.Lock()
@@ -618,12 +619,12 @@ func (o *OAuth) Backchannel(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		httpjson.Write(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
 	sub, reason, err := VerifyLogoutToken(r.PostForm.Get("logout_token"), o.keys, o.cfg.Issuer)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		httpjson.Write(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
 	// A sign-in holds revokeMu too, so it sees this time and this revoke together, or neither.
@@ -642,7 +643,7 @@ func (o *OAuth) Backchannel(w http.ResponseWriter, r *http.Request) {
 	}
 	o.revokeMu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		httpjson.Write(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return
 	}
 	log.Printf("info: back-channel notice, reason %q, %d sessions ended", reason, n)
@@ -661,27 +662,27 @@ func (o *OAuth) RequireSession(next http.Handler) http.Handler {
 			raw, fromCookie = c.Value, true
 		}
 		if raw == "" {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			httpjson.Write(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 			return
 		}
 
 		nowMs := o.now().UnixMilli()
 		s, err := o.st.GetSessionByTokenHash(ctx, HashToken(raw), nowMs)
 		if errors.Is(err, store.ErrNotFound) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			httpjson.Write(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 			return
 		}
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			httpjson.Write(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 			return
 		}
 		if !o.fresh(s) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "auth_check_unavailable"})
+			httpjson.Write(w, http.StatusServiceUnavailable, map[string]string{"error": "auth_check_unavailable"})
 			return
 		}
 		// Cookies are sent by the browser, so an unsafe request with one must come from our origin.
 		if fromCookie && r.Method != http.MethodGet && r.Method != http.MethodHead && !o.sameOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
+			httpjson.Write(w, http.StatusForbidden, map[string]string{"error": "cross-origin request rejected"})
 			return
 		}
 		if nowMs-s.LastUsedAt > TouchEvery.Milliseconds() {
@@ -690,7 +691,7 @@ func (o *OAuth) RequireSession(next http.Handler) http.Handler {
 				exp = nowMs + DeviceSessionTTL.Milliseconds()
 			}
 			if err := o.st.TouchSession(ctx, s.ID, nowMs, exp); errors.Is(err, store.ErrNotFound) {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+				httpjson.Write(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 				return
 			} else if err != nil {
 				log.Printf("warn: session touch failed: %v", err)
@@ -817,14 +818,6 @@ type tokenResponse struct {
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
 	Error        string `json:"error"`
-}
-
-// writeJSON answers with a JSON body that must not be cached.
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }
 
 // pageHeaders sets the headers on every HTML response, redirects included. The responses

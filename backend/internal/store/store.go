@@ -5,7 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
 
+	"github.com/ali-sab/cloudbackupserver/backend/internal/fsutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -21,6 +26,7 @@ var (
 type Store struct {
 	db    *sql.DB
 	isNew bool
+	path  string
 }
 
 // Open opens the SQLite file at path, creating it when missing, and applies pending migrations.
@@ -32,7 +38,7 @@ func Open(path string) (*Store, error) {
 	}
 	// One connection serializes every call. An open Rows would otherwise block all other calls.
 	db.SetMaxOpenConns(1)
-	st := &Store{db: db}
+	st := &Store{db: db, path: path}
 	if err := st.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, err
@@ -217,4 +223,181 @@ type ScanEntry struct {
 type ScanResult struct {
 	Path, Status string // "unchanged" | "linked" | "upload"
 	InBin        bool
+}
+
+// BlobRow is one row of the blobs table.
+type BlobRow struct {
+	UserID int64
+	SHA256 string
+	Size   int64
+}
+
+// autoIncrementTables lists every table with AUTOINCREMENT IDs.
+var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans"}
+
+// LatestSchema is the schema version that this program writes.
+func LatestSchema() int { return len(migrations) }
+
+// SchemaVersion reads the schema version of an existing database. It does not create or migrate it.
+func SchemaVersion(ctx context.Context, path string) (int, error) {
+	// mode=rw stops SQLite from creating a missing file.
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var v int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+// Snapshot writes a complete, owner-only copy of the database to dest, which must not exist.
+func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
+	if _, err := os.Lstat(dest); err == nil {
+		return errors.New("snapshot already exists")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tmp := dest + ".partial"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+			_ = os.Remove(tmp + "-journal")
+		}
+	}()
+	// The umask can make the mode narrower than 0600, so set it again.
+	if err = f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+
+	// A second handle, so that the copy does not hold up the store's one connection.
+	// mode=rw stops SQLite from creating a new database if the file was removed.
+	db, err := sql.Open("sqlite", "file:"+s.path+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=cache_size(-2048)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.ExecContext(ctx, "VACUUM INTO ?", tmp); err != nil {
+		return err
+	}
+	if err = fsutil.SyncPath(tmp); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, dest); err != nil {
+		return err
+	}
+	// A snapshot that is not durable must not stay under its final name.
+	if err = fsutil.SyncPath(filepath.Dir(dest)); err != nil {
+		_ = os.Remove(dest)
+		return err
+	}
+	return nil
+}
+
+// QuickCheck returns an error when SQLite finds the database damaged.
+func (s *Store) QuickCheck(ctx context.Context) error {
+	var result string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("database check failed: %s", result)
+	}
+	return nil
+}
+
+// seedSequences gives every AUTOINCREMENT table a sequence row, so that updates can reach it.
+func seedSequences(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range autoIncrementTables {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO sqlite_sequence(name, seq) SELECT ?, 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = ?)", name, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PrepareRestored prepares a database copied back from a snapshot, before the server starts.
+func (s *Store) PrepareRestored(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	if err := seedSequences(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq = MAX(seq, ?) + 1000000000", now); err != nil {
+		return err
+	}
+	// A scan that was open in the snapshot can no longer label files.
+	if _, err := tx.ExecContext(ctx, "UPDATE scans SET finished_at=?, complete=0 WHERE finished_at IS NULL", now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE trash SET aged_ms = 0"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM device_grants"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RaiseNewIDs moves the IDs of a replacement database far from earlier IDs, so that a stored
+// folder link cannot reach another folder. User IDs stay, because blob directories use them.
+// It is safe to call again.
+func (s *Store) RaiseNewIDs(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := seedSequences(ctx, tx); err != nil {
+		return err
+	}
+	// The seq condition makes a second call change nothing.
+	if _, err := tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq = MAX(seq, ?) + 1000000000 WHERE name <> 'users' AND seq < 1000000000", time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListBlobsPage returns up to limit blob rows after (afterUser, afterSHA), in key order. For tools.
+func (s *Store) ListBlobsPage(ctx context.Context, afterUser int64, afterSHA string, limit int) ([]BlobRow, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT user_id, sha256, size FROM blobs WHERE (user_id, sha256) > (?, ?) ORDER BY user_id, sha256 LIMIT ?", afterUser, afterSHA, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BlobRow
+	for rows.Next() {
+		var b BlobRow
+		if err := rows.Scan(&b.UserID, &b.SHA256, &b.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// HasBlob reports whether a blob row exists. For tools.
+func (s *Store) HasBlob(ctx context.Context, userID int64, sha string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM blobs WHERE user_id=? AND sha256=?)", userID, sha).Scan(&ok)
+	return ok, err
 }

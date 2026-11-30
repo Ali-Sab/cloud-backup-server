@@ -108,7 +108,9 @@ backend/internal/api/        routes and handlers (one file per area)
 backend/internal/auth/       sign-in, sessions and revocation
 backend/internal/store/      SQLite metadata, versions, scans and the bin
 backend/internal/blobstore/  blob files
+backend/internal/httpjson/   JSON responses
 backend/internal/config/     environment reading and checks
+backend/internal/fsutil/     file and directory sync
 frontend/src/                desktop app (Electron main process and renderer)
 frontend/__tests__/          Jest tests
 docs/                        architecture, API and this guide

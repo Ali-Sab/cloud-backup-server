@@ -14,6 +14,7 @@ import (
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -142,7 +143,7 @@ func (s *Server) putContent(w http.ResponseWriter, r *http.Request, p auth.Princ
 		writeMutationError(w, "record upload", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, uploadResp{VersionID: res.VersionID, Version: res.Version, Created: res.Created, InBin: res.InBin})
+	httpjson.Write(w, http.StatusOK, uploadResp{VersionID: res.VersionID, Version: res.Version, Created: res.Created, InBin: res.InBin})
 }
 
 // recordUpload commits the blob and records its version under blobMu, so GC and scan linking
@@ -175,7 +176,7 @@ func (s *Server) recordUpload(ctx context.Context, p auth.Principal, f *store.Fo
 		if replaced {
 			log.Printf("warn: replaced damaged blob")
 		}
-		res, err = s.st.RecordVersion(ctx, nv)
+		res, err = s.recordVersion(ctx, nv)
 		return err
 	})
 	return res, err

@@ -1,7 +1,10 @@
 /**
  * Settings panel — appearance, notifications, server configuration.
  *
- * Depends on: ui.js (window.UI), dashboard.js (window.Dashboard)
+ * Depends on: ui.js (window.UI), auth.js (window.Auth)
+ *
+ * The server URL is read from and written to the main process only. It is
+ * set with .value, never as HTML.
  *
  * Exposes: window.Settings = { show, hide }
  */
@@ -12,10 +15,11 @@
 
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
+  const SERVER_WARNING = 'Changing the server signs you out and unlinks folders on this PC.';
+
   const STORAGE_KEYS = {
     theme:         'theme',
     notifications: 'settings_notifications',
-    serverUrl:     'settings_server_url',
     autoBackup:    'settings_auto_backup',
   };
 
@@ -33,7 +37,6 @@
 
     const currentTheme         = getPref(STORAGE_KEYS.theme, 'dark');
     const notificationsEnabled = getPref(STORAGE_KEYS.notifications, 'true') === 'true';
-    const serverUrl            = getPref(STORAGE_KEYS.serverUrl, 'http://localhost:8080');
     const autoBackupEnabled    = getPref(STORAGE_KEYS.autoBackup, 'true') === 'true';
 
     el.innerHTML = `
@@ -93,11 +96,11 @@
               <span class="settings-row-hint">Address of the Cloud Backup Server instance</span>
             </div>
             <div class="settings-server-url-row">
-              <input type="url" id="server-url-input" class="settings-url-input" value="${serverUrl}" placeholder="http://localhost:8080" />
+              <input type="url" id="server-url-input" class="settings-url-input" placeholder="https://…" />
               <button id="server-url-save-btn" class="settings-save-btn">Save</button>
             </div>
             <div class="form-error" id="server-url-error"></div>
-            <p class="settings-row-hint settings-restart-note">Changes take effect immediately for new requests.</p>
+            <p class="settings-row-hint settings-restart-note">${SERVER_WARNING}</p>
           </div>
         </section>
       </div>
@@ -134,10 +137,19 @@
     if (lightBtn) lightBtn.classList.toggle('active', theme === 'light');
   }
 
-  function saveServerUrl() {
+  /** The saved server URL, or null when none is set or the state is unreadable. */
+  async function currentServer() {
+    try {
+      const state = await window.electronAPI.getAppState();
+      return state.ok ? state.data.serverUrl : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveServerUrl() {
     const input   = document.getElementById('server-url-input');
     const errorEl = document.getElementById('server-url-error');
-    const btn     = document.getElementById('server-url-save-btn');
     errorEl.textContent = '';
 
     const val = input.value.trim();
@@ -145,41 +157,45 @@
       errorEl.textContent = 'URL cannot be empty';
       return;
     }
-    try { new URL(val); } catch {
-      errorEl.textContent = 'Enter a valid URL (e.g. http://localhost:8080)';
+
+    let r;
+    try {
+      r = await window.electronAPI.setServerUrl(val);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+    // The main process asks the user. A declined change restores the saved address.
+    if (!r.ok && r.error.code === 'cancelled') {
+      const saved = await currentServer();
+      if (saved !== null) input.value = saved;
       return;
     }
-
-    setPref(STORAGE_KEYS.serverUrl, val);
-    // Apply immediately — no restart needed.
-    if (window.APIClient) window.APIClient.BASE_URL = val;
-    btn.textContent = 'Saved ✓';
-    setTimeout(function () { btn.textContent = 'Save'; }, 2000);
-    window.UI.toast('Server URL updated', 'success');
+    // Another change is already waiting for an answer.
+    if (!r.ok && r.error.code === 'server_change_pending') return;
+    if (!r.ok) {
+      errorEl.textContent = r.error.code === 'invalid_server_url'
+        ? 'Enter a server address that starts with https://.'
+        : 'Could not save the server address.';
+      return;
+    }
+    if (r.data.changed) window.Auth.checkSession();
   }
 
   // ---- Public interface ------------------------------------------------------
 
-  let _returnToFiles = false;
-
-  function show() {
-    _returnToFiles = !document.getElementById('file-browser').classList.contains('hidden');
-    ['dashboard', 'file-browser', 'history', 'account'].forEach(function (id) {
+  async function show() {
+    ['session-status', 'dashboard', 'file-browser', 'history', 'account'].forEach(function (id) {
       document.getElementById(id).classList.add('hidden');
     });
-    const el = document.getElementById('settings');
     render();
-    el.classList.remove('hidden');
+    const state = await currentServer();
+    document.getElementById('server-url-input').value = state || '';
+    document.getElementById('settings').classList.remove('hidden');
   }
 
   function hide() {
     document.getElementById('settings').classList.add('hidden');
-    if (_returnToFiles) {
-      const cur = window.Files.getCurrent();
-      window.Files.show(cur.folderId, cur.folderPath);
-    } else {
-      window.Dashboard.show();
-    }
+    window.Auth.showHome();
   }
 
   window.Settings = { show, hide };

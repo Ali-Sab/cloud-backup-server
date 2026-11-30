@@ -3,8 +3,8 @@
 Cloud Backup is one Go service. It stores file metadata in SQLite and file content in a folder of
 files on disk. Users sign in through account-manager. Explicit deletes go to a 90-day recycle bin.
 
-> **Warning:** no client works with this server yet. The desktop app and the web page come in
-> later updates.
+> **Status:** the desktop app can sign in, manage devices and change settings. Folder backup views
+> and the web page come in later updates.
 
 ---
 
@@ -73,6 +73,25 @@ The server writes one database snapshot each UTC day into `data/snapshots/`, and
 newest 7. Three commands help you recover: `verify` checks the stored files, `export` copies one
 folder to a readable directory, and `after-restore` prepares a restored database. Run them with
 `docker compose run --rm backend <command>`. See [Recovery](docs/architecture.md#recovery).
+
+---
+
+## Desktop app
+
+The desktop app is in `frontend/`. Run it with `npm start`. See [docs/development.md](docs/development.md).
+
+- **Server:** enter the server address in Settings. Use `https://`. `http://` works only for
+  `localhost` and `127.0.0.1`. The address has no path, query or fragment.
+- **Sign in:** the app opens your browser. Approve the sign-in there. The app waits up to 5 minutes.
+- **Devices:** the Account panel lists this account's devices. Revoke removes a device's access,
+  and that computer must sign in again.
+- **Change server:** the app asks you to confirm in a system dialog. The change signs you out and
+  unlinks folders on this PC.
+- **Folders:** after sign-out, an expired sign-in or an account change, a folder must be picked
+  again before it can be linked.
+- **Settings:** the theme and auto-backup settings are saved on this PC. Settings saved by an
+  earlier version return to their defaults once.
+- To run a program or script, use the file manager.
 
 ---
 

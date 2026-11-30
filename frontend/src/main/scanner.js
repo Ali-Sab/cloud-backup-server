@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { isIgnoredName, isUploadablePath, isWellFormed, replaceLoneSurrogates } = require('./paths');
+const { codeOf } = require('./error-code');
 
 function failWith(code) {
   const err = new Error(code);
@@ -10,9 +11,6 @@ function failWith(code) {
   return err;
 }
 
-function codeOf(err) {
-  return (err && err.code) || 'read_failed';
-}
 
 /**
  * lstat with { bigint: true }. Does not follow links. Rejects with the fs error.

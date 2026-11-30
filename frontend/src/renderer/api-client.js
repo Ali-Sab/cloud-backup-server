@@ -2,21 +2,16 @@
  * API client for Cloud Backup Server.
  *
  * Provides:
- *   - APIClient        — fetch wrapper with cookie auth and a single-flight refresh
- *   - AuthExpiredError — thrown when a refresh attempt fails
+ *   - APIClient        — sends requests through the main process bridge
+ *   - AuthExpiredError — the session is no longer signed in
+ *   - ApiError         — a failed call, with the code from the main process
  *   - escapeHtml       — XSS-safe HTML escaping (shared utility)
  *
- * Auth is cookie-only. The browser/Electron session attaches the access_token
- * cookie automatically. There are no tokens in memory or localStorage.
+ * The page sends no requests itself. The main process makes every request and
+ * holds the token.
  */
 
 'use strict';
-
-// BASE_URL is mutable — the Settings panel updates it without restart.
-let BASE_URL = (typeof process !== 'undefined' && process.env.API_BASE_URL)
-  ? process.env.API_BASE_URL
-  : (typeof localStorage !== 'undefined' && localStorage.getItem('settings_server_url'))
-  || 'http://localhost:8080';
 
 /** XSS-safe HTML escaping. Canonical definition — shared by other modules. */
 function escapeHtml(str) {
@@ -27,95 +22,57 @@ function escapeHtml(str) {
 
 class AuthExpiredError extends Error {
   constructor() {
-    super('Session expired — please log in again');
+    super('Session expired — please sign in again');
     this.name = 'AuthExpiredError';
   }
 }
 
-// ---- Refresh lock --------------------------------------------------------
-// Ensures concurrent 401 responses share a single refresh call.
-
-let _refreshPromise = null;
-
-async function _doRefresh() {
-  try {
-    const resp = await fetch(`${BASE_URL}/api/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    return resp.ok;
-  } catch {
-    return false;
+/** Thrown for a failed API call that has a code from the main process. */
+class ApiError extends Error {
+  constructor(code) {
+    super(code);
+    this.name = 'ApiError';
+    this.code = code;
   }
 }
 
-function _refreshOnce() {
-  if (!_refreshPromise) {
-    _refreshPromise = _doRefresh().finally(() => { _refreshPromise = null; });
-  }
-  return _refreshPromise;
-}
+const AUTH_CHECK_MESSAGE = 'The server cannot check your sign-in right now. Try again later.';
 
 // ---- APIClient -----------------------------------------------------------
 
 const APIClient = {
-  get BASE_URL() { return BASE_URL; },
-  set BASE_URL(v) { BASE_URL = v; },
-
   /**
-   * Make an authenticated request. Cookies attach automatically.
-   * On 401, attempts one refresh + retry; if refresh fails, throws AuthExpiredError.
+   * Make a request through the main process. Resolves for any HTTP status
+   * except the auth cases, which throw.
    */
-  async request(path, options = {}) {
-    let resp = await this._doRequest(path, options);
-    if (resp.status === 401) {
-      const refreshed = await _refreshOnce();
-      if (!refreshed) throw new AuthExpiredError();
-      resp = await this._doRequest(path, options);
+  async request(path, { method = 'GET', body } = {}) {
+    const msg = body === undefined ? { method, path } : { method, path, body };
+    const r = await window.electronAPI.apiRequest(msg);
+    if (!r.ok) {
+      if (r.error.code === 'signed_out') throw new AuthExpiredError();
+      throw new ApiError(r.error.code);
     }
-    return resp;
-  },
-
-  /** Unauthenticated POST (login, register). */
-  async post(path, body) {
-    return fetch(`${BASE_URL}${path}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  },
-
-  /** Authenticated PUT with a JSON body. */
-  put(path, body) {
-    return this.request(path, { method: 'PUT', body: JSON.stringify(body) });
-  },
-
-  /**
-   * Try a single proactive refresh. Used at startup to revive a persisted
-   * session — GET /api/session always returns 200 so the auto-refresh in
-   * request() never fires on its own there.
-   */
-  tryRefresh() {
-    return _refreshOnce();
-  },
-
-  async _doRequest(path, options = {}) {
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
+    const { status, body: data } = r.data;
+    if (status === 401) throw new AuthExpiredError();
+    if (status === 503 && data && data.error === 'auth_check_unavailable') {
+      throw new Error('auth_check_unavailable');
+    }
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => data,
     };
-    return fetch(`${BASE_URL}${path}`, { credentials: 'include', ...options, headers });
   },
 };
 
 // ---- Exports -------------------------------------------------------------
 
 if (typeof module !== 'undefined') {
-  module.exports = { APIClient, AuthExpiredError, escapeHtml };
+  module.exports = { APIClient, AuthExpiredError, ApiError, escapeHtml, AUTH_CHECK_MESSAGE };
 } else if (typeof window !== 'undefined') {
   window.APIClient = APIClient;
   window.AuthExpiredError = AuthExpiredError;
   window.escapeHtml = escapeHtml;
+  window.ApiError = ApiError;
+  window.AUTH_CHECK_MESSAGE = AUTH_CHECK_MESSAGE;
 }

@@ -9,7 +9,8 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
 
-const DEFAULTS = { serverUrl: null, folders: {}, autoBackup: true, startAtLogin: false };
+const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, startAtLogin: false };
+const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 
 function configFile(value) {
   const file = path.join(makeTmp(), 'config.json');
@@ -42,18 +43,41 @@ describe('normalizeServerUrl', () => {
 });
 
 describe('loadConfig', () => {
+  const unreadable = { name: 'Error', code: 'config_unreadable', message: 'config_unreadable' };
+
+  /** The thrown value, or undefined when loadConfig returns. */
+  function loadError(file) {
+    try {
+      loadConfig(file);
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  }
+
+  test('C3: a missing file gives the defaults', () => {
+    expect(loadConfig(configFile(undefined))).toEqual(DEFAULTS);
+  });
+
   test.each([
-    ['a missing file', undefined],
-    ['a corrupt file', '{"serverUrl":'],
+    ['a corrupt file', '{"serverUrl":"https://secret.example",'],
+    ['an empty file', ''],
     ['an array', '[1]'],
     ['null', 'null'],
     ['a string', '"x"'],
-  ])('C3: %s gives the defaults', (_label, content) => {
-    expect(loadConfig(configFile(content))).toEqual(DEFAULTS);
+  ])('C3: %s throws config_unreadable, with no other message, and keeps the file', (_label, content) => {
+    const file = configFile(content);
+    const err = loadError(file);
+    expect(err).toBeDefined();
+    expect({ name: err.name, code: err.code, message: err.message }).toEqual(unreadable);
+    expect(err.cause).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toBe(content);
   });
 
-  test('C3: an unreadable file gives the defaults', () => {
-    expect(loadConfig(makeTmp())).toEqual(DEFAULTS);
+  test('C3: an unreadable file throws config_unreadable', () => {
+    const err = loadError(makeTmp());
+    expect(err).toBeDefined();
+    expect({ name: err.name, code: err.code, message: err.message }).toEqual(unreadable);
   });
 
   test('C3: the result is mutable and does not change DEFAULT_CONFIG', () => {
@@ -66,6 +90,7 @@ describe('loadConfig', () => {
     expect(Object.keys(DEFAULT_CONFIG.folders)).toEqual([]);
     expect(DEFAULT_CONFIG.autoBackup).toBe(true);
     expect(DEFAULT_CONFIG.serverUrl).toBeNull();
+    expect(DEFAULT_CONFIG.account).toBeNull();
     expect(loadConfig(file)).toEqual(DEFAULTS);
   });
 
@@ -90,13 +115,39 @@ describe('loadConfig', () => {
 
   test('C4: a good URL is normalized and boolean flags are kept', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h/', autoBackup: false, startAtLogin: true }));
-    expect(cfg).toEqual({ serverUrl: 'https://h', folders: {}, autoBackup: false, startAtLogin: true });
+    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, startAtLogin: true });
+  });
+
+  test('C4: an account is kept as a new object with only its id and name', () => {
+    const cfg = loadConfig(configFile({ account: { ...ACCOUNT, token: 'x' } }));
+    expect(cfg.account).toStrictEqual(ACCOUNT);
+  });
+
+  test.each([
+    ['a short ID', { id: 'a'.repeat(31), name: 'user-1' }],
+    ['a long ID', { id: 'a'.repeat(33), name: 'user-1' }],
+    ['an uppercase ID', { id: 'A'.repeat(32), name: 'user-1' }],
+    ['a non-hex ID', { id: 'g'.repeat(32), name: 'user-1' }],
+    ['a numeric ID', { id: 5, name: 'user-1' }],
+    ['an ID inside an array', { id: ['a'.repeat(32)], name: 'user-1' }],
+    ['no ID', { name: 'user-1' }],
+    ['an empty name', { id: 'a'.repeat(32), name: '' }],
+    ['a numeric name', { id: 'a'.repeat(32), name: 5 }],
+    ['no name', { id: 'a'.repeat(32) }],
+    ['a string', 'user-1'],
+    ['a number', 5],
+    ['an array', [ACCOUNT]],
+  ])('C4: an account with %s loads as null', (_label, account) => {
+    const cfg = loadConfig(configFile({ serverUrl: 'https://h', account }));
+    expect(cfg.account).toBeNull();
+    expect(cfg.serverUrl).toBe('https://h');
   });
 });
 
 describe('saveConfig', () => {
   const sample = () => ({
     serverUrl: 'https://h',
+    account: { id: 'a'.repeat(32), name: 'user-1' },
     folders: { 7: { localPath: path.resolve('/data/docs') } },
     autoBackup: false,
     startAtLogin: true,

@@ -1230,6 +1230,25 @@ describe('restore', () => {
     expect(read(h.root, 'a.txt')).toBe('one');
   });
 
+  test.each([
+    ['is touched', (h, file) => setMtime(file, 1400000000000)],
+    // The old file exists while the new one is made, so the inode differs.
+    ['is replaced by a file with the same content', (h, file) => {
+      const other = write(h.base, 'replacement', 'two');
+      fs.renameSync(other, file);
+    }],
+  ])('R6: a local file that %s during the download is still restored', async (_label, change) => {
+    const h = restoreHarness('two');
+    const file = path.join(h.root, 'a.txt');
+    h.server.on('content', (call, next) => {
+      change(h, file);
+      return next();
+    });
+    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: false });
+    expect(read(h.root, 'a.txt')).toBe('one');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+  });
+
   testLinks('R7: a linked target is refused', async () => {
     const h = restoreHarness();
     write(h.outside, 'o', 'outside');

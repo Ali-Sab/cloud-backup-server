@@ -91,9 +91,23 @@ Run the same commands locally before you push.
 
 ```bash
 cd frontend
-npm install
+npm ci
+npm start      # starts the Electron app (electron .)
 npm test -- --ci
 ```
+
+In the app, enter the server address in Settings. A real sign-in needs the account-manager setup
+above.
+
+Sign-in opens the browser at the server's device sign-in page. You approve it there. The app
+listens on `127.0.0.1` for the redirect and stops waiting after 5 minutes.
+
+The app keeps its files in the user data folder of Electron:
+
+- `config.json`: the server address and the folder links,
+- `token.bin`: the device token, encrypted with the OS key store. If no OS key store is available,
+  the token is kept in memory only,
+- `index/`: the local index.
 
 Jest tests are in `frontend/__tests__/`. The Electron app is not started in the tests. The
 `__mocks__/electron.js` file replaces Electron.

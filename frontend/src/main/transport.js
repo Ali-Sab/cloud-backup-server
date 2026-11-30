@@ -35,8 +35,8 @@ function raceAbort(promise, signal) {
   });
 }
 
-// Reads a web stream up to MAX_JSON_BYTES. Over the cap, or on abort, it cancels and rejects.
-async function readWebBody(stream, signal) {
+// Reads a web stream up to limit bytes. Over the cap, or on abort, it cancels and rejects.
+async function readWebBody(stream, signal, limit) {
   if (!stream) return Buffer.alloc(0);
   const reader = stream.getReader();
   const cancel = () => reader.cancel().catch(() => {});
@@ -55,7 +55,7 @@ async function readWebBody(stream, signal) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_JSON_BYTES) {
+      if (total > limit) {
         await cancel();
         throw new TransportError('response_too_large');
       }
@@ -66,6 +66,16 @@ async function readWebBody(stream, signal) {
     return Buffer.concat(chunks);
   } finally {
     signal.removeEventListener('abort', onAbort);
+  }
+}
+
+// Empty or unparseable bodies give null. A cut body is never parsed.
+function parseBody(buf) {
+  if (!buf || buf.length === 0) return null;
+  try {
+    return JSON.parse(Buffer.from(buf).toString('utf8'));
+  } catch (err) {
+    return null;
   }
 }
 
@@ -110,16 +120,6 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
     const v = Array.isArray(value) ? value[0] : value;
     if (typeof v !== 'string' || !/^[0-9]+$/.test(v)) return null;
     return Number(v) * 1000;
-  }
-
-  // Empty or unparseable bodies give null. A cut body is never parsed.
-  function parseBody(buf) {
-    if (!buf || buf.length === 0) return null;
-    try {
-      return JSON.parse(Buffer.from(buf).toString('utf8'));
-    } catch (err) {
-      return null;
-    }
   }
 
   // Signs out on a 401 for the token that was sent. A throwing listener must not stop the response.
@@ -183,7 +183,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
           cache: 'no-store',
           signal: controller.signal,
         });
-        return { resp: r, buf: await readWebBody(r.body, controller.signal) };
+        return { resp: r, buf: await readWebBody(r.body, controller.signal, MAX_JSON_BYTES) };
       })();
       ({ resp, buf } = await raceAbort(exchange, controller.signal));
     } catch (err) {
@@ -406,4 +406,36 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
   return { json, upload, download };
 }
 
-module.exports = { createTransport, DEFAULT_TIMEOUTS, MAX_JSON_BYTES, MAX_ERROR_BYTES };
+/** Unauthenticated JSON POST for sign-in and sign-out. Returns async (url, body) -> {status, body}. */
+function createPostJson({ net, timeoutMs = 30000 }) {
+  return async function postJson(url, body) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let resp;
+    let buf;
+    try {
+      // The timeout does not depend on net.fetch honouring the signal.
+      const exchange = (async () => {
+        const r = await net.fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(body),
+          redirect: 'error',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        return { resp: r, buf: await readWebBody(r.body, controller.signal, MAX_ERROR_BYTES) };
+      })();
+      ({ resp, buf } = await raceAbort(exchange, controller.signal));
+    } catch (err) {
+      if (err instanceof TransportError) throw err;
+      throw new TransportError(controller.signal.aborted ? 'timeout' : 'network');
+    } finally {
+      clearTimeout(timer);
+    }
+    return { status: resp.status, body: parseBody(buf) };
+  };
+}
+
+module.exports = { createTransport, createPostJson, DEFAULT_TIMEOUTS, MAX_JSON_BYTES, MAX_ERROR_BYTES };

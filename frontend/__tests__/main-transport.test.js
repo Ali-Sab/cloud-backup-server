@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { createTransport, MAX_JSON_BYTES, MAX_ERROR_BYTES } = require('../src/main/transport');
+const { createTransport, createPostJson, MAX_JSON_BYTES, MAX_ERROR_BYTES } = require('../src/main/transport');
 const { fakeNet } = require('./helpers/fake-net');
 const { makeTmp, cleanupTmp, write, sha256, delay, waitFor } = require('./helpers/tmp');
 
@@ -707,5 +707,80 @@ describe('a JSON timeout when fetch ignores the abort signal', () => {
     await waitFor(() => cancelled);
     await delay(30);
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPostJson', () => {
+  const URL_ = BASE + '/backup/api/device/token';
+
+  function setupPost(fetch, options = {}) {
+    const net = fakeNet(fetch ? { fetch } : {});
+    return { net, postJson: createPostJson({ net, ...options }) };
+  }
+
+  /** A JSON string body of exactly the given number of bytes. */
+  const jsonOfSize = (bytes) => '"' + 'a'.repeat(bytes - 2) + '"';
+
+  test('J1: posts JSON with no authorization, no redirects and no credentials', async () => {
+    const t = setupPost(async () => new Response('{"token":"t"}', { status: 200 }));
+    await expect(t.postJson(URL_, { code: 'c', code_verifier: 'v' }))
+      .resolves.toStrictEqual({ status: 200, body: { token: 't' } });
+    expect(t.net.fetches).toHaveLength(1);
+    expect(t.net.requests).toHaveLength(0);
+    const { url, init } = t.net.fetches[0];
+    expect(url).toBe(URL_);
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('error');
+    expect(init.credentials).toBe('omit');
+    expect(init.cache).toBe('no-store');
+    expect(init.signal).toBeDefined();
+    expect(JSON.parse(init.body)).toEqual({ code: 'c', code_verifier: 'v' });
+    const headers = new Headers(init.headers);
+    expect(Object.fromEntries(headers)).toEqual({ accept: 'application/json', 'content-type': 'application/json' });
+  });
+
+  test.each([
+    ['a 429', 429, '{"error":"rate"}', { error: 'rate' }],
+    ['a 400', 400, '{"error":"invalid_grant"}', { error: 'invalid_grant' }],
+    ['a 401', 401, '', null],
+    ['a 500 HTML page', 500, '<html></html>', null],
+  ])('J1: %s resolves with its status and body', async (_label, status, text, body) => {
+    const t = setupPost(async () => new Response(text, { status, headers: { 'retry-after': '5' } }));
+    await expect(t.postJson(URL_, {})).resolves.toStrictEqual({ status, body });
+  });
+
+  test('J1: a 204 gives body null', async () => {
+    const t = setupPost(async () => new Response(null, { status: 204 }));
+    await expect(t.postJson(URL_, {})).resolves.toStrictEqual({ status: 204, body: null });
+  });
+
+  test('J1: a body of exactly the error cap is accepted', async () => {
+    const t = setupPost(async () => new Response(jsonOfSize(MAX_ERROR_BYTES), { status: 200 }));
+    const result = await t.postJson(URL_, {});
+    expect(result.body).toHaveLength(MAX_ERROR_BYTES - 2);
+  });
+
+  test('J1: a body over the error cap rejects, while json keeps its larger cap', async () => {
+    const make = async () => new Response(jsonOfSize(MAX_ERROR_BYTES + 1), { status: 200 });
+    const t = setupPost(make);
+    await expect(t.postJson(URL_, {})).rejects.toMatchObject(failsWith('response_too_large'));
+    const full = setup({ fetch: make });
+    await expect(METHODS.json(full)).resolves.toMatchObject({ status: 200 });
+  });
+
+  test('J1: a fetch that never settles times out and aborts', async () => {
+    const t = setupPost(() => new Promise(() => {}), { timeoutMs: 60 });
+    await expect(t.postJson(URL_, {})).rejects.toMatchObject(failsWith('timeout'));
+    expect(t.net.fetches[0].init.signal.aborted).toBe(true);
+  });
+
+  test('J1: a body that never ends times out', async () => {
+    const t = setupPost(async () => new Response(new ReadableStream({}), { status: 200 }), { timeoutMs: 60 });
+    await expect(t.postJson(URL_, {})).rejects.toMatchObject(failsWith('timeout'));
+  });
+
+  test('J1: a fetch failure gives network', async () => {
+    const t = setupPost(async () => { throw new TypeError('net::ERR_FAILED'); });
+    await expect(t.postJson(URL_, {})).rejects.toMatchObject(failsWith('network'));
   });
 });

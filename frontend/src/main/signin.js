@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeServerUrl } = require('./config');
+const { normalizeServerUrl, ACCOUNT_ID } = require('./config');
 
 const DEFAULT_TIMEOUT_MS = 300000;
 const MAX_DEVICE_NAME = 64;
@@ -41,7 +41,8 @@ function reply(res, status, body, done) {
 /**
  * deps: { serverUrl, deviceName, openExternal(url)->Promise, postJson(url, body)->Promise<{status,body}>,
  *         http = require('http'), crypto = require('crypto'), timeoutMs = DEFAULT_TIMEOUT_MS }
- * @returns {{promise: Promise<{token:string, subject:string, deviceName:string}>, cancel():void}} (returns at once)
+ * @returns {{promise: Promise<{token:string, subject:string, deviceName:string, accountId:string}>, cancel():void}}
+ *   (returns at once). accountId is the server's 32 lowercase hex account ID.
  */
 function startSignIn(deps) {
   const {
@@ -123,9 +124,10 @@ function startSignIn(deps) {
     const ok = out && out.status === 200 && body && typeof body === 'object'
       && typeof body.token === 'string' && body.token !== ''
       && typeof body.subject === 'string' && body.subject !== ''
-      && typeof body.device_name === 'string' && body.device_name !== '';
+      && typeof body.device_name === 'string' && body.device_name !== ''
+      && typeof body.account_id === 'string' && ACCOUNT_ID.test(body.account_id);
     if (!ok) return { code: 'exchange_failed' };
-    return { value: { token: body.token, subject: body.subject, deviceName: body.device_name } };
+    return { value: { token: body.token, subject: body.subject, deviceName: body.device_name, accountId: body.account_id } };
   };
 
   const onRequest = (req, res) => {

@@ -1,139 +1,98 @@
 /**
- * Auth UI — session check, login, register, logout.
+ * Auth UI — session check, sign-in, sign-out and the header user.
  *
- * Cookie-only: tokens live in the Electron / browser session and attach
- * automatically. There is no client-side TokenStore, no remember-me toggle,
- * and no Authorization header.
+ * The page never sees a token. The main process holds the sign-in state, and
+ * the page reads it with getAppState and checks the session through the API.
  *
- * Exposes: window.Auth.checkSession
+ * Exposes: window.Auth = { checkSession, showHome, signOut }
  */
 
 'use strict';
 
 (function () {
 
-  const _mod = (typeof require !== 'undefined' && typeof module !== 'undefined')
-    ? require('./api-client')
-    : null;
-  const AuthExpiredError = _mod ? _mod.AuthExpiredError : window.AuthExpiredError;
-  const escapeHtml       = _mod ? _mod.escapeHtml       : window.escapeHtml;
-  const APIClient        = _mod ? _mod.APIClient        : window.APIClient;
+  const SIGN_IN_ERRORS = {
+    timeout:              'Sign-in timed out.',
+    access_denied:        'Sign-in was refused.',
+    rate_limited:         'Too many sign-in attempts. Try again in a minute.',
+    open_failed:          'Could not open the browser.',
+    listen_failed:        'Could not start sign-in on this computer.',
+    sign_in_in_progress:  'Sign-in is already in progress.',
+    token_store_failed:   'Could not save the sign-in on this computer.',
+  };
+  const SIGN_IN_DEFAULT = 'Sign-in failed. Try again.';
 
-  const _apiMod = (typeof require !== 'undefined' && typeof module !== 'undefined')
-    ? require('./api')
-    : null;
-  const API = _apiMod ? _apiMod.API : window.API;
-
-  // ---- Pure / testable functions ------------------------------------------
+  const PANELS = ['dashboard', 'file-browser', 'history', 'account', 'settings'];
 
   /**
    * Pure function: derive a render descriptor from a session API response.
+   * Only a non-empty string subject counts as signed in.
    */
   function renderSessionState(data) {
-    if (data.logged_in && data.user) {
-      return { type: 'logged-in', email: data.user.email };
+    if (data && typeof data.subject === 'string' && data.subject !== '') {
+      return { type: 'logged-in', subject: data.subject, deviceName: data.device_name };
     }
     return { type: 'logged-out' };
   }
 
-  /**
-   * Estimate password strength as 0–4 plus a label. Pure.
-   * Cheap heuristic — length + variety. Not a security gate, just UX guidance.
-   */
-  function passwordStrength(p) {
-    if (!p) return { score: 0, label: 'Empty' };
-    let score = 0;
-    if (p.length >= 6) score++;
-    if (p.length >= 10) score++;
-    if (/[A-Z]/.test(p) && /[a-z]/.test(p)) score++;
-    if (/[0-9]/.test(p)) score++;
-    if (/[^A-Za-z0-9]/.test(p)) score++;
-    score = Math.min(4, score);
-    const labels = ['Very weak', 'Weak', 'Okay', 'Good', 'Strong'];
-    return { score, label: labels[score] };
+  /** Maps a sign-in error code to its text. Returns null when no text is shown. */
+  function signInErrorText(code) {
+    if (code === 'cancelled' || code === 'already_signed_in') return null;
+    // Own-property check, so keys such as "constructor" use the default text.
+    if (Object.prototype.hasOwnProperty.call(SIGN_IN_ERRORS, code)) return SIGN_IN_ERRORS[code];
+    return SIGN_IN_DEFAULT;
   }
 
   // ---- DOM interaction ----------------------------------------------------
 
   if (typeof document !== 'undefined' && typeof window !== 'undefined' && !window._testMode) {
 
-    async function checkSession({ skipRefresh = false } = {}) {
+    // Each checkSession call takes a number. A result for an older number is dropped.
+    let seq = 0;
+    let signedIn = false;
+    let lastSubject = '';
+
+    const FAILED = { ok: false, error: { code: 'internal_error' } };
+
+    /** Resolves to the envelope. A rejected call becomes a failed envelope. */
+    async function call(fn) {
+      try { return await fn(); } catch { return FAILED; }
+    }
+
+    function make(tag, text, attrs) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
+      return node;
+    }
+
+    function action(label, onClick, id) {
+      const btn = make('button', label, id ? { id: id } : null);
+      btn.addEventListener('click', onClick);
+      return btn;
+    }
+
+    function renderCard(className, nodes) {
       const el = document.getElementById('session-status');
-      el.className = 'card loading';
-      el.innerHTML = '<p>Connecting to server…</p>';
-
-      // Cookie auth: try a proactive refresh so a still-valid refresh cookie
-      // restores the session without requiring re-login. /api/session always
-      // returns 200 {logged_in:false} when not authed, so request() can't
-      // auto-refresh there — we must do it proactively here.
-      // Skip when we just logged in — cookies are already fresh.
-      let firstRefreshSucceeded = false;
-      if (!skipRefresh) {
-        try { firstRefreshSucceeded = await APIClient.tryRefresh(); } catch {}
-      }
-
-      try {
-        const resp = await API.fetchSession();
-        if (!resp.ok) throw new Error(`Server responded with HTTP ${resp.status}`);
-        const data = await resp.json();
-
-        // If still not logged in after the proactive refresh, try once more —
-        // but ONLY if the first refresh didn't succeed. If it did succeed but
-        // fetchSession still returned logged_out (cookie propagation race in
-        // Electron's cross-origin cookie store), a second refresh would use
-        // the now-rotated old token and trigger reuse detection.
-        if (!data.logged_in && !skipRefresh && !firstRefreshSucceeded) {
-          try {
-            const retried = await APIClient.tryRefresh();
-            if (retried) {
-              const resp2 = await API.fetchSession();
-              if (resp2.ok) {
-                const data2 = await resp2.json();
-                renderState(el, renderSessionState(data2));
-                return;
-              }
-            }
-          } catch {}
-        }
-
-        renderState(el, renderSessionState(data));
-      } catch (err) {
-        if (err instanceof AuthExpiredError) {
-          renderState(el, { type: 'logged-out' });
-        } else {
-          renderConnectionError(el);
-        }
-      }
+      el.className = className;
+      while (el.firstChild) el.removeChild(el.firstChild);
+      for (const node of nodes) el.appendChild(node);
     }
 
-    function renderConnectionError(el) {
-      el.className = 'card error';
-      el.innerHTML = `
-        <h2>Connection Error</h2>
-        <p>Could not reach the server. Make sure the backend is running.</p>
-      `;
-      const btn = document.createElement('button');
-      btn.textContent = 'Retry';
-      btn.addEventListener('click', checkSession);
-      el.appendChild(btn);
+    function hidePanels() {
+      for (const id of PANELS) document.getElementById(id).classList.add('hidden');
     }
 
-    function renderState(el, state) {
-      if (state.type === 'logged-in') {
-        el.className = 'card hidden';
-        renderHeaderUser(state.email);
-        window.Dashboard.show();
-      } else {
-        clearHeaderUser();
-        window.Dashboard.hide();
-        window.Files.hide();
-        el.classList.remove('hidden');
-        renderLoginForm(el);
-      }
+    /** Signed-out layout: no header user, no panels, the status card only. */
+    function showSignedOut(className, nodes) {
+      signedIn = false;
+      document.getElementById('header-user').classList.add('hidden');
+      hidePanels();
+      renderCard(className, nodes);
     }
 
-    function renderHeaderUser(email) {
-      const initials = email
+    function setHeaderUser(subject) {
+      const initials = subject
         .split('@')[0]
         .replace(/[^a-zA-Z0-9]/g, ' ')
         .trim()
@@ -144,194 +103,184 @@
         .toUpperCase() || '?';
 
       const avatar = document.getElementById('header-avatar');
-      if (avatar) { avatar.textContent = initials; avatar.setAttribute('data-email', email); }
-
-      const slot = document.getElementById('header-user');
-      if (slot) slot.classList.remove('hidden');
+      avatar.textContent = initials;
+      avatar.setAttribute('data-subject', subject);
+      document.getElementById('header-user').classList.remove('hidden');
     }
 
-    function clearHeaderUser() {
-      const slot = document.getElementById('header-user');
-      if (slot) slot.classList.add('hidden');
+    // ---- Cards ---------------------------------------------------------------
+
+    function showConnectionError() {
+      showErrorCard('Connection Error', 'Could not reach the server. Make sure the backend is running.');
     }
 
-    // -- Login form ----------------------------------------------------------
-
-    function renderLoginForm(el, errorMsg) {
-      el.className = 'card logged-out';
-      el.innerHTML = `
-        <h2>Sign In</h2>
-        <p>Connect to your Cloud Backup account.</p>
-        <form id="login-form">
-          <label>
-            Email
-            <input type="email" id="email" autocomplete="email" required />
-          </label>
-          <label>
-            Password
-            <div class="password-wrapper">
-              <input type="password" id="password" autocomplete="current-password" required />
-              <button type="button" class="password-toggle" aria-label="Show password" data-target="password">👁</button>
-            </div>
-          </label>
-          <div class="form-error" id="form-error">${errorMsg ? escapeHtml(errorMsg) : ''}</div>
-          <button type="submit" id="login-submit-btn">Sign In</button>
-          <button type="button" id="register-btn">Create Account</button>
-        </form>
-      `;
-      document.getElementById('login-form').addEventListener('submit', handleLogin);
-      document.getElementById('register-btn').addEventListener('click', renderRegisterForm.bind(null, el));
-      el.querySelectorAll('.password-toggle').forEach(attachPasswordToggle);
+    function showAuthCheck() {
+      showErrorCard(null, window.AUTH_CHECK_MESSAGE);
     }
 
-    async function handleLogin(e) {
-      e.preventDefault();
-      const emailInput  = document.getElementById('email');
-      const passInput   = document.getElementById('password');
-      const email       = emailInput.value.trim();
-      const password    = passInput.value;
-      const errorEl     = document.getElementById('form-error');
-      const submitBtn   = document.getElementById('login-submit-btn');
-      errorEl.textContent = '';
-      clearFieldErrors([emailInput, passInput]);
+    function showErrorCard(title, message) {
+      const nodes = [];
+      if (title) nodes.push(make('h2', title));
+      nodes.push(make('p', message));
+      nodes.push(action('Retry', function () { checkSession(); }));
+      nodes.push(action('Change server', function () { showServerForm(); }));
+      nodes.push(action('Sign out', signOut));
+      showSignedOut('card error', nodes);
+    }
 
-      setButtonLoading(submitBtn, true, 'Signing in…');
+    // Settings are unreadable, so no button can help. The app must restart.
+    function showSettingsError() {
+      showSignedOut('card error', [
+        make('h2', 'Settings Error'),
+        make('p', 'The app cannot read its settings file (config.json). The app did not change '
+          + 'the file. Repair or move the file, then start the app again.'),
+      ]);
+    }
+
+    function showServerForm(errorText, value) {
+      const label = make('label', 'Server address');
+      const input = make('input', undefined, { id: 'server-url', type: 'url', placeholder: 'https://…' });
+      label.setAttribute('for', 'server-url');
+      input.value = value || '';
+
+      const nodes = [make('h2', 'Server'), label, input];
+      if (errorText) nodes.push(make('p', errorText, { role: 'alert' }));
+      nodes.push(action('Save', function () { saveServer(input.value.trim()); }));
+      showSignedOut('card logged-out', nodes);
+    }
+
+    async function saveServer(value) {
+      const r = await call(function () { return window.electronAPI.setServerUrl(value); });
+      // A declined change goes back to the current card.
+      if (r.ok || r.error.code === 'cancelled') {
+        checkSession();
+        return;
+      }
+      if (r.error.code === 'server_change_pending') return;
+      showServerForm(
+        r.error.code === 'invalid_server_url' ? 'Enter a server address that starts with https://.'
+          : 'Could not save the server address.',
+        value);
+    }
+
+    function showWaiting() {
+      showSignedOut('card', [
+        make('p', 'Continue in your browser…'),
+        action('Cancel', cancelSignIn, 'cancel-sign-in-btn'),
+      ]);
+    }
+
+    function showSignIn(app, errorText) {
+      const nodes = [
+        make('h2', 'Sign In'),
+        make('p', 'Server: ' + app.serverUrl),
+      ];
+      if (app.account) {
+        nodes.push(make('p', 'If you sign in with an account other than ' + app.account
+          + ', folders on this PC are unlinked.'));
+      }
+      if (!app.persistent) {
+        nodes.push(make('p', 'This computer has no secure key storage. '
+          + 'You must sign in again after each restart.'));
+      }
+      if (errorText) nodes.push(make('p', errorText, { role: 'alert' }));
+      nodes.push(action('Sign in with account manager', startSignIn, 'sign-in-btn'));
+      nodes.push(action('Change server', function () { showServerForm(); }, 'change-server-btn'));
+      showSignedOut('card logged-out', nodes);
+    }
+
+    /** Home: the signed-in subject and the one view that is available. */
+    function showHome() {
+      signedIn = true;
+      hidePanels();
+      setHeaderUser(lastSubject);
+      renderCard('card', [
+        make('h2', 'Signed in as ' + lastSubject),
+        make('p', 'Folder views are not available in this version of the app.'),
+        action('Account', function () { window.Account.show(lastSubject); }),
+      ]);
+    }
+
+    // ---- Session -------------------------------------------------------------
+
+    async function checkSession(signInError) {
+      const mine = ++seq;
+      renderCard('card loading', [make('p', 'Connecting to server…')]);
+
+      const state = await call(function () { return window.electronAPI.getAppState(); });
+      if (mine !== seq) return;
+      if (!state.ok) {
+        showConnectionError();
+        return;
+      }
+      const app = state.data;
+      if (app.configError) {
+        showSettingsError();
+        return;
+      }
+      if (!app.serverUrl) {
+        showServerForm();
+        return;
+      }
+      if (app.signingIn) {
+        showWaiting();
+        return;
+      }
+      if (!app.signedIn) {
+        showSignIn(app, signInError);
+        return;
+      }
+
       try {
-        const resp = await API.login(email, password);
-        if (!resp.ok) {
-          let msg = 'Login failed';
-          try { msg = (await resp.json()).error || msg; } catch {}
-          errorEl.textContent = msg;
-          markFieldError(password ? passInput : emailInput);
-          setButtonLoading(submitBtn, false, 'Sign In');
-          return;
+        const resp = await window.API.fetchSession();
+        if (mine !== seq) return;
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const session = renderSessionState(await resp.json());
+        if (mine !== seq) return;
+        if (session.type !== 'logged-in') throw new Error('no subject');
+        lastSubject = session.subject;
+        showHome();
+      } catch (err) {
+        if (mine !== seq) return;
+        if (err.name === 'AuthExpiredError') showSignIn(app);
+        else if (err.message === 'auth_check_unavailable') showAuthCheck();
+        else showConnectionError();
+      }
+    }
+
+    // ---- Sign-in and sign-out ----------------------------------------------
+
+    async function startSignIn() {
+      showWaiting();
+      const r = await call(function () { return window.electronAPI.signIn(); });
+      if (r.ok) {
+        if (r.data.linksCleared) {
+          window.UI.toast('You signed in with a different account. Folders on this PC were unlinked.', 'info');
         }
-        // Cookies are set by the server; skip proactive refresh since they're fresh.
-        checkSession({ skipRefresh: true });
-      } catch {
-        errorEl.textContent = 'Connection error — please try again.';
-        setButtonLoading(submitBtn, false, 'Sign In');
+        checkSession();
+        return;
       }
+      // A null text (cancelled, already_signed_in) shows no message.
+      checkSession(signInErrorText(r.error.code));
     }
 
-    // -- Register form -------------------------------------------------------
-
-    function renderRegisterForm(el) {
-      el.className = 'card logged-out';
-      el.innerHTML = `
-        <h2>Create Account</h2>
-        <form id="register-form">
-          <label>
-            Email
-            <input type="email" id="reg-email" required />
-          </label>
-          <label>
-            Password
-            <div class="password-wrapper">
-              <input type="password" id="reg-password" required />
-              <button type="button" class="password-toggle" aria-label="Show password" data-target="reg-password">👁</button>
-            </div>
-            <div id="reg-strength" class="password-strength" aria-live="polite"></div>
-          </label>
-          <div class="form-error" id="reg-error"></div>
-          <button type="submit" id="reg-submit-btn">Register</button>
-          <button type="button" id="back-btn">Back to Sign In</button>
-        </form>
-      `;
-      document.getElementById('register-form').addEventListener('submit', handleRegister);
-      document.getElementById('back-btn').addEventListener('click', () => renderLoginForm(el));
-      el.querySelectorAll('.password-toggle').forEach(attachPasswordToggle);
-
-      const passInput = document.getElementById('reg-password');
-      const strengthEl = document.getElementById('reg-strength');
-      passInput.addEventListener('input', function () {
-        const s = passwordStrength(passInput.value);
-        strengthEl.textContent = passInput.value ? `Strength: ${s.label}` : '';
-        strengthEl.dataset.score = String(s.score);
-      });
+    async function cancelSignIn() {
+      await call(function () { return window.electronAPI.cancelSignIn(); });
+      checkSession();
     }
 
-    async function handleRegister(e) {
-      e.preventDefault();
-      const emailInput = document.getElementById('reg-email');
-      const passInput  = document.getElementById('reg-password');
-      const email      = emailInput.value.trim();
-      const password   = passInput.value;
-      const errorEl    = document.getElementById('reg-error');
-      const submitBtn  = document.getElementById('reg-submit-btn');
-      errorEl.textContent = '';
-      clearFieldErrors([emailInput, passInput]);
-
-      setButtonLoading(submitBtn, true, 'Creating account…');
-      try {
-        const resp = await API.register(email, password);
-        if (!resp.ok) {
-          let msg = 'Registration failed';
-          try { msg = (await resp.json()).error || msg; } catch {}
-          errorEl.textContent = msg;
-          markFieldError(emailInput);
-          setButtonLoading(submitBtn, false, 'Register');
-          return;
-        }
-        checkSession({ skipRefresh: true });
-      } catch {
-        errorEl.textContent = 'Connection error — please try again.';
-        setButtonLoading(submitBtn, false, 'Register');
-      }
+    async function signOut() {
+      const r = await call(function () { return window.electronAPI.signOut(); });
+      if (!r.ok) window.UI.toast('Could not sign out.', 'error');
+      checkSession();
     }
 
-    // -- Auth form helpers ----------------------------------------------------
+    window.electronAPI.onAuthExpired(function () { checkSession(); });
 
-    function setButtonLoading(btn, loading, label) {
-      if (!btn) return;
-      btn.disabled = loading;
-      btn.innerHTML = loading
-        ? '<span class="btn-spinner" aria-hidden="true"></span>' + escapeHtml(label)
-        : escapeHtml(label);
-    }
+    // ---- Header --------------------------------------------------------------
 
-    function markFieldError(input) {
-      if (!input) return;
-      input.classList.add('input-error');
-      input.classList.remove('input-shake');
-      void input.offsetWidth;
-      input.classList.add('input-shake');
-      input.addEventListener('animationend', function () {
-        input.classList.remove('input-shake');
-      }, { once: true });
-    }
-
-    function clearFieldErrors(inputs) {
-      for (const input of inputs) {
-        if (input) input.classList.remove('input-error', 'input-shake');
-      }
-    }
-
-    function attachPasswordToggle(btn) {
-      btn.addEventListener('click', function () {
-        const targetId = btn.getAttribute('data-target');
-        const input = document.getElementById(targetId);
-        if (!input) return;
-        const showing = input.type === 'text';
-        input.type = showing ? 'password' : 'text';
-        btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-        btn.textContent = showing ? '👁' : '🙈';
-      });
-    }
-
-    // -- Logout --------------------------------------------------------------
-
-    async function logout() {
-      try { await API.logout(); } catch { /* cookie will expire eventually */ }
-      checkSession({ skipRefresh: true });
-    }
-
-    // Wire up logo → dashboard and History.
     document.getElementById('logo-btn').addEventListener('click', function () {
-      window.Dashboard.show();
-    });
-    document.getElementById('history-nav-btn').addEventListener('click', function () {
-      window.History.show();
+      if (signedIn) showHome();
     });
 
     // Avatar dropdown toggle with aria-expanded state
@@ -348,15 +297,15 @@
         setAvatarDropdownOpen(avatarDropdown.classList.contains('hidden'));
       });
       document.getElementById('avatar-dropdown-account').addEventListener('click', function () {
-        const email = avatarBtn.getAttribute('data-email');
-        window.Account.show(email);
+        const subject = avatarBtn.getAttribute('data-subject');
+        window.Account.show(subject);
         setAvatarDropdownOpen(false);
       });
       document.getElementById('avatar-dropdown-settings').addEventListener('click', function () {
         window.Settings.show();
         setAvatarDropdownOpen(false);
       });
-      document.getElementById('avatar-dropdown-signout').addEventListener('click', logout);
+      document.getElementById('avatar-dropdown-signout').addEventListener('click', signOut);
       document.addEventListener('click', function () {
         setAvatarDropdownOpen(false);
       });
@@ -399,13 +348,13 @@
       }
     }());
 
-    window.Auth = { checkSession };
+    window.Auth = { checkSession, showHome, signOut };
   }
 
   // ---- Exports (for Jest) -------------------------------------------------
 
   if (typeof module !== 'undefined') {
-    module.exports = { renderSessionState, passwordStrength };
+    module.exports = { renderSessionState, signInErrorText };
   }
 
 })();

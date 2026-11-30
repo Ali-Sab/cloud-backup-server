@@ -1,51 +1,47 @@
+'use strict';
+
+// The sandboxed preload cannot load local files, so the channel names are
+// written here. __tests__/preload.test.js checks them against src/main/ipc.js.
 const { contextBridge, ipcRenderer } = require('electron');
 
-// Expose a minimal, typed API surface to the renderer via window.electronAPI.
-// The renderer has no direct access to Node or Electron internals.
-//
-// Auth note: the API is cookie-only. The Electron session keeps cookies
-// across restarts, so "remember me" is now implicit — log out to forget.
+function invoke(channel, count) {
+  return (...args) => ipcRenderer.invoke(channel, ...args.slice(0, count));
+}
+
+function on(channel) {
+  return (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+// Only the fixed surface below is exposed. No ipcRenderer, no event object.
 contextBridge.exposeInMainWorld('electronAPI', {
+  getAppState: invoke('app:get-state', 0),
+  setServerUrl: invoke('server:set-url', 1),
+  signIn: invoke('auth:sign-in', 0),
+  cancelSignIn: invoke('auth:cancel-sign-in', 0),
+  signOut: invoke('auth:sign-out', 0),
+  apiRequest: invoke('api:request', 1),
+  selectDirectory: invoke('folders:select-directory', 0),
+  linkFolder: invoke('folders:link', 2),
+  unlinkFolder: invoke('folders:unlink', 1),
+  getFolderLinks: invoke('folders:links', 0),
+  readDirectory: invoke('local:read-directory', 1),
+  watchDirectory: invoke('local:watch', 1),
+  unwatchDirectory: invoke('local:unwatch', 0),
+  openFile: invoke('local:open', 2),
+  readFilePreview: invoke('local:preview', 2),
+  backupFolder: invoke('engine:backup-folder', 1),
+  backupFile: invoke('engine:backup-file', 2),
+  moveToCloudOnly: invoke('engine:move-to-cloud-only', 2),
+  restoreVersion: invoke('engine:restore', 1),
+  localStatus: invoke('engine:local-status', 1),
+  readServerPreview: invoke('engine:server-preview', 1),
 
-  // ---- Directory browser ----
-
-  selectDirectory: () => ipcRenderer.invoke('select-directory'),
-  readDirectory: (dirPath) => ipcRenderer.invoke('read-directory', dirPath),
-  watchDirectory: (dirPath) => ipcRenderer.invoke('watch-directory', dirPath),
-  unwatchDirectory: () => ipcRenderer.invoke('unwatch-directory'),
-
-  /** Register a callback that fires whenever the watched directory changes. */
-  onDirectoryChange: (callback) =>
-    ipcRenderer.on('directory-changed', (_event, data) => callback(data)),
-
-  /** Register a callback for when the watcher fails (e.g. recursive watch unsupported). */
-  onDirectoryWatchFailed: (callback) =>
-    ipcRenderer.on('directory-watch-failed', () => callback()),
-
-  // ---- File backup ----
-
-  /**
-   * Upload a single file to the backend backup endpoint. The Electron session's
-   * cookie jar is forwarded automatically — no token argument required.
-   */
-  uploadFile: (rootPath, relativePath, apiBaseUrl, restoredFromVersionId) =>
-    ipcRenderer.invoke('upload-file', { rootPath, relativePath, apiBaseUrl, restoredFromVersionId }),
-
-  checksumFile: (rootPath, relativePath) =>
-    ipcRenderer.invoke('checksum-file', { rootPath, relativePath }),
-
-  saveFile: (rootPath, relativePath, buffer) =>
-    ipcRenderer.invoke('save-file', { rootPath, relativePath, buffer }),
-
-  deleteFile: (rootPath, relativePath) =>
-    ipcRenderer.invoke('delete-file', { rootPath, relativePath }),
-
-  openFile: (rootPath, relativePath) =>
-    ipcRenderer.invoke('open-file', { rootPath, relativePath }),
-
-  getAllFilePaths: (rootPath) =>
-    ipcRenderer.invoke('get-all-file-paths', { rootPath }),
-
-  readFilePreview: (rootPath, relativePath) =>
-    ipcRenderer.invoke('read-file-preview', { rootPath, relativePath }),
+  onAuthExpired: on('auth-expired'),
+  onBackupProgress: on('backup-progress'),
+  onDirectoryChange: on('directory-changed'),
+  onDirectoryWatchFailed: on('directory-watch-failed'),
 });

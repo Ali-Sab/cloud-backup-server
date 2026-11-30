@@ -1,6 +1,7 @@
 'use strict';
 
 const { EngineError } = require('./errors');
+const { codeOf } = require('./error-code');
 
 const BATCH_SIZE = 500;
 const UPLOAD_CONCURRENCY = 2;
@@ -57,19 +58,13 @@ function isUploadShape(b) {
     && typeof b.created === 'boolean' && typeof b.in_bin === 'boolean');
 }
 
-/** Moved from engine.js. */
 function checkDetails(b) {
   return Boolean(b && b.file && isVersionShape(b.file.current) && Array.isArray(b.versions));
 }
 
-/** Moved from engine.js. */
 function pickTarget(details, versionId) {
   if (versionId === null) return details.file.current;
   return details.versions.find((v) => isVersionShape(v) && v.id === versionId) || null;
-}
-
-function codeOf(err) {
-  return (err && err.code) || 'read_failed';
 }
 
 function isRunState(err) {

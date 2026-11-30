@@ -2,8 +2,8 @@
  * API layer — one function per backend endpoint.
  *
  * This is the only file that knows URL strings.
- * All functions return a raw fetch Response so callers can check .ok and call .json().
- * UI modules never call APIClient directly — they go through this layer.
+ * Every function returns the APIClient.request result: { ok, status, json() }.
+ * UI modules go through this layer, never through APIClient directly.
  */
 
 'use strict';
@@ -15,156 +15,90 @@
     : null;
   const APIClient = _mod ? _mod.APIClient : window.APIClient;
 
+  const BASE = '/backup/api';
+
   const API = {
 
-    // ---- Session ----
+    // ---- Session and devices ----
 
     fetchSession() {
-      return APIClient.request('/api/session');
+      return APIClient.request(BASE + '/session');
     },
 
-    // ---- Auth ----
-
-    login(email, password) {
-      return APIClient.post('/api/auth/login', { email, password });
+    getDevices() {
+      return APIClient.request(BASE + '/devices');
     },
 
-    register(email, password) {
-      return APIClient.post('/api/auth/register', { email, password });
-    },
-
-    logout() {
-      return APIClient.post('/api/auth/logout', {});
+    revokeDevice(id) {
+      return APIClient.request(BASE + '/devices/' + encodeURIComponent(id), { method: 'DELETE' });
     },
 
     // ---- Folders ----
 
-    /** Returns { folders: [...FolderStats] } */
     getFolders() {
-      return APIClient.request('/api/folders');
+      return APIClient.request(BASE + '/folders');
     },
 
-    /** Creates a new watched folder. Body: { path, name? }. Returns FolderResponse. */
-    addFolder(path, name) {
-      const body = { path };
-      if (name !== undefined && name !== '') body.name = name;
-      return APIClient.request('/api/folders', { method: 'POST', body: JSON.stringify(body) });
+    addFolder(name) {
+      return APIClient.request(BASE + '/folders', { method: 'POST', body: { name } });
     },
 
-    /** Deletes a folder and all its backups. */
-    removeFolder(id) {
-      return APIClient.request('/api/folders/' + id, { method: 'DELETE' });
-    },
-
-    /** Renames a folder. Body: { name }. Returns updated FolderResponse. */
     renameFolder(id, name) {
-      return APIClient.request('/api/folders/' + id, {
-        method: 'PUT',
-        body: JSON.stringify({ name }),
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id), {
+        method: 'PATCH',
+        body: { name },
       });
     },
 
-    // ---- Account management ----
-
-    /** Change the authenticated user's email. Requires current password. */
-    changeEmail(newEmail, currentPassword) {
-      return APIClient.request('/api/account/email', {
-        method: 'PUT',
-        body: JSON.stringify({ new_email: newEmail, current_password: currentPassword }),
-      });
-    },
-
-    /** Change the authenticated user's password. Requires current password. Revokes all sessions. */
-    changePassword(currentPassword, newPassword) {
-      return APIClient.request('/api/account/password', {
-        method: 'PUT',
-        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-      });
-    },
-
-    /** Permanently delete the account and all its data. Requires current password. */
-    deleteAccount(currentPassword) {
-      return APIClient.request('/api/account', {
+    deleteFolder(id, confirmName) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id), {
         method: 'DELETE',
-        body: JSON.stringify({ current_password: currentPassword }),
+        body: { confirm_name: confirmName },
       });
     },
 
-    // ---- Per-folder files ----
+    // ---- Files in a folder ----
 
-    /** Returns { files: [...] } for the given folder. */
-    getFolderFiles(id) {
-      return APIClient.request('/api/folders/' + id + '/files');
+    getTree(id, dir = '') {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/tree?dir=' + encodeURIComponent(dir));
     },
 
-    /**
-     * Atomically replaces the stored file list for a folder.
-     * @param {number} id
-     * @param {Array<{name, relative_path, is_directory, size, modified_ms}>} files
-     */
-    syncFolderFiles(id, files) {
-      return APIClient.put('/api/folders/' + id + '/sync', { files });
+    listFiles(id, after = '') {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/files?after=' + encodeURIComponent(after));
     },
 
-    // ---- Per-folder backups ----
-
-    /** Returns { backups: [...] } for the given folder. */
-    getFolderBackups(id) {
-      return APIClient.request('/api/folders/' + id + '/backups');
+    search(id, q) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/search?q=' + encodeURIComponent(q));
     },
 
-    /**
-     * Download a backed-up file from a specific folder.
-     * Returns a raw Response with the binary body.
-     * @param {number} id           - folder ID
-     * @param {string} relativePath - e.g. "photos/2024/img.jpg"
-     */
-    downloadFromFolder(id, relativePath) {
-      const encoded = relativePath.split('/').map(encodeURIComponent).join('/');
-      return APIClient.request('/api/folders/' + id + '/backup/' + encoded);
+    getFile(id, path) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/file?path=' + encodeURIComponent(path));
     },
 
-    /**
-     * List all preserved versions for a specific file.
-     * @param {number} folderId
-     * @param {string} relativePath
-     */
-    getFileVersions(folderId, relativePath) {
-      const encoded = encodeURIComponent(relativePath);
-      return APIClient.request('/api/folders/' + folderId + '/versions?path=' + encoded);
+    deleteFile(id, path) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/file?path=' + encodeURIComponent(path), { method: 'DELETE' });
     },
 
-    /**
-     * Download a specific version by its version-row ID.
-     * Returns a raw Response with the binary body.
-     * @param {number} folderId
-     * @param {number} versionId
-     */
-    downloadFileVersion(folderId, versionId) {
-      return APIClient.request('/api/folders/' + folderId + '/versions/' + versionId);
+    deleteVersion(id, versionId) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id)
+        + '/versions/' + encodeURIComponent(versionId), { method: 'DELETE' });
     },
 
-    /**
-     * Delete the cloud backup (all versions) for a single file.
-     * @param {number} folderId
-     * @param {string} relativePath
-     */
-    deleteFileBackup(folderId, relativePath) {
-      const encoded = relativePath.split('/').map(encodeURIComponent).join('/');
-      return APIClient.request('/api/folders/' + folderId + '/backup/' + encoded, { method: 'DELETE' });
-    },
+    // ---- History ----
 
-    /**
-     * Fetch paginated backup history across all folders, or scoped to one folder.
-     * @param {{ folderId?: number, limit?: number, offset?: number }} opts
-     */
-    getBackupHistory(opts) {
-      const params = new URLSearchParams();
-      if (opts && opts.folderId) params.set('folder_id', opts.folderId);
-      if (opts && opts.limit)    params.set('limit',     opts.limit);
-      if (opts && opts.offset)   params.set('offset',    opts.offset);
-      const qs = params.toString();
-      return APIClient.request('/api/history' + (qs ? '?' + qs : ''));
+    /** Query keys are added only when the option is set. */
+    getBackupHistory({ folderId, beforeId, limit } = {}) {
+      const params = [];
+      if (folderId !== undefined) params.push('folder_id=' + encodeURIComponent(folderId));
+      if (beforeId !== undefined) params.push('before_id=' + encodeURIComponent(beforeId));
+      if (limit !== undefined) params.push('limit=' + encodeURIComponent(limit));
+      const qs = params.length ? '?' + params.join('&') : '';
+      return APIClient.request(BASE + '/history' + qs);
     },
   };
 

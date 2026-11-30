@@ -8,6 +8,11 @@ module.exports = {
     static getAllWindows() { return []; }
   },
   ipcMain: { on: () => {} },
-  ipcRenderer: { sendSync: () => null },
+  ipcRenderer: {
+    sendSync: () => null,
+    invoke: () => Promise.resolve(),
+    on: () => {},
+    removeListener: () => {},
+  },
   contextBridge: { exposeInMainWorld: () => {} },
 };

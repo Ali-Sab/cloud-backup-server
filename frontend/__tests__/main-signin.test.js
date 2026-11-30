@@ -11,7 +11,10 @@ const { delay, deferred, waitFor } = require('./helpers/tmp');
 
 const SERVER = 'https://backup.example';
 const CODE = 'c'.repeat(20) + 'SECRETCODE' + 'd'.repeat(13);
-const OK_BODY = { token: 'tok-9', session_id: 3, subject: 'user-1', device_name: 'My PC' };
+const ACCOUNT_ID = 'a'.repeat(32);
+const OK_BODY = {
+  token: 'tok-9', session_id: 3, subject: 'user-1', account_id: ACCOUNT_ID, device_name: 'My PC',
+};
 
 const flows = [];
 const listeners = [];
@@ -116,7 +119,9 @@ describe('startSignIn', () => {
     const page = await b.good();
     expect(page.status).toBe(200);
     expect(page.body).toContain('Signed in. You can close this tab.');
-    await expect(t.flow.promise).resolves.toEqual({ token: 'tok-9', subject: 'user-1', deviceName: 'My PC' });
+    await expect(t.flow.promise).resolves.toEqual({
+      token: 'tok-9', subject: 'user-1', deviceName: 'My PC', accountId: ACCOUNT_ID,
+    });
 
     expect(t.deps.openExternal).toHaveBeenCalledTimes(1);
     expect(t.deps.postJson).toHaveBeenCalledTimes(1);
@@ -324,6 +329,16 @@ describe('startSignIn', () => {
     ['a 200 with an empty token', async () => ({ status: 200, body: { ...OK_BODY, token: '' } }), 'exchange_failed'],
     ['a 200 with a numeric subject', async () => ({ status: 200, body: { ...OK_BODY, subject: 5 } }), 'exchange_failed'],
     ['a 200 with no device name', async () => ({ status: 200, body: { ...OK_BODY, device_name: '' } }), 'exchange_failed'],
+    ['a 200 with no account ID',
+      async () => ({ status: 200, body: { ...OK_BODY, account_id: undefined } }), 'exchange_failed'],
+    ['a 200 with a short account ID',
+      async () => ({ status: 200, body: { ...OK_BODY, account_id: 'a'.repeat(31) } }), 'exchange_failed'],
+    ['a 200 with an uppercase account ID',
+      async () => ({ status: 200, body: { ...OK_BODY, account_id: 'A'.repeat(32) } }), 'exchange_failed'],
+    ['a 200 with a numeric account ID',
+      async () => ({ status: 200, body: { ...OK_BODY, account_id: Number('1'.repeat(32)) } }), 'exchange_failed'],
+    ['a 200 with an account ID in an array',
+      async () => ({ status: 200, body: { ...OK_BODY, account_id: [ACCOUNT_ID] } }), 'exchange_failed'],
     ['a throw', async () => { throw new Error('offline'); }, 'exchange_failed'],
     ['a 429', async () => ({ status: 429, body: null }), 'rate_limited'],
   ])('G8: %s from the exchange gives the matching error and the failure page', async (_label, impl, code) => {
@@ -426,7 +441,9 @@ describe('a browser that disconnects during the exchange', () => {
   test('a good exchange still resolves, and the listener closes', async () => {
     const { t, b, listener, exchange } = await disconnectDuringExchange();
     exchange.resolve({ status: 200, body: OK_BODY });
-    await expect(t.flow.promise).resolves.toEqual({ token: 'tok-9', subject: 'user-1', deviceName: 'My PC' });
+    await expect(t.flow.promise).resolves.toEqual({
+      token: 'tok-9', subject: 'user-1', deviceName: 'My PC', accountId: ACCOUNT_ID,
+    });
     await waitFor(() => !listener.listening, 1000);
     await expectClosed(b.port);
   });

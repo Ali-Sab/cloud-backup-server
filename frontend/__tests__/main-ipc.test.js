@@ -1,0 +1,482 @@
+/** @jest-environment node */
+
+'use strict';
+
+const {
+  CHANNELS, isAllowedApiRequest, toIpcError, createHandlers, registerIpc,
+} = require('../src/main/ipc');
+const { AppError, EngineError, TransportError } = require('../src/main/errors');
+const { SignInError } = require('../src/main/signin');
+const { deferred, delay } = require('./helpers/tmp');
+
+afterEach(() => jest.restoreAllMocks());
+
+const A = '/backup/api/';
+
+const ALLOWED = [
+  ['GET', 'session'], ['GET', 'devices'], ['GET', 'folders'], ['GET', 'history'],
+  ['GET', 'folders/1/tree'], ['GET', 'folders/12/files'], ['GET', 'folders/1700000000001/search'],
+  ['GET', 'folders/1/file'],
+  ['POST', 'folders'],
+  ['PATCH', 'folders/10'],
+  ['DELETE', 'devices/1'], ['DELETE', 'folders/1'], ['DELETE', 'folders/1/file'],
+  ['DELETE', 'folders/1/versions/20'],
+];
+
+describe('isAllowedApiRequest', () => {
+  test.each(ALLOWED)('N1: allows %s %s, with and without a query', (method, rest) => {
+    expect(isAllowedApiRequest(method, A + rest)).toBe(true);
+    expect(isAllowedApiRequest(method, A + rest + '?path=a%20b%2F..%2F%23&q=%2e%2e&x=1')).toBe(true);
+    expect(isAllowedApiRequest(method, A + rest + '?')).toBe(true);
+  });
+
+  test.each(['PUT', 'HEAD', 'OPTIONS', 'get', '', '__proto__', 'constructor', 'toString'])(
+    'N1: refuses the method %j on every allowed path', (method) => {
+      for (const [, rest] of ALLOWED) expect(isAllowedApiRequest(method, A + rest)).toBe(false);
+    });
+
+  test.each([
+    'bin', 'bin/1', 'bin/1/restore', 'account/data', 'auth/logout', 'device/token', 'auth/backchannel-logout',
+    'folders/1/scans', 'folders/1/scans/2/entries', 'folders/1/scans/2/finish', 'folders/1/file/content',
+  ])('N1: refuses the route %s for every method', (rest) => {
+    for (const method of ['GET', 'POST', 'PATCH', 'DELETE', 'PUT']) {
+      expect(isAllowedApiRequest(method, A + rest)).toBe(false);
+      expect(isAllowedApiRequest(method, A + rest + '?path=a')).toBe(false);
+    }
+  });
+
+  test.each([
+    ['DELETE', 'folders'], ['DELETE', 'devices'], ['DELETE', 'history'], ['DELETE', 'session'],
+    ['POST', 'folders/1'], ['POST', 'devices'], ['PATCH', 'folders'], ['PATCH', 'devices/1'],
+    ['GET', 'folders/1'], ['GET', 'devices/1'], ['GET', 'folders/1/versions/2'],
+    ['DELETE', 'folders/1/tree'], ['DELETE', 'folders/1/versions'],
+    ['GET', 'folders/'], ['GET', 'folders/1/tree/'], ['GET', 'folders/1/treex'], ['GET', 'xfolders'],
+    ['GET', 'folders/1/file/x'], ['GET', 'session/x'],
+  ])('N1: refuses %s %s', (method, rest) => {
+    expect(isAllowedApiRequest(method, A + rest)).toBe(false);
+  });
+
+  test.each(['0', '01', 'a', '-1', '1.5', '1a', '', '%31'])('N1: refuses the ID %j', (id) => {
+    expect(isAllowedApiRequest('GET', `${A}folders/${id}/tree`)).toBe(false);
+    expect(isAllowedApiRequest('PATCH', `${A}folders/${id}`)).toBe(false);
+    expect(isAllowedApiRequest('DELETE', `${A}devices/${id}`)).toBe(false);
+    expect(isAllowedApiRequest('DELETE', `${A}folders/1/versions/${id}`)).toBe(false);
+  });
+
+  test.each([
+    ['GET', A + 'folders/../bin'],
+    ['GET', A + 'folders/%2e%2e/bin'],
+    ['GET', A + 'bin/../folders'],
+    ['GET', A + 'bin/%2e%2e/folders'],
+    ['GET', A + 'bin/%2E%2E/session'],
+    ['DELETE', A + 'bin/.%2e/folders/1'],
+    ['GET', A + './folders'],
+    ['GET', A + '%2e/folders'],
+    ['GET', '/backup/api\\folders'],
+    ['GET', A + 'folders/1\\tree'],
+    ['GET', '//host' + A + 'session'],
+    ['GET', 'https://host' + A + 'session'],
+    ['GET', 'http://x.invalid' + A + 'session'],
+    ['GET', 'backup/api/session'],
+    ['GET', '/api/session'],
+    ['GET', '/backup/session'],
+    ['GET', ' ' + A + 'session'],
+    ['GET', A + 'session\n'],
+    ['GET', A + 'ses\nsion'],
+    ['GET', A + 'session#'],
+    ['GET', A + 'session#x'],
+    ['GET', A + 'session?x=#'],
+    ['GET', ''],
+  ])('N1: refuses %s %j', (method, path) => {
+    expect(isAllowedApiRequest(method, path)).toBe(false);
+  });
+
+  test.each([undefined, null, 5, {}, true, [A + 'session'], { toString: () => A + 'session' }])(
+    'N1: refuses the non-string %j as a path or a method', (value) => {
+      expect(isAllowedApiRequest('GET', value)).toBe(false);
+      expect(isAllowedApiRequest(value, A + 'session')).toBe(false);
+      expect(isAllowedApiRequest(['GET'], A + 'session')).toBe(false);
+    });
+
+  test('N1: a path of 8192 characters is the longest one that is allowed', () => {
+    const base = A + 'folders/1/file?path=';
+    const longest = base + 'a'.repeat(8192 - base.length);
+    expect(isAllowedApiRequest('GET', longest)).toBe(true);
+    expect(isAllowedApiRequest('GET', longest + 'a')).toBe(false);
+  });
+});
+
+/** Fakes for every dependency of the handlers. */
+function makeDeps() {
+  const appState = {
+    getState: jest.fn(() => ({ serverUrl: 'https://h', signedIn: false })),
+    getConfig: jest.fn(() => ({ serverUrl: 'https://h', folders: {} })),
+    setServerUrl: jest.fn(() => ({ serverUrl: 'https://h', changed: true })),
+    signIn: jest.fn(async () => ({ subject: 'user-1', linksCleared: false })),
+    cancelSignIn: jest.fn(),
+    signOut: jest.fn(async () => {}),
+    handleUnauthorized: jest.fn(),
+    getSelectionEpoch: jest.fn(() => 5),
+    approvePath: jest.fn(() => true),
+    linkFolder: jest.fn(),
+    unlinkFolder: jest.fn(),
+    getFolderLinks: jest.fn(() => ({ 7: '/data' })),
+  };
+  const localFiles = {
+    readDirectory: jest.fn(async () => ({ entries: [], complete: true, errors: [] })),
+    watch: jest.fn(),
+    unwatch: jest.fn(),
+    unwatchFolder: jest.fn(),
+    openFile: jest.fn(async () => {}),
+    readPreview: jest.fn(async () => new ArrayBuffer(3)),
+  };
+  const engine = {
+    backupFolder: jest.fn(async () => ({ state: 'done' })),
+    backupFile: jest.fn(async () => ({ status: 'uploaded', version: 1, sha256: 's', inBin: false })),
+    moveToCloudOnly: jest.fn(async () => ({ status: 'moved' })),
+    restore: jest.fn(async () => ({ status: 'restored', preserved: false })),
+    localStatus: jest.fn(async () => ({ rootOk: true, complete: true, statuses: {}, cloudOnly: [] })),
+    readServerPreview: jest.fn(async () => ({ buffer: new ArrayBuffer(2) })),
+  };
+  const transport = {
+    json: jest.fn(async () => ({ status: 200, body: { ok: 1 }, retryAfterMs: 5000 })),
+    upload: jest.fn(),
+    download: jest.fn(),
+  };
+  const dialog = { showOpenDialog: jest.fn(async () => ({ canceled: false, filePaths: ['/picked'] })) };
+  const win = { id: 'main window' };
+  const getWindow = () => win;
+  return { appState, localFiles, engine, transport, dialog, getWindow, win };
+}
+
+/** Handlers, and the same handlers behind registerIpc with a trusted sender. */
+function setup() {
+  const deps = makeDeps();
+  const handlers = createHandlers(deps);
+  const registered = new Map();
+  const ipcMain = { handle: jest.fn((channel, fn) => registered.set(channel, fn)) };
+  registerIpc({ ipcMain, handlers, isTrustedSender: () => true });
+  const call = (name, ...args) => handlers[CHANNELS[name]](...args);
+  const invoke = (name, ...args) => registered.get(CHANNELS[name])({}, ...args);
+  return { ...deps, handlers, call, invoke };
+}
+
+const invalidArgument = { name: 'AppError', code: 'invalid_argument' };
+
+describe('createHandlers', () => {
+  test('N5: has one handler for each channel and no other', () => {
+    const { handlers } = setup();
+    expect(Object.keys(handlers).sort()).toEqual(Object.values(CHANNELS).sort());
+    for (const handler of Object.values(handlers)) expect(typeof handler).toBe('function');
+  });
+
+  test.each([
+    ['no argument', undefined],
+    ['null', null],
+    ['a string', 'GET'],
+    ['an array', []],
+    ['an extra key', { method: 'GET', path: A + 'folders', headers: {} }],
+    ['an array body', { method: 'POST', path: A + 'folders', body: [] }],
+    ['a string body', { method: 'POST', path: A + 'folders', body: '{"name":"x"}' }],
+    ['a null body', { method: 'POST', path: A + 'folders', body: null }],
+    ['a GET with a body', { method: 'GET', path: A + 'folders', body: {} }],
+    ['a route that is not allowed', { method: 'GET', path: A + 'bin' }],
+    ['a method that is not allowed', { method: 'PUT', path: A + 'folders/1' }],
+    ['no method', { path: A + 'folders' }],
+    ['no path', { method: 'GET' }],
+  ])('N2: apiRequest with %s is invalid_argument with no transport call', async (_label, arg) => {
+    const t = setup();
+    await expect(t.call('apiRequest', arg)).rejects.toMatchObject(invalidArgument);
+    expect(t.transport.json).not.toHaveBeenCalled();
+    expect(t.transport.upload).not.toHaveBeenCalled();
+    expect(t.transport.download).not.toHaveBeenCalled();
+  });
+
+  test('N2: a good request returns only status and body', async () => {
+    const t = setup();
+    await expect(t.call('apiRequest', { method: 'GET', path: A + 'folders' }))
+      .resolves.toStrictEqual({ status: 200, body: { ok: 1 } });
+    expect(t.transport.json).toHaveBeenCalledTimes(1);
+    expect(t.transport.json.mock.calls[0].slice(0, 2)).toEqual(['GET', A + 'folders']);
+    expect(t.transport.json.mock.calls[0][2]).toBeUndefined();
+  });
+
+  test.each([
+    ['POST', 'folders', { name: 'x' }],
+    ['PATCH', 'folders/1', { name: 'y' }],
+    ['DELETE', 'folders/1', { confirm_name: 'y' }],
+  ])('N2: %s passes its body to the transport', async (method, rest, body) => {
+    const t = setup();
+    await t.call('apiRequest', { method, path: A + rest, body });
+    expect(t.transport.json).toHaveBeenCalledWith(method, A + rest, body);
+  });
+
+  test('N6: restore passes only folderId, path and versionId', async () => {
+    const t = setup();
+    const arg = { folderId: 7, path: 'a', versionId: 3, maxBytes: 1e12, root: '/', extra: true };
+    await expect(t.call('restoreVersion', arg)).resolves.toEqual({ status: 'restored', preserved: false });
+    expect(t.engine.restore.mock.calls[0]).toHaveLength(1);
+    expect(t.engine.restore.mock.calls[0][0]).toEqual({ folderId: 7, path: 'a', versionId: 3 });
+    expect(Object.keys(t.engine.restore.mock.calls[0][0]).sort()).toEqual(['folderId', 'path', 'versionId']);
+  });
+
+  test('N6: the server preview passes only three fields, so maxBytes cannot be set', async () => {
+    const t = setup();
+    const result = await t.call('readServerPreview', { folderId: 7, path: 'a', versionId: 3, maxBytes: 1e12, x: 1 });
+    expect(result.buffer.byteLength).toBe(2);
+    expect(t.engine.readServerPreview.mock.calls[0][0]).toEqual({ folderId: 7, path: 'a', versionId: 3 });
+    expect(Object.keys(t.engine.readServerPreview.mock.calls[0][0]).sort())
+      .toEqual(['folderId', 'path', 'versionId']);
+  });
+
+  test.each(['restoreVersion', 'readServerPreview'])(
+    'N6: %s refuses an argument that is not a plain object', async (name) => {
+      const t = setup();
+      for (const arg of [null, undefined, 'a', 5, []]) {
+        await expect(t.call(name, arg)).rejects.toMatchObject(invalidArgument);
+      }
+      expect(t.engine.restore).not.toHaveBeenCalled();
+      expect(t.engine.readServerPreview).not.toHaveBeenCalled();
+    });
+
+  test('N6: a preview error from the engine gives ok false with that code', async () => {
+    const t = setup();
+    t.engine.readServerPreview.mockResolvedValue({ error: 'too_large' });
+    await expect(t.call('readServerPreview', { folderId: 7, path: 'a' }))
+      .rejects.toMatchObject({ name: 'AppError', code: 'too_large' });
+    await expect(t.invoke('readServerPreview', { folderId: 7, path: 'a' }))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'too_large' } });
+  });
+
+  test('N6: local statuses become an array, also for __proto__', async () => {
+    const t = setup();
+    const statuses = JSON.parse('{"__proto__":"new","constructor":"outdated","a/b":"done"}');
+    const cloudOnly = [{ path: 'c' }];
+    t.engine.localStatus.mockResolvedValue({ rootOk: true, complete: false, statuses, cloudOnly });
+    await expect(t.call('localStatus', 7)).resolves.toEqual({
+      rootOk: true,
+      complete: false,
+      statuses: [
+        { path: '__proto__', status: 'new' },
+        { path: 'constructor', status: 'outdated' },
+        { path: 'a/b', status: 'done' },
+      ],
+      cloudOnly,
+    });
+    expect(t.engine.localStatus).toHaveBeenCalledWith(7);
+  });
+
+  test('N7: the chosen folder is approved and returned', async () => {
+    const t = setup();
+    t.dialog.showOpenDialog.mockImplementation(async () => {
+      // The epoch is read before the dialog, so a change during the dialog is seen.
+      expect(t.appState.getSelectionEpoch).toHaveBeenCalled();
+      return { canceled: false, filePaths: ['/picked'] };
+    });
+    await expect(t.call('selectDirectory')).resolves.toStrictEqual({ path: '/picked' });
+    expect(t.dialog.showOpenDialog.mock.calls[0]).toEqual([t.win, { properties: ['openDirectory'] }]);
+    expect(t.appState.approvePath.mock.calls).toEqual([['/picked', 5]]);
+  });
+
+  test('a folder dialog result is dropped when approval is refused', async () => {
+    const t = setup();
+    t.appState.approvePath.mockReturnValue(false);
+    await expect(t.call('selectDirectory')).resolves.toStrictEqual({ path: null });
+    expect(t.appState.approvePath.mock.calls).toEqual([['/picked', 5]]);
+  });
+
+  test.each([
+    ['a cancelled dialog', { canceled: true, filePaths: ['/picked'] }],
+    ['an empty selection', { canceled: false, filePaths: [] }],
+  ])('N7: %s approves nothing', async (_label, result) => {
+    const t = setup();
+    t.dialog.showOpenDialog.mockResolvedValue(result);
+    await expect(t.call('selectDirectory')).resolves.toStrictEqual({ path: null });
+    expect(t.appState.approvePath).not.toHaveBeenCalled();
+  });
+
+  test('N7: the renderer cannot supply the path to approve', async () => {
+    const t = setup();
+    t.dialog.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
+    await t.call('selectDirectory', '/etc');
+    expect(t.appState.approvePath).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])('N8: a server change with changed %s stops the watcher %d times', async (changed, times) => {
+    const t = setup();
+    t.appState.setServerUrl.mockResolvedValue({ serverUrl: 'https://h', changed });
+    await expect(t.call('setServerUrl', 'https://h/')).resolves.toEqual({ serverUrl: 'https://h', changed });
+    expect(t.appState.setServerUrl).toHaveBeenCalledWith('https://h/');
+    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(times);
+  });
+
+  test('a declined change keeps the watcher', async () => {
+    const t = setup();
+    t.appState.setServerUrl.mockRejectedValue(new AppError('cancelled'));
+    await expect(t.invoke('setServerUrl', 'https://other.example'))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'cancelled' } });
+    expect(t.localFiles.unwatch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])('N8: a sign-in with linksCleared %s stops the watcher %d times', async (linksCleared, times) => {
+    const t = setup();
+    t.appState.signIn.mockResolvedValue({ subject: 'user-1', linksCleared });
+    await expect(t.call('signIn')).resolves.toEqual({ subject: 'user-1', linksCleared });
+    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(times);
+  });
+
+  test('N8: sign out stops the watcher before it waits for the server', async () => {
+    const t = setup();
+    const gate = deferred();
+    t.appState.signOut.mockReturnValue(gate.promise);
+    let done = false;
+    const pending = t.call('signOut').then(() => { done = true; });
+    await delay(5);
+    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(1);
+    expect(t.appState.signOut).toHaveBeenCalledTimes(1);
+    expect(done).toBe(false);
+    gate.resolve();
+    await pending;
+  });
+
+  test('N8: unlink also stops the watcher of that folder', async () => {
+    const t = setup();
+    await t.call('unlinkFolder', 7);
+    expect(t.appState.unlinkFolder).toHaveBeenCalledWith(7);
+    expect(t.localFiles.unwatchFolder).toHaveBeenCalledWith(7);
+    expect(t.localFiles.unwatch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['getAppState', [], 'appState', 'getState', []],
+    ['cancelSignIn', [], 'appState', 'cancelSignIn', []],
+    ['linkFolder', [7, '/picked'], 'appState', 'linkFolder', [7, '/picked']],
+    ['readDirectory', [7], 'localFiles', 'readDirectory', [7]],
+    ['watchDirectory', [7], 'localFiles', 'watch', [7]],
+    ['unwatchDirectory', [], 'localFiles', 'unwatch', []],
+    ['openFile', [7, 'a.txt'], 'localFiles', 'openFile', [7, 'a.txt']],
+    ['readFilePreview', [7, 'a.txt'], 'localFiles', 'readPreview', [7, 'a.txt']],
+    ['backupFolder', [7], 'engine', 'backupFolder', [7]],
+    ['backupFile', [7, 'a'], 'engine', 'backupFile', [7, 'a']],
+    ['moveToCloudOnly', [7, 'a'], 'engine', 'moveToCloudOnly', [7, 'a']],
+  ])('%s calls %s on the matching module', async (name, args, target, method, expected) => {
+    const t = setup();
+    await t.call(name, ...args);
+    expect(t[target][method].mock.calls).toEqual([expected]);
+  });
+
+  test.each([
+    ['getAppState', [], { serverUrl: 'https://h', signedIn: false }],
+    ['getFolderLinks', [], { links: { 7: '/data' } }],
+    ['readDirectory', [7], { entries: [], complete: true, errors: [] }],
+    ['backupFolder', [7], { state: 'done' }],
+    ['backupFile', [7, 'a'], { status: 'uploaded', version: 1, sha256: 's', inBin: false }],
+    ['moveToCloudOnly', [7, 'a'], { status: 'moved' }],
+    ['cancelSignIn', [], {}],
+    ['signOut', [], {}],
+    ['linkFolder', [7, '/picked'], {}],
+    ['unlinkFolder', [7], {}],
+    ['watchDirectory', [7], {}],
+    ['unwatchDirectory', [], {}],
+    ['openFile', [7, 'a.txt'], {}],
+  ])('the IPC result of %s %j has its data', async (name, args, data) => {
+    const t = setup();
+    await expect(t.invoke(name, ...args)).resolves.toStrictEqual({ ok: true, data });
+  });
+
+  test('the local preview result has the buffer', async () => {
+    const t = setup();
+    const result = await t.invoke('readFilePreview', 7, 'a.txt');
+    expect(result.ok).toBe(true);
+    expect(Object.keys(result.data)).toEqual(['buffer']);
+    expect(result.data.buffer.byteLength).toBe(3);
+  });
+});
+
+describe('registerIpc', () => {
+  function register(handler, isTrustedSender = () => true) {
+    const registered = new Map();
+    const ipcMain = { handle: jest.fn((channel, fn) => registered.set(channel, fn)) };
+    registerIpc({ ipcMain, handlers: { 'x:one': handler, 'x:two': async () => 2 }, isTrustedSender });
+    return { ipcMain, registered, run: (event, ...args) => registered.get('x:one')(event, ...args) };
+  }
+
+  test('registers each handler once', () => {
+    const t = register(async () => 1);
+    expect([...t.registered.keys()]).toEqual(['x:one', 'x:two']);
+    expect(t.ipcMain.handle).toHaveBeenCalledTimes(2);
+  });
+
+  test('passes the arguments without the event, and wraps the data', async () => {
+    const handler = jest.fn(async () => ({ n: 1 }));
+    const t = register(handler);
+    await expect(t.run({ sender: 's' }, 'a', 2)).resolves.toStrictEqual({ ok: true, data: { n: 1 } });
+    expect(handler.mock.calls[0]).toEqual(['a', 2]);
+  });
+
+  test('N3: an untrusted sender gets forbidden and the handler does not run', async () => {
+    const handler = jest.fn(async () => ({}));
+    const isTrustedSender = jest.fn(() => false);
+    const t = register(handler, isTrustedSender);
+    const event = { sender: 'other' };
+    await expect(t.run(event, 'a')).resolves.toStrictEqual({ ok: false, error: { code: 'forbidden' } });
+    expect(isTrustedSender).toHaveBeenCalledWith(event);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  test('N4: a thrown error resolves as an error result', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = register(async () => { throw new AppError('too_large', { size: 9 }); });
+    await expect(t.run({})).resolves.toStrictEqual({ ok: false, error: { code: 'too_large', size: 9 } });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['its code', Object.assign(new Error('ENOENT: open /home/u/secret-name.txt'), { code: 'ENOENT' }), 'ENOENT'],
+    ['its name', new TypeError('bad value at /home/u/secret-name.txt'), 'TypeError'],
+  ])('N4: an unknown error gives internal_error, and the log has only %s', async (_label, error, logged) => {
+    const spies = ['error', 'log', 'warn', 'info', 'debug']
+      .map((name) => jest.spyOn(console, name).mockImplementation(() => {}));
+    const t = register(() => { throw error; });
+    await expect(t.run({})).resolves.toStrictEqual({ ok: false, error: { code: 'internal_error' } });
+    expect(spies[0].mock.calls).toEqual([['[ipc]', 'x:one', logged]]);
+    for (const spy of spies.slice(1)) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('toIpcError', () => {
+  const signInNamed = Object.assign(new Error('no'), { name: 'SignInError', code: 'timeout' });
+
+  test.each([
+    ['a plain EngineError', new EngineError('local_changed'), { code: 'local_changed' }],
+    ['an EngineError with status and retry', new EngineError('server_unavailable', { status: 503, retryAfterMs: 5000 }),
+      { code: 'server_unavailable', status: 503, retryAfterMs: 5000 }],
+    ['an EngineError with values that are not numbers',
+      new EngineError('server_unavailable', { status: '503 /secret', retryAfterMs: null }),
+      { code: 'server_unavailable' }],
+    ['preserve_failed with a cause', new EngineError('preserve_failed', { cause: new EngineError('upload_failed') }),
+      { code: 'preserve_failed', cause: 'upload_failed' }],
+    ['a cause with no code', new EngineError('read_failed', { cause: new Error('/home/u/secret') }),
+      { code: 'read_failed' }],
+    ['a TransportError', new TransportError('local_write', { fsCode: 'ENOSPC' }), { code: 'local_write' }],
+    ['a SignInError', new SignInError('access_denied'), { code: 'access_denied' }],
+    ['an error named SignInError', signInNamed, { code: 'timeout' }],
+    ['an AppError', new AppError('not_linked'), { code: 'not_linked' }],
+    ['too_large with a size', new AppError('too_large', { size: 51 }), { code: 'too_large', size: 51 }],
+    ['an AppError with other fields', new AppError('too_large', { size: '51', path: '/secret' }), { code: 'too_large' }],
+    ['a plain Error', new Error('/home/u/secret'), { code: 'internal_error' }],
+    ['an fs error', Object.assign(new Error('/home/u/secret'), { code: 'EACCES' }), { code: 'internal_error' }],
+    ['a plain object', { code: 'signed_out' }, { code: 'internal_error' }],
+    ['a string', 'boom', { code: 'internal_error' }],
+    ['null', null, { code: 'internal_error' }],
+    ['undefined', undefined, { code: 'internal_error' }],
+  ])('N4: %s maps to its error object', (_label, error, expected) => {
+    expect(toIpcError(error)).toStrictEqual(expected);
+  });
+});

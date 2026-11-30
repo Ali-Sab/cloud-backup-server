@@ -1,95 +1,107 @@
 /**
- * Unit tests for api.js — the API layer.
- * All tests run in Jest/jsdom — no real backend or Electron required.
+ * Unit tests for api.js, the API layer.
+ * All tests run in Jest/jsdom. No backend or Electron is required.
  */
 
 'use strict';
 
-const { APIClient } = require('../src/renderer/api-client');
-global.APIClient = APIClient;
-
 const { API } = require('../src/renderer/api');
+const { isAllowedApiRequest } = require('../src/main/ipc');
+
+let apiRequest;
 
 beforeEach(() => {
-  localStorage.clear();
+  apiRequest = jest.fn(async () => ({ ok: true, data: { status: 200, body: { here: true } } }));
+  window.electronAPI = { apiRequest };
   global.fetch = jest.fn();
 });
-afterEach(() => jest.resetAllMocks());
 
-// ---- fetchSession ----
-
-describe('API.fetchSession', () => {
-  test('returns response on success', async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ logged_in: false }),
-    }));
-
-    const resp = await API.fetchSession();
-    expect(resp.ok).toBe(true);
-    const data = await resp.json();
-    expect(data.logged_in).toBe(false);
-  });
-
-  test('returns non-ok response on server error', async () => {
-    global.fetch = jest.fn(async () => ({ ok: false, status: 500, json: async () => ({}) }));
-    const resp = await API.fetchSession();
-    expect(resp.ok).toBe(false);
-    expect(resp.status).toBe(500);
-  });
+afterEach(() => {
+  delete window.electronAPI;
 });
 
-// ---- API.login ----
+const AWKWARD = 'my dir/a #1 & b+c?/é日.txt';
+const ENC = encodeURIComponent(AWKWARD);
+const API_ = '/backup/api';
 
-describe('API.login', () => {
-  test('posts email and password to /api/auth/login', async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ access_token: 'at', refresh_token: 'rt' }),
-    }));
+const get = (path) => ({ method: 'GET', path: API_ + path });
+const del = (path) => ({ method: 'DELETE', path: API_ + path });
 
-    const resp = await API.login('user@example.com', 'secret');
+const ROWS = [
+  ['fetchSession', [], get('/session')],
+  ['getDevices', [], get('/devices')],
+  ['revokeDevice', [4], del('/devices/4')],
+  ['getFolders', [], get('/folders')],
+  ['addFolder', [AWKWARD], { method: 'POST', path: API_ + '/folders', body: { name: AWKWARD } }],
+  ['renameFolder', [7, AWKWARD], { method: 'PATCH', path: API_ + '/folders/7', body: { name: AWKWARD } }],
+  ['deleteFolder', [7, AWKWARD], { ...del('/folders/7'), body: { confirm_name: AWKWARD } }],
+  ['getTree', [7], get('/folders/7/tree?dir=')],
+  ['getTree', [7, AWKWARD], get('/folders/7/tree?dir=' + ENC)],
+  ['listFiles', [7], get('/folders/7/files?after=')],
+  ['listFiles', [7, AWKWARD], get('/folders/7/files?after=' + ENC)],
+  ['search', [7, AWKWARD], get('/folders/7/search?q=' + ENC)],
+  ['getFile', [7, AWKWARD], get('/folders/7/file?path=' + ENC)],
+  ['deleteFile', [7, AWKWARD], del('/folders/7/file?path=' + ENC)],
+  ['deleteVersion', [7, 12], del('/folders/7/versions/12')],
+  ['getBackupHistory', [], get('/history')],
+  ['getBackupHistory', [{}], get('/history')],
+  ['getBackupHistory', [{ folderId: 7 }], get('/history?folder_id=7')],
+  ['getBackupHistory', [{ beforeId: 90 }], get('/history?before_id=90')],
+  ['getBackupHistory', [{ limit: 20 }], get('/history?limit=20')],
+];
+
+describe('API', () => {
+  test.each(ROWS)('C3: %s %j sends the matching request', async (name, args, expected) => {
+    const resp = await API[name](...args);
+    expect(apiRequest).toHaveBeenCalledTimes(1);
+    expect(apiRequest.mock.calls[0]).toStrictEqual([expected]);
     expect(resp.ok).toBe(true);
-
-    const [url, opts] = global.fetch.mock.calls[0];
-    expect(url).toContain('/api/auth/login');
-    const body = JSON.parse(opts.body);
-    expect(body.email).toBe('user@example.com');
-    expect(body.password).toBe('secret');
+    await expect(resp.json()).resolves.toEqual({ here: true });
   });
 
-  test('returns non-ok response on bad credentials', async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'invalid credentials' }),
-    }));
-
-    const resp = await API.login('user@example.com', 'wrong');
-    expect(resp.ok).toBe(false);
-    expect(resp.status).toBe(401);
+  test('C3: history with all options sends all three parameters', async () => {
+    await API.getBackupHistory({ folderId: 7, beforeId: 90, limit: 20 });
+    const [{ method, path }] = apiRequest.mock.calls[0];
+    expect(method).toBe('GET');
+    const [base, query] = path.split('?');
+    expect(base).toBe(API_ + '/history');
+    expect(query.split('&').sort()).toEqual(['before_id=90', 'folder_id=7', 'limit=20']);
   });
-});
 
-// ---- API.register ----
+  test('C3: history values are encoded', async () => {
+    await API.getBackupHistory({ limit: '1&x=2' });
+    expect(apiRequest.mock.calls[0][0].path).toBe(API_ + '/history?limit=1%26x%3D2');
+  });
 
-describe('API.register', () => {
-  test('posts email and password to /api/auth/register', async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 201,
-      json: async () => ({ access_token: 'at', refresh_token: 'rt' }),
-    }));
+  test.each([
+    ['revokeDevice', ['1/../2'], '/devices/1%2F..%2F2'],
+    ['renameFolder', ['7?x', 'n'], '/folders/7%3Fx'],
+    ['deleteFolder', ['7#x', 'n'], '/folders/7%23x'],
+    ['getTree', ['7/x'], '/folders/7%2Fx/tree?dir='],
+    ['listFiles', ['7/x'], '/folders/7%2Fx/files?after='],
+    ['search', ['7/x', 'q'], '/folders/7%2Fx/search?q=q'],
+    ['getFile', ['7/x', 'p'], '/folders/7%2Fx/file?path=p'],
+    ['deleteFile', ['7/x', 'p'], '/folders/7%2Fx/file?path=p'],
+    ['deleteVersion', ['7/x', '1/y'], '/folders/7%2Fx/versions/1%2Fy'],
+    ['getBackupHistory', [{ folderId: '7&a', beforeId: undefined }], '/history?folder_id=7%26a'],
+  ])('C3: %s encodes its ID segments', async (name, args, suffix) => {
+    await API[name](...args);
+    expect(apiRequest.mock.calls[0][0].path).toBe(API_ + suffix);
+  });
 
-    const resp = await API.register('new@example.com', 'pass123');
-    expect(resp.ok).toBe(true);
+  test('has exactly the listed functions', () => {
+    expect(Object.keys(API).sort()).toEqual([...new Set(ROWS.map(([name]) => name))].sort());
+  });
 
-    const [url, opts] = global.fetch.mock.calls[0];
-    expect(url).toContain('/api/auth/register');
-    const body = JSON.parse(opts.body);
-    expect(body.email).toBe('new@example.com');
-    expect(body.password).toBe('pass123');
+  test('C4: every request that api.js makes is on the main-process allow list', async () => {
+    for (const [name, args] of ROWS) await API[name](...args);
+    await API.getBackupHistory({ folderId: 7, beforeId: 90, limit: 20 });
+    // Also every function on the object, so that one with no row cannot send another request.
+    for (const name of Object.keys(API)) await API[name](1, 2, 3);
+    expect(apiRequest.mock.calls.length).toBeGreaterThan(ROWS.length);
+    for (const [{ method, path }] of apiRequest.mock.calls) {
+      expect([method, path, isAllowedApiRequest(method, path)]).toEqual([method, path, true]);
+    }
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

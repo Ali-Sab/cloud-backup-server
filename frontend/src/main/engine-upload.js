@@ -90,10 +90,7 @@ async function uploadOne(engine, run, item) {
   }
 
   if (res.status >= 200 && res.status < 300) {
-    // A wrong success answer may come from another service, so the run stops.
-    if (res.status !== 200 || !isUploadShape(res.body)) {
-      throw new EngineError('server_unavailable', { status: res.status });
-    }
+    checkUploadSuccess(res);
     run.failStreak = 0;
     if (res.body.created) run.summary.uploaded++;
     else run.summary.unchanged++;
@@ -204,9 +201,7 @@ async function backupFileUnlocked(engine, id, relPath, link) {
   if (res.local) throw res.local;
 
   if (res.status >= 200 && res.status < 300) {
-    if (res.status !== 200 || !isUploadShape(res.body)) {
-      throw new EngineError('server_unavailable', { status: res.status });
-    }
+    checkUploadSuccess(res);
     index.entries[relPath] = indexEntry(h, h.sha256);
     delete index.pendingRestore[relPath];
     engine._save(id, index);
@@ -227,6 +222,13 @@ async function backupFileUnlocked(engine, id, relPath, link) {
   }
   if (isTemporary(res)) throw engine._temporary(res);
   throw new EngineError('upload_failed', { status: res.status });
+}
+
+// A wrong success answer may come from another service, so the run stops.
+function checkUploadSuccess(res) {
+  if (res.status !== 200 || !isUploadShape(res.body)) {
+    throw new EngineError('server_unavailable', { status: res.status });
+  }
 }
 
 module.exports = { uploadAll, backupFileUnlocked };

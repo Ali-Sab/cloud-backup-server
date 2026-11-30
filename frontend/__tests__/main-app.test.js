@@ -1,0 +1,545 @@
+/** @jest-environment node */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { EventEmitter } = require('events');
+const { pathToFileURL } = require('url');
+const { startApp, isSamePage } = require('../src/main/app');
+const { CHANNELS } = require('../src/main/ipc');
+const { makeTmp, cleanupTmp, delay, deferred, waitFor } = require('./helpers/tmp');
+
+const SRC = path.join(__dirname, '../src');
+const PAGE = path.join(SRC, 'renderer', 'index.html');
+const SERVER = 'https://backup.example';
+const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
+const PERMITTED = 'clipboard-sanitized-write';
+
+const started = [];
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+const realNodeEnv = process.env.NODE_ENV;
+
+afterEach(() => {
+  // Closing the windows stops each local watcher.
+  for (const fake of started.splice(0)) {
+    for (const win of fake.windows) if (!win.destroyed) fake.closeWindow(win);
+  }
+  Object.defineProperty(process, 'platform', realPlatform);
+  process.env.NODE_ENV = realNodeEnv;
+  jest.restoreAllMocks();
+  cleanupTmp();
+});
+
+/** A fake of the Electron object that records every call. */
+function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, packaged = false } = {}) {
+  const userData = makeTmp();
+  if (config) fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify(config));
+  if (token) {
+    fs.writeFileSync(path.join(userData, 'token.bin'), Buffer.from('enc:' + token).toString('base64'));
+  }
+  const fake = { userData, windows: [], handlers: new Map(), storageUses: [] };
+
+  const app = new EventEmitter();
+  app.isPackaged = packaged;
+  app.requestSingleInstanceLock = jest.fn(() => lock);
+  app.quit = jest.fn();
+  app.whenReady = jest.fn(() => ready);
+  app.getPath = jest.fn((name) => {
+    if (name !== 'userData') throw new Error('unexpected path ' + name);
+    return userData;
+  });
+
+  class BrowserWindow extends EventEmitter {
+    static getAllWindows() {
+      return fake.windows.filter((w) => !w.destroyed);
+    }
+
+    constructor(options) {
+      super();
+      this.options = options;
+      this.destroyed = false;
+      this.minimized = false;
+      this.log = [];
+      const webContents = new EventEmitter();
+      const on = webContents.on.bind(webContents);
+      webContents.on = (name, fn) => {
+        this.log.push(name);
+        return on(name, fn);
+      };
+      webContents.setWindowOpenHandler = jest.fn((fn) => {
+        this.log.push('window-open');
+        this.windowOpen = fn;
+      });
+      webContents.openDevTools = jest.fn();
+      webContents.setWebRTCIPHandlingPolicy = jest.fn(() => { this.log.push('webrtc'); });
+      webContents.send = jest.fn(() => {
+        if (this.destroyed) throw new Error('Object has been destroyed');
+      });
+      this.webContents = webContents;
+      this.loadFile = jest.fn(async () => { this.log.push('loadFile'); });
+      this.restore = jest.fn();
+      this.focus = jest.fn();
+      fake.windows.push(this);
+    }
+
+    isDestroyed() { return this.destroyed; }
+
+    isMinimized() { return this.minimized; }
+  }
+
+  const storage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s) => Buffer.from('enc:' + s),
+    decryptString: (b) => b.toString().slice(4),
+  };
+  const safeStorage = new Proxy(storage, {
+    get(target, key) {
+      fake.storageUses.push(key);
+      return target[key];
+    },
+  });
+
+  fake.netAnswer = async () => new Response('{}', { status: 200 });
+  fake.electron = {
+    app,
+    BrowserWindow,
+    safeStorage,
+    ipcMain: {
+      handle: jest.fn((channel, fn) => {
+        if (fake.handlers.has(channel)) throw new Error('second handler for ' + channel);
+        fake.handlers.set(channel, fn);
+      }),
+    },
+    session: {
+      defaultSession: {
+        setPermissionRequestHandler: jest.fn(),
+        setPermissionCheckHandler: jest.fn(),
+      },
+    },
+    net: {
+      fetch: jest.fn((...args) => fake.netAnswer(...args)),
+      request: jest.fn(() => { throw new Error('no stream request expected'); }),
+    },
+    shell: { openExternal: jest.fn(async () => {}), openPath: jest.fn(async () => '') },
+    dialog: {
+      showOpenDialog: jest.fn(async () => ({ canceled: true, filePaths: [] })),
+      showMessageBox: jest.fn(async () => ({ response: 0 })),
+    },
+  };
+
+  fake.closeWindow = (win) => {
+    win.destroyed = true;
+    win.emit('closed');
+  };
+  fake.event = (win = fake.windows[fake.windows.length - 1], url = pathToFileURL(PAGE).href) => ({
+    sender: win.webContents, senderFrame: { url, parent: null },
+  });
+  fake.invoke = (name, ...args) => fake.handlers.get(CHANNELS[name])(fake.event(), ...args);
+  started.push(fake);
+  return fake;
+}
+
+const config = (extra = {}) => ({
+  serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true, startAtLogin: false, ...extra,
+});
+
+async function boot(options = {}, deps = {}) {
+  const fake = fakeElectron(options);
+  await startApp(fake.electron, deps);
+  return fake;
+}
+
+const sent = (win) => win.webContents.send.mock.calls;
+
+describe('start', () => {
+  test('W1: without the instance lock, the app quits and builds nothing', async () => {
+    const fake = await boot({ lock: false });
+    await delay(10);
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
+    expect(fake.windows).toHaveLength(0);
+    expect(fake.electron.ipcMain.handle).not.toHaveBeenCalled();
+    expect(fake.storageUses).toEqual([]);
+  });
+
+  test('W2: before the app is ready, key storage is not used and the app events are registered', async () => {
+    const ready = deferred();
+    const fake = fakeElectron({ ready: ready.promise, config: config(), token: 'tok-1' });
+    const pending = startApp(fake.electron);
+    pending.catch(() => {});
+    expect(fake.electron.app.listenerCount('second-instance')).toBe(1);
+    expect(fake.electron.app.listenerCount('window-all-closed')).toBe(1);
+    await delay(10);
+    expect(fake.storageUses).toEqual([]);
+    expect(fake.windows).toHaveLength(0);
+    // A second instance before the window exists is harmless.
+    expect(() => fake.electron.app.emit('second-instance')).not.toThrow();
+    ready.resolve();
+    await pending;
+    expect(fake.storageUses).toContain('isEncryptionAvailable');
+    expect(fake.windows).toHaveLength(1);
+  });
+
+  test('a second instance restores a minimized window and focuses it', async () => {
+    const fake = await boot();
+    const [win] = fake.windows;
+    fake.electron.app.emit('second-instance');
+    expect(win.restore).not.toHaveBeenCalled();
+    expect(win.focus).toHaveBeenCalledTimes(1);
+    win.minimized = true;
+    fake.electron.app.emit('second-instance');
+    expect(win.restore).toHaveBeenCalledTimes(1);
+    expect(win.focus).toHaveBeenCalledTimes(2);
+    fake.closeWindow(win);
+    expect(() => fake.electron.app.emit('second-instance')).not.toThrow();
+    expect(win.focus).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['linux', 1],
+    ['win32', 1],
+    ['darwin', 0],
+  ])('on %s, closing all windows quits %d times', async (platform, times) => {
+    const fake = await boot();
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
+    fake.electron.app.emit('window-all-closed');
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(times);
+  });
+
+  test('W3: the window has the exact options and loads the page file', async () => {
+    const fake = await boot();
+    expect(fake.windows).toHaveLength(1);
+    const [win] = fake.windows;
+    const preload = path.join(SRC, 'preload.js');
+    expect(win.options).toStrictEqual({
+      width: 1024,
+      height: 768,
+      title: 'Cloud Backup',
+      webPreferences: {
+        preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+        webviewTag: false,
+      },
+    });
+    expect(fs.existsSync(win.options.webPreferences.preload)).toBe(true);
+    expect(win.loadFile.mock.calls.map((c) => c[0])).toEqual([PAGE]);
+    expect(win.webContents.openDevTools).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['development', false, 1],
+    ['development', true, 0],
+    ['production', false, 0],
+  ])('with NODE_ENV %s and packaged %s, DevTools open %d times', async (env, packaged, times) => {
+    process.env.NODE_ENV = env;
+    const fake = await boot({ packaged });
+    expect(fake.windows[0].webContents.openDevTools).toHaveBeenCalledTimes(times);
+  });
+
+  test('W4: new windows are denied and navigation is blocked, before the page loads', async () => {
+    const fake = await boot();
+    const [win] = fake.windows;
+    const loadAt = win.log.indexOf('loadFile');
+    for (const name of ['window-open', 'will-navigate', 'will-redirect', 'will-attach-webview']) {
+      expect(win.log.indexOf(name)).toBeGreaterThanOrEqual(0);
+      expect(win.log.indexOf(name)).toBeLessThan(loadAt);
+    }
+    expect(win.windowOpen({ url: 'https://example.com' })).toStrictEqual({ action: 'deny' });
+    for (const name of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
+      for (const url of ['https://example.com', pathToFileURL(PAGE).href]) {
+        const event = { preventDefault: jest.fn(), url };
+        win.webContents.emit(name, event, url);
+        expect(event.preventDefault).toHaveBeenCalled();
+      }
+    }
+    expect(fake.electron.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  test('W10: WebRTC IP handling is limited before the page loads', async () => {
+    const fake = await boot();
+    const [win] = fake.windows;
+    expect(win.webContents.setWebRTCIPHandlingPolicy.mock.calls).toEqual([['disable_non_proxied_udp']]);
+    expect(win.log).toContain('webrtc');
+    expect(win.log.indexOf('webrtc')).toBeLessThan(win.log.indexOf('loadFile'));
+  });
+
+  test('W5: only the sanitized clipboard write is permitted', async () => {
+    const fake = await boot();
+    const { defaultSession } = fake.electron.session;
+    expect(defaultSession.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
+    expect(defaultSession.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
+    const [[request]] = defaultSession.setPermissionRequestHandler.mock.calls;
+    const [[allowed]] = defaultSession.setPermissionCheckHandler.mock.calls;
+    const { webContents } = fake.windows[0];
+    for (const permission of [PERMITTED, 'notifications', 'media', 'geolocation', 'clipboard-read', 'openExternal']) {
+      const callback = jest.fn();
+      request(webContents, permission, callback);
+      expect(callback.mock.calls).toEqual([[permission === PERMITTED]]);
+      expect(allowed(webContents, permission)).toBe(permission === PERMITTED);
+    }
+  });
+
+  test('registers one handler for each channel', async () => {
+    const fake = await boot();
+    expect([...fake.handlers.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+  });
+});
+
+describe('sender check', () => {
+  const href = pathToFileURL(PAGE).href;
+  const forbidden = { ok: false, error: { code: 'forbidden' } };
+
+  async function ask(fake, event) {
+    return fake.handlers.get(CHANNELS.getAppState)(event);
+  }
+
+  test('W6: accepts the main frame of the page, with or without a fragment', async () => {
+    const fake = await boot();
+    for (const url of [href, href + '#', href + '#section']) {
+      await expect(ask(fake, fake.event(fake.windows[0], url))).resolves.toMatchObject({ ok: true });
+    }
+  });
+
+  test.each([
+    ['another sender', (win) => ({ sender: {}, senderFrame: { url: href, parent: null } })],
+    ['a child frame', (win) => ({ sender: win.webContents, senderFrame: { url: href, parent: {} } })],
+    ['a null frame', (win) => ({ sender: win.webContents, senderFrame: null })],
+    ['no frame', (win) => ({ sender: win.webContents })],
+    ...[
+      ['an https page', 'https://backup.example/index.html'],
+      ['another file page', pathToFileURL(path.join(SRC, 'renderer', 'other.html')).href],
+      ['the page with a query', href + '?x=1'],
+      ['a file URL with a host', href.replace('file://', 'file://host')],
+      ['a URL that does not parse', 'not a url'],
+      ['an empty URL', ''],
+    ].map(([label, url]) => [label, (win) => ({ sender: win.webContents, senderFrame: { url, parent: null } })]),
+  ])('W6: refuses %s', async (_label, make) => {
+    const fake = await boot();
+    await expect(ask(fake, make(fake.windows[0]))).resolves.toStrictEqual(forbidden);
+  });
+
+  test('W6: the exact page is accepted when the app path has a space', async () => {
+    const copy = path.join(makeTmp(), 'My App ü', 'src');
+    fs.cpSync(SRC, copy, { recursive: true });
+    const { startApp: startCopy } = require(path.join(copy, 'main', 'app.js'));
+    const fake = fakeElectron();
+    await startCopy(fake.electron);
+    const [win] = fake.windows;
+    const page = path.join(copy, 'renderer', 'index.html');
+    expect(win.loadFile.mock.calls[0][0]).toBe(page);
+    const pageHref = pathToFileURL(page).href;
+    expect(pageHref).toContain('My%20App%20%C3%BC');
+    // Percent escapes in either letter case name the same file.
+    for (const url of [pageHref, pageHref + '#a', pageHref.replace('%C3%BC', '%c3%bc')]) {
+      await expect(ask(fake, fake.event(win, url))).resolves.toMatchObject({ ok: true });
+    }
+    await expect(ask(fake, fake.event(win, href))).resolves.toStrictEqual(forbidden);
+  });
+
+  const SHARE = 'file://fileserver/share/app/src/renderer/index.html';
+  const LOCAL = 'file:///opt/app/src/renderer/index.html';
+
+  test.each([
+    ['the same share page', SHARE, SHARE, true],
+    ['the same share page with a fragment', SHARE + '#x', SHARE, true],
+    ['another server', SHARE.replace('fileserver', 'otherserver'), SHARE, false],
+    ['the share path with no host', 'file:///share/app/src/renderer/index.html', SHARE, false],
+    ['the same local page', LOCAL, LOCAL, true],
+    ['a host for a local page', LOCAL.replace('file://', 'file://host'), LOCAL, false],
+    ['another protocol', 'https://fileserver/share/app/src/renderer/index.html', SHARE, false],
+    ['two pages that are not files', 'https://h/a.html', 'https://h/a.html', false],
+    ['a query', SHARE + '?a', SHARE, false],
+    ['another path', SHARE + '/x', SHARE, false],
+    ['a bad escape', 'file:///opt/%E0%A4%A', 'file:///opt/%E0%A4%A', false],
+    ['an unparsable sender', 'nonsense', LOCAL, false],
+    ['no sender URL', undefined, LOCAL, false],
+  ])('W6: isSamePage with %s', (_label, sender, page, expected) => {
+    expect(isSamePage(sender, page)).toBe(expected);
+  });
+});
+
+describe('wiring', () => {
+  const folders = { method: 'GET', path: '/backup/api/folders' };
+
+  test('the app state comes from the user data folder', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    await expect(fake.invoke('getAppState')).resolves.toStrictEqual({
+      ok: true,
+      data: {
+        serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
+        configError: false,
+      },
+    });
+  });
+
+  test('W7: a 401 sends auth-expired and removes the token', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    fake.netAnswer = async () => new Response('{"error":"authentication required"}', { status: 401 });
+    await expect(fake.invoke('apiRequest', folders)).resolves.toStrictEqual({
+      ok: true, data: { status: 401, body: { error: 'authentication required' } },
+    });
+    const [url, init] = fake.electron.net.fetch.mock.calls[0];
+    expect(url).toBe(SERVER + '/backup/api/folders');
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer tok-1');
+    expect(sent(fake.windows[0])).toEqual([['auth-expired', {}]]);
+    expect(fs.existsSync(path.join(fake.userData, 'token.bin'))).toBe(false);
+    await expect(fake.invoke('apiRequest', folders))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'signed_out' } });
+  });
+
+  test('W7: a failed auth check does not sign out', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    fake.netAnswer = async () => new Response('{"error":"auth_check_unavailable"}', { status: 503 });
+    await expect(fake.invoke('apiRequest', folders)).resolves.toMatchObject({ ok: true, data: { status: 503 } });
+    expect(sent(fake.windows[0])).toEqual([]);
+    expect(fs.existsSync(path.join(fake.userData, 'token.bin'))).toBe(true);
+  });
+
+  test('sign-in uses the host name, the system browser and a post with no authorization', async () => {
+    const startSignIn = jest.fn(() => ({
+      promise: Promise.resolve({
+        token: 'tok-2', subject: 'user-1', deviceName: 'pc', accountId: ACCOUNT.id,
+      }),
+      cancel() {},
+    }));
+    const fake = await boot({ config: config() }, { startSignIn, hostname: () => 'my-host' });
+    await expect(fake.invoke('signIn'))
+      .resolves.toStrictEqual({ ok: true, data: { subject: 'user-1', linksCleared: false } });
+    const [deps] = startSignIn.mock.calls[0];
+    expect(deps).toMatchObject({ serverUrl: SERVER, deviceName: 'my-host' });
+    await deps.openExternal(SERVER + '/backup/oauth/start');
+    expect(fake.electron.shell.openExternal.mock.calls).toEqual([[SERVER + '/backup/oauth/start']]);
+    await deps.postJson(SERVER + '/backup/api/device/token', { code: 'c' });
+    const [, init] = fake.electron.net.fetch.mock.calls[0];
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).has('authorization')).toBe(false);
+    const stored = fs.readFileSync(path.join(fake.userData, 'token.bin'), 'utf8');
+    expect(Buffer.from(stored, 'base64').toString()).toBe('enc:tok-2');
+  });
+
+  test('a changed server is saved to config.json in the user data folder', async () => {
+    const fake = await boot();
+    await expect(fake.invoke('setServerUrl', SERVER + '/'))
+      .resolves.toStrictEqual({ ok: true, data: { serverUrl: SERVER, changed: true } });
+    const saved = JSON.parse(fs.readFileSync(path.join(fake.userData, 'config.json'), 'utf8'));
+    expect(saved.serverUrl).toBe(SERVER);
+  });
+
+  test('the server change dialog warns, and Cancel is the default', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    const configFile = path.join(fake.userData, 'config.json');
+    const before = fs.readFileSync(configFile, 'utf8');
+    await expect(fake.invoke('setServerUrl', 'https://other.example/'))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'cancelled' } });
+    const { calls } = fake.electron.dialog.showMessageBox.mock;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(2);
+    expect(calls[0][0]).toBe(fake.windows[0]);
+    expect(calls[0][1]).toStrictEqual({
+      type: 'warning',
+      title: 'Change server',
+      message: 'Change the server to https://other.example?',
+      detail: 'Current server: ' + SERVER + '\n'
+        + 'Changing the server signs you out and unlinks folders on this PC. '
+        + 'Continue only if you asked for this change.',
+      buttons: ['Cancel', 'Change server'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(fake.userData, 'token.bin'))).toBe(true);
+  });
+
+  test('only the Change server button changes the server', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    fake.electron.dialog.showMessageBox.mockResolvedValue({ response: 1 });
+    await expect(fake.invoke('setServerUrl', 'https://other.example'))
+      .resolves.toStrictEqual({ ok: true, data: { serverUrl: 'https://other.example', changed: true } });
+    expect(fake.electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(fs.readFileSync(path.join(fake.userData, 'config.json'), 'utf8'));
+    expect(saved.serverUrl).toBe('https://other.example');
+  });
+
+  test('a picked folder can be linked and is read through the app state', async () => {
+    const docs = makeTmp();
+    fs.writeFileSync(path.join(docs, 'a.txt'), 'x');
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    await expect(fake.invoke('linkFolder', 7, docs))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'path_not_selected' } });
+    fake.electron.dialog.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [docs] });
+    await fake.invoke('selectDirectory');
+    expect(fake.electron.dialog.showOpenDialog.mock.calls[0][0]).toBe(fake.windows[0]);
+    await expect(fake.invoke('linkFolder', 7, docs)).resolves.toStrictEqual({ ok: true, data: {} });
+    const listing = await fake.invoke('readDirectory', 7);
+    expect(listing.data.entries.map((e) => e.relativePath)).toEqual(['a.txt']);
+    await fake.invoke('openFile', 7, 'a.txt');
+    expect(fake.electron.shell.openPath).toHaveBeenCalledWith(fs.realpathSync(path.join(docs, 'a.txt')));
+  });
+
+  const missingRoot = () => config({ folders: { 7: { localPath: path.join(makeTmp(), 'gone') } } });
+
+  test('engine progress goes to the window, and a failed send is ignored', async () => {
+    const fake = await boot({ config: missingRoot(), token: 'tok-1' });
+    const [win] = fake.windows;
+    await expect(fake.invoke('backupFolder', 7))
+      .resolves.toMatchObject({ ok: true, data: { state: 'unavailable' } });
+    expect(sent(win).map((c) => c[0])).toEqual(['backup-progress', 'backup-progress']);
+    expect(sent(win)[0][1]).toMatchObject({ folderId: 7, phase: 'scanning' });
+    win.webContents.send.mockImplementation(() => { throw new Error('render process gone'); });
+    await expect(fake.invoke('backupFolder', 7))
+      .resolves.toMatchObject({ ok: true, data: { state: 'unavailable' } });
+  });
+
+  test('nothing is sent to a destroyed window', async () => {
+    const fake = await boot({ config: missingRoot(), token: 'tok-1' });
+    const [win] = fake.windows;
+    const event = fake.event(win);
+    win.destroyed = true;
+    await fake.handlers.get(CHANNELS.backupFolder)(event, 7);
+    expect(sent(win)).toEqual([]);
+  });
+
+  test('W8: after the window closes, nothing is sent and its sender is refused', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    const [win] = fake.windows;
+    const event = fake.event(win);
+    const answer = deferred();
+    fake.netAnswer = () => answer.promise;
+    const pending = fake.handlers.get(CHANNELS.apiRequest)(event, folders);
+    await waitFor(() => fake.electron.net.fetch.mock.calls.length === 1);
+    fake.closeWindow(win);
+    answer.resolve(new Response('{}', { status: 401 }));
+    await expect(pending).resolves.toMatchObject({ ok: true, data: { status: 401 } });
+    expect(sent(win)).toEqual([]);
+    await expect(fake.handlers.get(CHANNELS.getAppState)(event))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'forbidden' } });
+  });
+
+  test('W8: activate creates one window, with no second handler registration', async () => {
+    const fake = await boot();
+    const count = fake.electron.ipcMain.handle.mock.calls.length;
+    fake.electron.app.emit('activate');
+    await delay(5);
+    expect(fake.windows).toHaveLength(1);
+    fake.closeWindow(fake.windows[0]);
+    fake.electron.app.emit('activate');
+    fake.electron.app.emit('activate');
+    await delay(5);
+    expect(fake.windows).toHaveLength(2);
+    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.electron.ipcMain.handle).toHaveBeenCalledTimes(count);
+    await expect(fake.invoke('getAppState')).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('main.js', () => {
+  const source = () => fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
+
+  test('W9: only starts the app module', () => {
+    for (const gone of ['ipcMain', 'createServer', 'E2E_', '--user-data-dir']) {
+      expect(source()).not.toContain(gone);
+    }
+    expect(source()).toMatch(/require\(\s*'\.\/main\/app'\s*\)/);
+    expect(source()).toMatch(/startApp\(\s*electron\s*\)/);
+  });
+});

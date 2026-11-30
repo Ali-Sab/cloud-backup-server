@@ -1,8 +1,8 @@
 # Architecture
 
 The server is one Go program, `cmd/server`. It keeps metadata in a SQLite file and file content in a
-folder of blob files. No client works with this server yet. The desktop app and the web page come
-in later updates.
+folder of blob files. The desktop app can sign in, manage devices and change settings. Folder backup
+views and the web page come in later updates.
 
 ---
 
@@ -136,6 +136,27 @@ Any valid session, web or desktop, can call every route.
 
 Each changed version stores the whole file. There is no delta storage. Two versions with the same
 content share one blob file.
+
+---
+
+## Desktop process model
+
+- The main process holds the token and makes every request. The renderer sends no requests itself.
+  Its content security policy blocks fetch, XHR and WebSocket. The app also limits the network paths
+  of WebRTC. A change of server needs a confirmation in a system dialog that the main process shows.
+- The renderer is sandboxed and uses a fixed preload surface. Each IPC request is checked against an
+  allow list and the sender is checked.
+- Folder links come only from the folder dialog that the main process shows.
+- The app compares the server's account ID at each sign-in. A new ID unlinks all folders. A new user
+  name with the same ID keeps them.
+- Sign-out, an expired sign-in or a change of server clears the token and approved picks. After
+  sign-out, an expired sign-in or an account change, a folder must be picked again before it can be
+  linked. A change of server also clears the links and the index.
+- An unreadable settings file is left unchanged, and sign-in and linking stop.
+- The app opens only listed document, image, audio, video and archive types, plus text and data
+  types. Other names are blocked.
+- The folder view lists links. The app does not follow a link to open, preview, back up, restore or
+  move a file. A link in a parent folder inside the root also blocks these operations.
 
 ---
 

@@ -4,9 +4,15 @@ const fs = require('fs');
 const path = require('path');
 const { isPlainObject, writeFileAtomic } = require('./file-util');
 
-/** @typedef {{serverUrl:string|null, folders:Object<string,{localPath:string}>, autoBackup:boolean, startAtLogin:boolean}} AppConfig */
+/**
+ * @typedef {{serverUrl:string|null, account:{id:string, name:string}|null, folders:Object<string,{localPath:string}>,
+ *   autoBackup:boolean, startAtLogin:boolean}} AppConfig
+ */
+// The server's account ID: 32 lowercase hex characters.
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
 const DEFAULT_CONFIG = Object.freeze({
   serverUrl: null,
+  account: null,
   folders: Object.freeze({}),
   autoBackup: true,
   startAtLogin: false,
@@ -33,25 +39,43 @@ function normalizeServerUrl(input) {
   return u.origin;
 }
 
+// The message is fixed, so no path or parser text reaches a log or the page.
+function configUnreadable() {
+  return Object.assign(new Error('config_unreadable'), { code: 'config_unreadable' });
+}
+
 function defaults() {
   return { ...DEFAULT_CONFIG, folders: Object.create(null) };
 }
 
-/** Sync. Returns a new, mutable AppConfig. */
+/** Sync. Returns a new, mutable AppConfig. A missing file gives the defaults; a damaged one throws. */
 function loadConfig(filePath) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return defaults();
+    throw configUnreadable();
+  }
   let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    raw = JSON.parse(text);
   } catch (err) {
-    return defaults();
+    throw configUnreadable();
   }
-  if (!isPlainObject(raw)) return defaults();
+  if (!isPlainObject(raw)) throw configUnreadable();
 
   const cfg = defaults();
   try {
     cfg.serverUrl = normalizeServerUrl(raw.serverUrl);
   } catch (err) {
     cfg.serverUrl = null;
+  }
+
+  const account = raw.account;
+  if (isPlainObject(account) && typeof account.id === 'string' && ACCOUNT_ID.test(account.id)
+    && typeof account.name === 'string' && account.name !== '') {
+    cfg.account = { id: account.id, name: account.name };
   }
 
   if (isPlainObject(raw.folders)) {
@@ -75,4 +99,4 @@ function saveConfig(filePath, cfg) {
   writeFileAtomic(filePath, JSON.stringify(cfg, null, 2));
 }
 
-module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG };
+module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG, ACCOUNT_ID };

@@ -567,7 +567,7 @@ class BackupEngine {
     const abs = await this._confineOrThrow(link.root, relPath);
     const h = await this._hashLocal(abs);
     if (h.sha256 !== done.sha256) throw new EngineError('local_changed');
-    // Confined again after the last await. It must still be the path that was hashed.
+    // Confined again after the hash, before the stat check. It must still be the path that was hashed.
     if ((await this._confineOrThrow(link.root, relPath)) !== abs) throw new EngineError('local_changed');
     await this._checkLocalStat(abs, h);
     this._checkLink(id, link);

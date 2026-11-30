@@ -140,7 +140,7 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
       await engine.fs.promises.utimes(tmp, new Date(), new Date(target.mtime_ms)).catch(() => {});
     }
     await confineSame(engine, link.root, relPath, abs);
-    await engine._checkLocalStat(abs, before);
+    await engine._checkLocalStat(abs, now);
     engine._checkLink(id, link);
     try {
       await engine.fs.promises.rename(tmp, abs);

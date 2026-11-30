@@ -27,4 +27,22 @@ class TransportError extends Error {
   }
 }
 
-module.exports = { EngineError, TransportError };
+class AppError extends Error {
+  /**
+   * codes: invalid_argument | invalid_server_url | no_server | signed_out | sign_in_in_progress | cancelled |
+   *   token_store_failed | path_not_selected | root_unavailable | not_linked | unavailable | watch_failed |
+   *   unsupported_path | outside_root | invalid_local_name | symlink_target | local_missing | local_not_file |
+   *   read_failed | open_failed | too_large | blocked_type | config_unreadable | already_signed_in |
+   *   server_change_pending
+   *   (plus any string that readServerPreview returns)
+   * extra: { size?: number }
+   */
+  constructor(code, extra = {}) {
+    super(code);
+    this.name = 'AppError';
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+module.exports = { EngineError, TransportError, AppError };

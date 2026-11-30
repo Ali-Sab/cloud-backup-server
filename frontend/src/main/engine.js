@@ -1,85 +1,32 @@
 'use strict';
 
-const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const { EngineError, TransportError } = require('./errors');
-const { confine, confineReal, isUploadablePath, isIgnoredName } = require('./paths');
+const { confine, confineStrict, isUploadablePath, isIgnoredName } = require('./paths');
 const { emptyIndex, loadIndex, saveIndex } = require('./index-cache');
 const { statEntry } = require('./scanner');
+const { isPlainObject } = require('./file-util');
+const {
+  BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
+  MAX_CONSECUTIVE_UPLOAD_FAILURES, DEFAULT_PREVIEW_BYTES, SHA256_HEX,
+  isSafeId, toId, bodyError, isTemporary, isAuthDown, checkDetails, pickTarget, codeOf, isRunState,
+  hashError, indexEntry,
+} = require('./engine-common');
+const { uploadAll, backupFileUnlocked } = require('./engine-upload');
+const { restoreUnlocked, download } = require('./engine-restore');
 
-const BATCH_SIZE = 500;
-const UPLOAD_CONCURRENCY = 2;
-const MAX_ATTEMPTS = 3;
-const DEFAULT_RETRY_MS = 5000;
-const MAX_RETRY_MS = 60000;
-const MAX_CONSECUTIVE_UPLOAD_FAILURES = 3;
-const DEFAULT_PREVIEW_BYTES = 20 * 1024 * 1024;
-
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload']);
-// States that stop a folder run. Each one is also a BackupSummary state.
-const RUN_STATES = new Set([
-  'not_linked', 'folder_in_bin', 'folder_deleted', 'signed_out', 'auth_unavailable', 'server_unavailable',
-]);
 
 /** @typedef {{state:'done'|'unavailable'|'not_linked'|'folder_deleted'|'folder_in_bin'|'signed_out'|'auth_unavailable'|'server_unavailable',
  *   complete:boolean, uploaded:number, linked:number, unchanged:number, missing:number, inBinReadded:number,
  *   errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *   warning?:'folder_empty', retryAfterMs?:number}} BackupSummary */
 
-function isSafeId(v) {
-  return Number.isSafeInteger(v) && v > 0;
-}
-
-// Accepts a safe positive integer or a decimal string. Returns null for anything else.
-function toId(v) {
-  if (typeof v === 'number') return isSafeId(v) ? v : null;
-  if (typeof v === 'string' && /^[1-9][0-9]*$/.test(v)) {
-    const n = Number(v);
-    return isSafeId(n) ? n : null;
-  }
-  return null;
-}
-
-function bodyError(body, text) {
-  return Boolean(body && typeof body === 'object' && body.error === text);
-}
-
-function isTemporary(res) {
-  return res.status === 408 || (res.status === 503 && bodyError(res.body, 'server is busy'));
-}
-
-function isAuthDown(res) {
-  return res.status === 503 && bodyError(res.body, 'auth_check_unavailable');
-}
-
-function isVersionShape(v) {
-  return Boolean(v && typeof v === 'object' && isSafeId(v.id) && isSafeId(v.version)
-    && Number.isSafeInteger(v.size) && v.size >= 0 && SHA256_HEX.test(v.sha256));
-}
-
-function isUploadShape(b) {
-  return Boolean(b && typeof b === 'object' && isSafeId(b.version_id) && isSafeId(b.version)
-    && typeof b.created === 'boolean' && typeof b.in_bin === 'boolean');
-}
-
-function checkDetails(b) {
-  return Boolean(b && b.file && isVersionShape(b.file.current) && Array.isArray(b.versions));
-}
-
 // The index trusts a match only when size, mtime and a real inode are all equal.
 function sameStat(entry, st) {
   return Boolean(entry) && entry.size === st.size && entry.mtimeMs === st.mtimeMs
     && entry.ino !== null && st.ino !== null && entry.ino === st.ino;
-}
-
-function codeOf(err) {
-  return (err && err.code) || 'read_failed';
-}
-
-function isRunState(err) {
-  return err instanceof EngineError && RUN_STATES.has(err.code);
 }
 
 function setState(run, err) {
@@ -92,47 +39,6 @@ function newSummary() {
     state: 'done', complete: false, uploaded: 0, linked: 0, unchanged: 0, missing: 0,
     inBinReadded: 0, errors: [], skipped: [],
   };
-}
-
-// Cuts a name to at most max UTF-8 bytes, at a code point boundary.
-function cutUtf8(str, max) {
-  let out = '';
-  let bytes = 0;
-  for (const ch of str) {
-    const n = Buffer.byteLength(ch, 'utf8');
-    if (bytes + n > max) break;
-    out += ch;
-    bytes += n;
-  }
-  return out;
-}
-
-function hashError(err) {
-  if (err.code === 'ENOENT') return new EngineError('local_missing', { cause: err });
-  if (err.code === 'not_a_file' || err.code === 'ENOTDIR') return new EngineError('local_not_file', { cause: err });
-  if (err.code === 'changed_during_read') return new EngineError('changed_during_read', { cause: err });
-  return new EngineError('read_failed', { cause: err });
-}
-
-function renameError(err) {
-  if (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES') {
-    return new EngineError('file_in_use', { cause: err });
-  }
-  if (err.code === 'EISDIR' || err.code === 'ENOTDIR' || err.code === 'ENOTEMPTY') {
-    return new EngineError('local_not_file', { cause: err });
-  }
-  return new EngineError('download_failed', { cause: err });
-}
-
-function uploadHeaders(index, relPath, h) {
-  const headers = {
-    'X-Checksum-SHA256': h.sha256,
-    'X-File-Size': String(h.size),
-    'X-Mtime-Ms': String(h.mtimeMs),
-  };
-  const pending = index.pendingRestore[relPath];
-  if (pending && pending.sha256 === h.sha256) headers['X-Restored-From-Version-Id'] = String(pending.versionId);
-  return headers;
 }
 
 // Clears any pending restore that does not match the sha that is sent.
@@ -175,9 +81,10 @@ function checkPublicPath(relPath) {
   }
 }
 
-function pickTarget(details, versionId) {
-  if (versionId === null) return details.file.current;
-  return details.versions.find((v) => isVersionShape(v) && v.id === versionId) || null;
+// A server file item must have a path and a current version with a valid sha256.
+function isFileItem(f) {
+  return isPlainObject(f) && typeof f.path === 'string' && isPlainObject(f.current)
+    && SHA256_HEX.test(f.current.sha256);
 }
 
 class BackupEngine {
@@ -249,7 +156,7 @@ class BackupEngine {
     const hasVersion = versionId !== null && versionId !== undefined;
     const vid = hasVersion ? toId(versionId) : null;
     if (id === null || (hasVersion && vid === null)) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => this._restoreUnlocked(id, relPath, vid));
+    return this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid));
   }
 
   /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'>, cloudOnly:object[]}>} */
@@ -280,7 +187,7 @@ class BackupEngine {
       try {
         dir = await this.fs.promises.mkdtemp(path.join(this.tmpdir, 'cb-preview-'));
         const file = path.join(dir, 'preview');
-        await this._download(id, relPath, target, file, 'file_not_found');
+        await download(this, id, relPath, target, file, 'file_not_found');
         const data = await this.fs.promises.readFile(file);
         return { buffer: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
       } finally {
@@ -424,7 +331,7 @@ class BackupEngine {
   async _confineOrThrow(root, relPath) {
     let c;
     try {
-      c = await confineReal(root, relPath, { platform: this.platform, fs: this.fs });
+      c = await confineStrict(root, relPath, { platform: this.platform, fs: this.fs });
     } catch (err) {
       throw new EngineError('read_failed', { cause: err });
     }
@@ -451,47 +358,20 @@ class BackupEngine {
     }
   }
 
-  // Checks the local path again before a rename. Returns its stat, or null when it is gone.
-  async _recheckLocal(root, relPath, before) {
-    const abs = await this._confineOrThrow(root, relPath);
-    const st = await this._statLocal(abs);
-    if (st === null) return null;
-    if (st.kind !== 'file') throw new EngineError('local_not_file');
-    if (before === null) throw new EngineError('local_changed');
-    let now;
+  // Stats the file again and compares it with the hashed content (null when none was there).
+  // A removed file passes, so the caller keeps its own handling. This does not close every race.
+  async _checkLocalStat(abs, want) {
+    let st;
     try {
-      now = await this.hashFile(abs, { fs: this.fs });
+      st = await statEntry(abs, { fs: this.fs });
     } catch (err) {
-      if (err.code === 'ENOENT') return null;
-      if (err.code === 'changed_during_read') throw new EngineError('local_changed', { cause: err });
+      if (err.code === 'ENOENT') return;
       throw hashError(err);
     }
-    if (now.sha256 !== before.sha256) throw new EngineError('local_changed');
-    return st;
-  }
-
-  async _download(id, relPath, target, dest, notFound, link = null) {
-    const url = this._url(id, `file/content?path=${encodeURIComponent(relPath)}&version_id=${target.id}`);
-    let res;
-    try {
-      res = await this._call(() => {
-        this._guard(id, link);
-        return this.transport.download(url, dest, { maxBytes: target.size });
-      });
-    } catch (err) {
-      if (!(err instanceof TransportError)) throw err;
-      if (err.code === 'signed_out' || err.code === 'no_server') throw this._fromTransport(err);
-      throw new EngineError('download_failed', { cause: err });
+    if (want === null) throw new EngineError('local_changed');
+    if (st.kind !== 'file' || st.size !== want.size || st.mtimeMs !== want.mtimeMs || st.ino !== want.ino) {
+      throw new EngineError('local_changed');
     }
-    if (res.status === 200) {
-      if (res.sha256 !== target.sha256) throw new EngineError('download_failed');
-      return;
-    }
-    if (isTemporary(res)) throw this._temporary(res);
-    if (res.status === 401 || res.status === 404 || res.status === 410 || isAuthDown(res)) {
-      throw await this._httpFailure(res, id, notFound, link);
-    }
-    throw new EngineError('download_failed', { status: res.status });
   }
 
   async _listAllFiles(id) {
@@ -500,7 +380,8 @@ class BackupEngine {
     for (;;) {
       const body = await this._request(id, () => this.transport.json('GET',
         this._url(id, `files?after=${encodeURIComponent(after)}&limit=1000`)), 200,
-      (b) => Boolean(b && Array.isArray(b.files) && typeof b.next_after === 'string'));
+      (b) => Boolean(b && Array.isArray(b.files) && typeof b.next_after === 'string'
+        && b.files.every(isFileItem)));
       all.push(...body.files);
       const next = body.next_after;
       if (next === '') return all;
@@ -610,7 +491,7 @@ class BackupEngine {
     run.scanId = scanBody.scan_id;
 
     await this._sendBatches(run);
-    if (run.uploads.length > 0) await this._uploadAll(run);
+    if (run.uploads.length > 0) await uploadAll(this, run);
     if (run.stop) {
       setState(run, run.stop);
       return;
@@ -660,152 +541,10 @@ class BackupEngine {
     }
   }
 
-  async _uploadAll(run) {
-    const { id } = run;
-    this.emit({ folderId: id, phase: 'uploading', done: 0, total: run.uploads.length });
-    let next = 0;
-    const worker = async () => {
-      while (!run.stop && next < run.uploads.length) {
-        const item = run.uploads[next++];
-        try {
-          await this._uploadOne(run, item);
-        } catch (err) {
-          if (!isRunState(err)) throw err;
-          this._stop(run, err);
-        }
-        run.uploadDone++;
-        this.emit({ folderId: id, phase: 'uploading', done: run.uploadDone, total: run.uploads.length });
-      }
-    };
-    const count = Math.min(UPLOAD_CONCURRENCY, run.uploads.length);
-    await Promise.all(Array.from({ length: count }, worker));
-  }
-
-  // Confines and stats the local file for one upload attempt. Returns {abs}, or {error} for a file error.
-  async _uploadLocal(link, h) {
-    let abs;
-    try {
-      const c = await confineReal(link.root, h.path, { platform: this.platform, fs: this.fs });
-      if (c.error) return { error: c.error };
-      abs = c.absPath;
-    } catch (err) {
-      return { error: codeOf(err) };
-    }
-
-    let st;
-    try {
-      st = await statEntry(abs, { fs: this.fs });
-    } catch (err) {
-      return { error: codeOf(err) };
-    }
-    if (st.kind !== 'file' || st.size !== h.size || st.mtimeMs !== h.mtimeMs || st.ino !== h.ino) {
-      return { error: 'changed_during_upload' };
-    }
-    return { abs };
-  }
-
-  // One upload. A file error is recorded and the run goes on. A run-level result is thrown.
-  async _uploadOne(run, item) {
-    const { id, link, index } = run;
-    const h = item.h;
-    this._checkLink(id, link);
-
-    const url = this._url(id, `file/content?path=${encodeURIComponent(h.path)}&scan_id=${run.scanId}`);
-    let res;
-    try {
-      res = await this._call(async () => {
-        // A local error is returned, not thrown, so the retry layer does not count it as a transport error.
-        const local = await this._uploadLocal(link, h);
-        // A stop wins over a local error, so a stopped run adds no file error. No await sits after this check.
-        if (run.stop) return { stopped: true };
-        if (local.error) return { local };
-        this._checkLink(id, link);
-        return this.transport.upload(url, local.abs, uploadHeaders(index, h.path, h));
-      });
-    } catch (err) {
-      this._uploadTransportFailure(run, h.path, err);
-      return;
-    }
-    if (res.stopped) return;
-    if (res.local) {
-      this._fileError(run, h.path, res.local.error);
-      return;
-    }
-
-    if (res.status >= 200 && res.status < 300) {
-      // A wrong success answer may come from another service, so the run stops.
-      if (res.status !== 200 || !isUploadShape(res.body)) {
-        throw new EngineError('server_unavailable', { status: res.status });
-      }
-      run.failStreak = 0;
-      if (res.body.created) run.summary.uploaded++;
-      else run.summary.unchanged++;
-      delete index.pendingRestore[h.path];
-      if (item.inBin || res.body.in_bin) run.inBin.add(h.path);
-      return;
-    }
-    if (res.status === 400 && bodyError(res.body, 'checksum or size mismatch')) {
-      this._fileError(run, h.path, 'changed_during_upload');
-      return;
-    }
-    if (res.status === 404) {
-      const probe = await this._probe(id, link);
-      if (probe) throw probe;
-      this._fileError(run, h.path, 'upload_404');
-      return;
-    }
-    if (res.status === 401 || res.status === 410 || isAuthDown(res)) {
-      throw await this._httpFailure(res, id, 'server_unavailable', link);
-    }
-    if (isTemporary(res)) {
-      if (res.status === 408) {
-        // The file is missing from the server, so the scan is no longer complete.
-        run.complete = false;
-        this._fileError(run, h.path, 'upload_408');
-        return;
-      }
-      throw this._temporary(res);
-    }
-    this._fileError(run, h.path, `upload_${res.status}`);
-    if (res.status === 502 || res.status === 503 || res.status === 504) this._breaker(run);
-  }
-
-  _uploadTransportFailure(run, relPath, err) {
-    if (!(err instanceof TransportError)) throw err;
-    if (err.code === 'signed_out' || err.code === 'no_server') throw this._fromTransport(err);
-    if (err.code === 'local_read') {
-      this._fileError(run, relPath, err.fsCode || 'read_failed');
-      return;
-    }
-    if (err.code === 'network' || err.code === 'timeout') {
-      this._fileError(run, relPath, `upload_${err.code}`);
-      this._breaker(run);
-      return;
-    }
-    this._fileError(run, relPath, 'server_unavailable');
-  }
-
-  _fileError(run, relPath, code) {
-    run.summary.errors.push({ path: relPath, code });
-  }
-
-  // Counts consecutive failures. A success resets the count.
-  _breaker(run) {
-    run.failStreak++;
-    if (run.failStreak >= MAX_CONSECUTIVE_UPLOAD_FAILURES) {
-      this._stop(run, new EngineError('server_unavailable'));
-    }
-  }
-
-  // The first run-level result wins.
-  _stop(run, err) {
-    if (!run.stop) run.stop = err;
-  }
-
   _saveFolderIndex(run) {
     const { index } = run;
     for (const h of run.hashed) {
-      index.entries[h.path] = { size: h.size, mtimeMs: h.mtimeMs, ino: h.ino, sha256: h.sha256 };
+      index.entries[h.path] = indexEntry(h, h.sha256);
     }
     // Only a complete, finished scan may drop entries. Otherwise a missing file may just be unscanned.
     if (run.state === 'done' && run.complete) {
@@ -817,75 +556,9 @@ class BackupEngine {
     this._save(run.id, index);
   }
 
-  // Re-checks the local file before each upload attempt. Throws an EngineError if it no longer matches the hash.
-  async _backupLocal(link, relPath, h) {
-    const abs = await this._confineOrThrow(link.root, relPath);
-    let st;
-    try {
-      st = await statEntry(abs, { fs: this.fs });
-    } catch (err) {
-      if (err.code === 'ENOENT') throw new EngineError('local_missing', { cause: err });
-      throw new EngineError('read_failed', { cause: err });
-    }
-    if (st.kind !== 'file') throw new EngineError('local_not_file');
-    if (st.size !== h.size || st.mtimeMs !== h.mtimeMs || st.ino !== h.ino) {
-      throw new EngineError('changed_during_read');
-    }
-    return abs;
-  }
-
-  async _backupFileUnlocked(id, relPath, link) {
-    if (!isUploadablePath(relPath)) throw new EngineError('unsupported_path');
-    const h = await this._hashLocal(await this._confineOrThrow(link.root, relPath));
-    const index = this._indexFor(id, link);
-    const headers = uploadHeaders(index, relPath, h);
-    this._checkLink(id, link);
-
-    const url = this._url(id, `file/content?path=${encodeURIComponent(relPath)}`);
-    let res;
-    try {
-      res = await this._call(async () => {
-        // A local error is returned, not thrown, so the retry layer does not count it as a transport error.
-        let abs;
-        try {
-          abs = await this._backupLocal(link, relPath, h);
-        } catch (err) {
-          return { local: err };
-        }
-        this._checkLink(id, link);
-        return this.transport.upload(url, abs, headers);
-      });
-    } catch (err) {
-      if (!(err instanceof TransportError)) throw err;
-      if (err.code === 'local_read') throw new EngineError('read_failed', { cause: err });
-      throw this._fromTransport(err);
-    }
-    if (res.local) throw res.local;
-
-    if (res.status >= 200 && res.status < 300) {
-      if (res.status !== 200 || !isUploadShape(res.body)) {
-        throw new EngineError('server_unavailable', { status: res.status });
-      }
-      index.entries[relPath] = { size: h.size, mtimeMs: h.mtimeMs, ino: h.ino, sha256: h.sha256 };
-      delete index.pendingRestore[relPath];
-      this._save(id, index);
-      return {
-        status: res.body.created ? 'uploaded' : 'unchanged',
-        version: res.body.version,
-        sha256: h.sha256,
-        inBin: res.body.in_bin,
-      };
-    }
-    if (res.status === 404) {
-      const probe = await this._probe(id, link);
-      if (probe) throw probe;
-      throw new EngineError('upload_failed', { status: 404 });
-    }
-    if (res.status === 401 || res.status === 410 || isAuthDown(res)) {
-      throw await this._httpFailure(res, id, 'server_unavailable', link);
-    }
-    if (isTemporary(res)) throw this._temporary(res);
-    throw new EngineError('upload_failed', { status: res.status });
+  // Runs the single-file backup. Implementation in engine-upload.js.
+  _backupFileUnlocked(id, relPath, link) {
+    return backupFileUnlocked(this, id, relPath, link);
   }
 
   async _moveUnlocked(id, relPath) {
@@ -894,6 +567,9 @@ class BackupEngine {
     const abs = await this._confineOrThrow(link.root, relPath);
     const h = await this._hashLocal(abs);
     if (h.sha256 !== done.sha256) throw new EngineError('local_changed');
+    // Confined again after the last await. It must still be the path that was hashed.
+    if ((await this._confineOrThrow(link.root, relPath)) !== abs) throw new EngineError('local_changed');
+    await this._checkLocalStat(abs, h);
     this._checkLink(id, link);
     try {
       await this.fs.promises.unlink(abs);
@@ -902,81 +578,6 @@ class BackupEngine {
       throw new EngineError('file_in_use', { cause: err });
     }
     return { status: 'moved' };
-  }
-
-  async _restoreUnlocked(id, relPath, versionId) {
-    const link = this._linkOrThrow(id);
-    if (!isUploadablePath(relPath)) throw new EngineError('invalid_local_name');
-    const abs = await this._confineOrThrow(link.root, relPath);
-
-    const details = await this._request(id, () => {
-      this._guard(id, link);
-      return this.transport.json('GET', this._url(id, `file?path=${encodeURIComponent(relPath)}`));
-    }, 200, checkDetails, 'file_not_found', link);
-    this._checkLink(id, link);
-    const target = pickTarget(details, versionId);
-    if (!target) throw new EngineError('version_not_found');
-
-    let before = null;
-    let preserved = false;
-    const local = await this._statLocal(abs);
-    if (local) {
-      if (local.kind !== 'file') throw new EngineError('local_not_file');
-      before = await this._hashLocal(abs);
-      if (before.sha256 === target.sha256) return { status: 'already', preserved: false };
-      // Local content that no version has is uploaded first, so the restore does not lose it.
-      const listed = details.versions.some((v) => isVersionShape(v) && v.sha256 === before.sha256);
-      if (!listed) {
-        try {
-          await this._backupFileUnlocked(id, relPath, link);
-        } catch (err) {
-          throw new EngineError('preserve_failed', { cause: err });
-        }
-        preserved = true;
-      }
-    }
-
-    const dir = path.dirname(abs);
-    try {
-      await this.fs.promises.mkdir(dir, { recursive: true });
-    } catch (err) {
-      if (err.code === 'ENOTDIR' || err.code === 'EEXIST') throw new EngineError('local_not_file', { cause: err });
-      throw new EngineError('download_failed', { cause: err });
-    }
-
-    const tmp = path.join(dir,
-      `.${cutUtf8(path.basename(abs), 200)}.cbtmp-${crypto.randomBytes(4).toString('hex')}`);
-    let renamed = false;
-    try {
-      await this._download(id, relPath, target, tmp, 'file_not_found', link);
-      const now = await this._recheckLocal(link.root, relPath, before);
-      if (now) await this.fs.promises.chmod(tmp, now.mode & 0o777).catch(() => {});
-      if (target.mtime_ms > 0) {
-        await this.fs.promises.utimes(tmp, new Date(), new Date(target.mtime_ms)).catch(() => {});
-      }
-      this._checkLink(id, link);
-      try {
-        await this.fs.promises.rename(tmp, abs);
-      } catch (err) {
-        throw renameError(err);
-      }
-      renamed = true;
-
-      const index = this._indexFor(id, link);
-      try {
-        const st = await statEntry(abs, { fs: this.fs });
-        index.entries[relPath] = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, sha256: target.sha256 };
-      } catch (err) {
-        // Without an entry, the next backup hashes the file again.
-        delete index.entries[relPath];
-      }
-      // Saved to disk, so the pending restore survives a restart.
-      index.pendingRestore[relPath] = { versionId: target.id, sha256: target.sha256 };
-      this._save(id, index);
-      return { status: 'restored', preserved };
-    } finally {
-      if (!renamed) await this.fs.promises.unlink(tmp).catch(() => {});
-    }
   }
 
   async _localStatusUnlocked(id) {
@@ -1006,7 +607,7 @@ class BackupEngine {
         try {
           const h = await this.hashFile(c.absPath, { fs: this.fs });
           sha = h.sha256;
-          index.entries[e.path] = { size: h.size, mtimeMs: h.mtimeMs, ino: h.ino, sha256: h.sha256 };
+          index.entries[e.path] = indexEntry(h, h.sha256);
           indexChanged = true;
         } catch (err) {
           complete = false;

@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const { isPlainObject, writeFileAtomic } = require('./file-util');
 
 /** @typedef {{serverUrl:string|null, folders:Object<string,{localPath:string}>, autoBackup:boolean, startAtLogin:boolean}} AppConfig */
 const DEFAULT_CONFIG = Object.freeze({
@@ -34,11 +34,7 @@ function normalizeServerUrl(input) {
 }
 
 function defaults() {
-  return { serverUrl: null, folders: Object.create(null), autoBackup: true, startAtLogin: false };
-}
-
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
+  return { ...DEFAULT_CONFIG, folders: Object.create(null) };
 }
 
 /** Sync. Returns a new, mutable AppConfig. */
@@ -76,19 +72,7 @@ function loadConfig(filePath) {
 
 /** Sync. Atomic write. */
 function saveConfig(filePath, cfg) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600, flag: 'wx' });
-    fs.renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch (rmErr) {
-      // Keep the original error.
-    }
-    throw err;
-  }
+  writeFileAtomic(filePath, JSON.stringify(cfg, null, 2));
 }
 
 module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG };

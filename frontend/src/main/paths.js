@@ -9,7 +9,16 @@ const IGNORED_NAMES = new Set(['desktop.ini', 'Thumbs.db', '.DS_Store']);
 const WIN_RESERVED = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\..*)?$/i;
 const WIN_INVALID_CHARS = /[<>:"|?*\\\x00-\x1f]/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_ALL = new RegExp(LONE_SURROGATE.source, 'g');
 const CONTROL_OR_BACKSLASH = /[\x00-\x1f\x7f\\]/;
+// Marks temporary files made by restore. The ignore pattern is built from it.
+const TEMP_MARK = '.cbtmp-';
+const TEMP_NAME = new RegExp(TEMP_MARK.replace('.', '\\.') + '[0-9a-f]{8}$');
+
+/** Each unpaired surrogate becomes U+FFFD. */
+function replaceLoneSurrogates(str) {
+  return str.replace(LONE_SURROGATE_ALL, '\uFFFD');
+}
 
 /** false when str has an unpaired surrogate */
 function isWellFormed(str) {
@@ -18,7 +27,7 @@ function isWellFormed(str) {
 
 /** @returns {boolean} */
 function isIgnoredName(name) {
-  return IGNORED_NAMES.has(name) || /^~\$/.test(name) || /^\._/.test(name) || /\.cbtmp-[0-9a-f]{8}$/.test(name);
+  return IGNORED_NAMES.has(name) || /^~\$/.test(name) || /^\._/.test(name) || TEMP_NAME.test(name);
 }
 
 /** Same rules as the server's ValidatePath, plus the surrogate check. @returns {boolean} */
@@ -108,4 +117,27 @@ async function confineReal(rootPath, relPath, { platform = process.platform, fs 
   return { absPath: abs };
 }
 
-module.exports = { confine, confineReal, isUploadablePath, isIgnoredName, isWellFormed, IGNORED_NAMES };
+/** confineReal, and also {error:'symlink_target'} when a folder between the root and the target is a link. */
+async function confineStrict(rootPath, relPath, { platform = process.platform, fs = fs0 } = {}) {
+  const c = await confineReal(rootPath, relPath, { platform, fs });
+  if (c.error) return c;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  let current = p.resolve(rootPath);
+  for (const seg of relPath.split('/').slice(0, -1)) {
+    current = p.join(current, seg);
+    let st;
+    try {
+      st = await fs.promises.lstat(current);
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return c;
+      throw err;
+    }
+    if (st.isSymbolicLink()) return { error: 'symlink_target' };
+  }
+  return c;
+}
+
+module.exports = {
+  confine, confineReal, confineStrict, isUploadablePath, isIgnoredName, isWellFormed, IGNORED_NAMES,
+  TEMP_MARK, replaceLoneSurrogates,
+};

@@ -2,10 +2,7 @@
 
 const crypto = require('crypto');
 const path = require('path');
-const { isIgnoredName, isUploadablePath, isWellFormed } = require('./paths');
-
-// Global copy of the lone-surrogate test in paths.js, used to build a printable error path.
-const LONE_SURROGATE_ALL = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const { isIgnoredName, isUploadablePath, isWellFormed, replaceLoneSurrogates } = require('./paths');
 
 function failWith(code) {
   const err = new Error(code);
@@ -86,7 +83,7 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
 
       // Checked before lstat: a name with an unpaired surrogate may not reach the file system.
       if (!isWellFormed(name)) {
-        errors.push({ path: rel.replace(LONE_SURROGATE_ALL, '�'), code: 'unsupported_name' });
+        errors.push({ path: replaceLoneSurrogates(rel), code: 'unsupported_name' });
         continue;
       }
       if (isIgnoredName(name)) continue;

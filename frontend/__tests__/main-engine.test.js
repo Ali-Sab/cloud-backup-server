@@ -1941,7 +1941,7 @@ describe('link check before every request', () => {
     });
   }
 
-  test.each(['entries', 'upload'])('backupFolder: no probe after the link changes during %s', async (route) => {
+  test.each(['entries', 'upload', 'scans', 'finish'])('backupFolder: no probe after the link changes during %s', async (route) => {
     const h = harnessWith({ a: '1' });
     changeBeforeProbe(h, route);
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'not_linked' });
@@ -2178,5 +2178,639 @@ describe('local checks before every upload attempt', () => {
       expect(h.sleep).toHaveBeenCalledTimes(1);
       expect(h.server.of('upload')).toHaveLength(1);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The folder lock stays held until every upload worker ends.
+// ---------------------------------------------------------------------------
+
+describe('an unexpected error in one upload worker', () => {
+  const runUploads = (server) => server.of('upload')
+    .filter((c) => c.query.has('scan_id'))
+    .map((c) => c.query.get('path'))
+    .sort();
+
+  /**
+   * Files a, b and c. The upload of b in the folder run is held. fail(h) sets up the error.
+   * afterRelease gives the answer for b.
+   */
+  async function expectLockHeld(h, error, { afterRelease = (next) => next() } = {}) {
+    const gate = deferred();
+    // a gets no result and no error until b is at the server.
+    const bSent = deferred();
+    h.server.on('upload', async (call, next) => {
+      if (call.query.has('scan_id') && call.query.get('path') === 'a') {
+        await bSent.promise;
+        return h.failA ? h.failA() : next();
+      }
+      if (call.query.has('scan_id') && call.query.get('path') === 'b') {
+        bSent.resolve();
+        await gate.promise;
+        return afterRelease(next);
+      }
+      return next();
+    });
+
+    let settled = false;
+    const run = h.engine.backupFolder(ID);
+    const outcome = run.then((value) => ({ value }), (reason) => ({ reason }))
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    const queued = h.engine.backupFile(ID, 'c').then((value) => ({ value }), (reason) => ({ reason }));
+    try {
+      await waitFor(() => runUploads(h.server).includes('b') && h.failed());
+      await delay(60);
+      expect(settled).toBe(false);
+      expect(h.server.of('upload')).toHaveLength(2);
+
+      gate.resolve();
+      const result = await outcome;
+      expect(result.reason).toBe(error);
+      await expect(queued).resolves.toMatchObject({ value: { status: 'uploaded' } });
+      expect(runUploads(h.server)).toEqual(['a', 'b']);
+      expect(h.server.of('upload').filter((c) => !c.query.has('scan_id')).map((c) => c.query.get('path')))
+        .toEqual(['c']);
+      expect(h.server.of('finish')).toHaveLength(0);
+      expect(h.indexKeys()).toEqual(['a', 'b', 'c']);
+    } finally {
+      bSent.resolve();
+      gate.resolve();
+      await Promise.all([outcome, queued]);
+      await delay(30);
+    }
+  }
+
+  const threeFiles = () => harnessWith({ a: '1', b: '2', c: '3' });
+
+  /** The upload of a throws error. */
+  function uploadThrows(h, error) {
+    let thrown = false;
+    h.failA = () => {
+      thrown = true;
+      throw error;
+    };
+    h.failed = () => thrown;
+  }
+
+  test('A1: an upload that throws keeps the lock until the other upload ends, then rejects', async () => {
+    const h = threeFiles();
+    const error = new Error('unexpected upload failure');
+    uploadThrows(h, error);
+    await expectLockHeld(h, error);
+  });
+
+  test('A2: an emit that throws keeps the lock until the other upload ends, then rejects', async () => {
+    const h = threeFiles();
+    const error = new Error('unexpected emit failure');
+    let thrown = false;
+    h.failed = () => thrown;
+    h.emit.mockImplementation((event) => {
+      if (!thrown && event.phase === 'uploading' && event.done === 1) {
+        thrown = true;
+        throw error;
+      }
+    });
+    await expectLockHeld(h, error);
+  });
+
+  test('A1: when both workers throw, the run rejects with the first error', async () => {
+    const h = threeFiles();
+    const first = new Error('first failure');
+    uploadThrows(h, first);
+    await expectLockHeld(h, first, { afterRelease: () => { throw new Error('second failure'); } });
+  });
+
+  test('A1: a later stop from the other upload does not hide the error', async () => {
+    const h = threeFiles();
+    const first = new Error('first failure');
+    uploadThrows(h, first);
+    const gate = deferred();
+    const bSent = deferred();
+    h.server.on('upload', async (call) => {
+      if (call.query.get('path') === 'a') {
+        await bSent.promise;
+        return h.failA();
+      }
+      bSent.resolve();
+      await gate.promise;
+      return unauthorized();
+    });
+    const outcome = h.engine.backupFolder(ID).then((value) => ({ value }), (reason) => ({ reason }));
+    await waitFor(() => h.server.of('upload').length === 2 && h.failed());
+    await delay(30);
+    gate.resolve();
+    expect((await outcome).reason).toBe(first);
+    await delay(30);
+    expect(uploadPaths(h.server)).toEqual(['a', 'b']);
+    expect(h.server.of('finish')).toHaveLength(0);
+  });
+
+  test('A1: an error that follows a run stop still rejects the run', async () => {
+    const h = threeFiles();
+    const error = new Error('failure after the stop');
+    const stopped = deferred();
+    h.emit.mockImplementation((event) => {
+      if (event.phase === 'uploading' && event.done === 1) stopped.resolve();
+    });
+    const bSent = deferred();
+    h.server.on('upload', async (call) => {
+      if (call.query.get('path') === 'a') {
+        await bSent.promise;
+        return unauthorized();
+      }
+      bSent.resolve();
+      await stopped.promise;
+      throw error;
+    });
+    await expect(h.engine.backupFolder(ID)).rejects.toBe(error);
+    expect(uploadPaths(h.server)).toEqual(['a', 'b']);
+    expect(h.server.of('finish')).toHaveLength(0);
+  });
+});
+
+describe('restore keeps content that changes while it is preserved', () => {
+  test('A3: when the uploaded content is not the content to replace, restore throws local_changed', async () => {
+    const h = restoreHarness('content A');
+    h.hashFile.mockImplementationOnce(async (abs, options) => {
+      const result = await scanner.hashFile(abs, options);
+      write(h.root, 'a.txt', 'content B, which is longer');
+      return result;
+    });
+    h.server.on('upload', (call, next) => {
+      const result = next();
+      write(h.root, 'a.txt', 'content A');
+      return result;
+    });
+    await expect(h.restore(h.v1.id)).rejects.toMatchObject(engineError('local_changed'));
+    expect(h.server.routes()).toEqual(['details', 'upload']);
+    expect(h.server.of('upload')[0].bytes.toString()).toBe('content B, which is longer');
+    expect(read(h.root, 'a.txt')).toBe('content A');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+  });
+});
+
+describe('a parent that stops being a folder before the upload', () => {
+  // Windows reports ENOENT, not ENOTDIR, for a path below a file.
+  (onWindows ? test.skip : test)('A4: backupFile throws local_not_file with its cause and sends nothing', async () => {
+    const h = harnessWith({ 'd/a': '1' });
+    h.hashFile.mockImplementationOnce(async (abs, options) => {
+      const result = await scanner.hashFile(abs, options);
+      fs.rmSync(path.join(h.root, 'd'), { recursive: true });
+      write(h.root, 'd', 'now a file');
+      return result;
+    });
+    const error = await h.engine.backupFile(ID, 'd/a').catch((e) => e);
+    expect(error).toMatchObject(engineError('local_not_file'));
+    expect(error.cause).toMatchObject({ code: 'ENOTDIR' });
+    expect(h.server.calls).toEqual([]);
+  });
+});
+
+describe('localStatus checks every item of a file page', () => {
+  const SHA = sha256('x');
+  const GOOD = { path: 'good', current: { sha256: SHA } };
+
+  test.each([
+    ['a null item', [null]],
+    ['a path that is not a string', [{ path: 5, current: { sha256: SHA } }]],
+    ['no current version', [{ path: 'a' }]],
+    ['a null current version', [{ path: 'a', current: null }]],
+    ['a bad sha', [{ path: 'a', current: { sha256: 'x' } }]],
+    ['a bad item after a good one', [GOOD, null]],
+  ])('A6: a page with %s throws server_unavailable', async (_label, files) => {
+    const h = makeHarness();
+    h.server.on('files', () => reply(200, { files, next_after: '' }));
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('server_unavailable'));
+  });
+
+  test('A6: a bad item on a later page throws server_unavailable', async () => {
+    const h = makeHarness();
+    h.server.on('files', (call) => (call.n === 1
+      ? reply(200, { files: [GOOD], next_after: 'good' })
+      : reply(200, { files: [{ path: 'z' }], next_after: '' })));
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('server_unavailable'));
+    expect(h.server.of('files')).toHaveLength(2);
+  });
+});
+
+describe('single-file operations do not go through a linked folder', () => {
+  function aliasHarness() {
+    const h = harnessWith({ 'real/a.txt': 'local content' });
+    fs.symlinkSync(path.join(h.root, 'real'), path.join(h.root, 'alias'));
+    h.server.addVersion('alias/a.txt', 'server content');
+    return h;
+  }
+
+  testLinks.each([
+    ['backupFile', (h) => h.engine.backupFile(ID, 'alias/a.txt')],
+    ['moveToCloudOnly', (h) => h.engine.moveToCloudOnly(ID, 'alias/a.txt')],
+    ['restore', (h) => h.engine.restore({ folderId: ID, path: 'alias/a.txt' })],
+  ])('A13: %s below a link inside the root throws symlink_target with no server call', async (_name, run) => {
+    const h = aliasHarness();
+    await expect(run(h)).rejects.toMatchObject(engineError('symlink_target'));
+    expect(h.server.calls).toEqual([]);
+    expect(read(h.root, 'real/a.txt')).toBe('local content');
+    expect(listTree(h.root)).toEqual(['alias', 'real', 'real/a.txt']);
+  });
+
+  /** Moves the folder sub to real2 in the same root, and leaves a link named sub. */
+  function swapParentForInsideLink(h) {
+    fs.renameSync(path.join(h.root, 'sub'), path.join(h.root, 'real2'));
+    fs.symlinkSync(path.join(h.root, 'real2'), path.join(h.root, 'sub'));
+  }
+
+  /** The first upload is busy. The parent becomes a link during the wait. A second send would succeed. */
+  function swapDuringBusyWait() {
+    const h = harnessWith({ 'sub/a.txt': 'local content' });
+    h.server.on('upload', (call, next) => (call.n === 1 ? busy(10) : next()));
+    h.sleep.mockImplementation(async () => swapParentForInsideLink(h));
+    return h;
+  }
+
+  testLinks('A13: backupFile does not send again after the parent becomes a link inside the root', async () => {
+    const h = swapDuringBusyWait();
+    await expect(h.engine.backupFile(ID, 'sub/a.txt')).rejects.toMatchObject(engineError('symlink_target'));
+    expect(h.sleep).toHaveBeenCalledTimes(1);
+    expect(h.server.of('upload')).toHaveLength(1);
+  });
+
+  testLinks('A13: backupFolder records a file error when the parent becomes a link inside the root', async () => {
+    const h = swapDuringBusyWait();
+    const summary = await h.engine.backupFolder(ID);
+    expect(summary).toMatchObject({
+      state: 'done', uploaded: 0, errors: [{ path: 'sub/a.txt', code: 'symlink_target' }],
+    });
+    expect(h.server.of('upload')).toHaveLength(1);
+  });
+
+  testLinks('A13: moveToCloudOnly keeps the file when the parent becomes a link during the upload', async () => {
+    const h = harnessWith({ 'sub/a.txt': 'local content' });
+    h.server.on('upload', (call, next) => {
+      const result = next();
+      swapParentForInsideLink(h);
+      return result;
+    });
+    await expect(h.engine.moveToCloudOnly(ID, 'sub/a.txt')).rejects.toMatchObject(engineError('symlink_target'));
+    expect(read(h.root, 'real2/a.txt')).toBe('local content');
+  });
+
+  testLinks('A13: restore replaces nothing when the parent becomes a link during the download', async () => {
+    const h = harnessWith({ 'sub/a.txt': 'two' });
+    const old = h.server.addVersion('sub/a.txt', 'one');
+    h.server.addVersion('sub/a.txt', 'two');
+    h.server.on('content', (call, next) => {
+      const result = next();
+      swapParentForInsideLink(h);
+      return result;
+    });
+    await expect(h.engine.restore({ folderId: ID, path: 'sub/a.txt', versionId: old.id }))
+      .rejects.toMatchObject(engineError('symlink_target'));
+    expect(read(h.root, 'real2/a.txt')).toBe('two');
+    expect(listTree(h.root)).toEqual(['real2', 'real2/a.txt', 'sub']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The local path is checked again after each long wait, before the next file operation.
+// ---------------------------------------------------------------------------
+
+describe.each([
+  ['inside the root', 'symlink_target', (h) => path.join(h.root, 'real2')],
+  ['outside the root', 'outside_root', (h) => path.join(h.outside, 'moved')],
+])('a parent that becomes a link to a folder %s during a wait', (_where, code, destination) => {
+  /** Moves the folder sub away and leaves a link named sub. Runs once. */
+  function swapParent(h) {
+    if (h.moved) return;
+    h.moved = destination(h);
+    fs.renameSync(path.join(h.root, 'sub'), h.moved);
+    fs.symlinkSync(h.moved, path.join(h.root, 'sub'));
+  }
+
+  /** sub holds files. The server has the versions "one" and "two" of rel. */
+  function swapHarness(files, { rel = 'sub/a.txt', options, versionExtra } = {}) {
+    const h = harnessWith(files, options);
+    h.old = h.server.addVersion(rel, 'one', versionExtra);
+    h.server.addVersion(rel, 'two', versionExtra);
+    h.restore = () => h.engine.restore({ folderId: ID, path: rel, versionId: h.old.id });
+    return h;
+  }
+
+  /** The n-th hash call returns its true result, after the parent is swapped. */
+  function swapAfterHash(h, n) {
+    let calls = 0;
+    h.hashFile.mockImplementation(async (abs, options) => {
+      const result = await scanner.hashFile(abs, options);
+      calls += 1;
+      if (calls === n) swapParent(h);
+      return result;
+    });
+  }
+
+  /** The moved folder holds exactly these files, with this content. So no temporary file is left. */
+  function expectMovedFolder(h, files) {
+    expect(h.moved).toBeDefined();
+    expect(listTree(h.moved)).toEqual(Object.keys(files).sort());
+    for (const [rel, content] of Object.entries(files)) expect(read(h.moved, rel)).toBe(content);
+  }
+
+  // Before the parent folders are made.
+
+  testLinks('restore makes no folder after a swap during the details request', async () => {
+    const h = swapHarness({ 'sub/keep': 'k' }, { rel: 'sub/new/a.txt' });
+    h.server.on('details', (call, next) => {
+      const result = next();
+      swapParent(h);
+      return result;
+    });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { keep: 'k' });
+    expect(h.server.routes()).toEqual(['details']);
+  });
+
+  testLinks('restore makes no folder after a swap during the look for the local file', async () => {
+    let h;
+    const injected = fsWith({
+      lstat: async (p, options) => {
+        const isLocalLook = options && options.bigint && String(p) === path.join(h.root, 'sub', 'new', 'a.txt');
+        try {
+          return await fs.promises.lstat(p, options);
+        } finally {
+          if (isLocalLook) swapParent(h);
+        }
+      },
+    });
+    h = swapHarness({ 'sub/keep': 'k' }, { rel: 'sub/new/a.txt', options: { fs: injected } });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { keep: 'k' });
+    expect(h.server.routes()).toEqual(['details']);
+  });
+
+  testLinks('restore downloads nothing after a swap during the hash of the local file', async () => {
+    const h = swapHarness({ 'sub/a.txt': 'two' });
+    swapAfterHash(h, 1);
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'two' });
+    expect(h.server.routes()).toEqual(['details']);
+  });
+
+  testLinks('restore downloads nothing after a swap during the preserving upload', async () => {
+    const h = swapHarness({ 'sub/a.txt': 'unsynced' });
+    h.server.on('upload', (call, next) => {
+      const result = next();
+      swapParent(h);
+      return result;
+    });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'unsynced' });
+    expect(h.server.routes()).toEqual(['details', 'upload']);
+  });
+
+  // Before each download attempt.
+
+  testLinks('restore downloads nothing after a swap while the parent folders are made', async () => {
+    let h;
+    const injected = fsWith({
+      mkdir: async (...args) => {
+        const result = await fs.promises.mkdir(...args);
+        swapParent(h);
+        return result;
+      },
+    });
+    h = swapHarness({ 'sub/a.txt': 'two' }, { options: { fs: injected } });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'two' });
+    expect(h.server.routes()).toEqual(['details']);
+  });
+
+  testLinks('restore does not download again after a swap during a busy wait', async () => {
+    const h = swapHarness({ 'sub/a.txt': 'two' });
+    h.server.on('content', (call, next) => (call.n === 1 ? busy(10) : next()));
+    h.sleep.mockImplementation(async () => swapParent(h));
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'two' });
+    expect(h.sleep).toHaveBeenCalledTimes(1);
+    expect(h.server.of('content')).toHaveLength(1);
+  });
+
+  // Before the rename onto the target.
+
+  testLinks('restore replaces nothing after a swap during the last content check', async () => {
+    const h = swapHarness({ 'sub/a.txt': 'two' });
+    swapAfterHash(h, 2);
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'two' });
+    expect(h.hashFile).toHaveBeenCalledTimes(2);
+  });
+
+  /** utimes is the last wait before the rename. */
+  function utimesSwapHarness(files) {
+    let h;
+    const injected = fsWith({
+      utimes: async (...args) => {
+        await fs.promises.utimes(...args);
+        swapParent(h);
+      },
+    });
+    h = swapHarness(files, { options: { fs: injected }, versionExtra: { mtime_ms: MTIME } });
+    return h;
+  }
+
+  testLinks('restore replaces nothing after a swap while the time of the download is set', async () => {
+    const h = utimesSwapHarness({ 'sub/a.txt': 'two' });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'two' });
+  });
+
+  testLinks('restore creates no target after a swap while the time of the download is set', async () => {
+    const h = utimesSwapHarness({ 'sub/keep': 'k' });
+    await expect(h.restore()).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { keep: 'k' });
+  });
+
+  // Before the unlink.
+
+  testLinks('moveToCloudOnly keeps the file after a swap during the last hash', async () => {
+    const h = harnessWith({ 'sub/a.txt': 'local content' });
+    // The first hash is for the upload. The second is the last content check.
+    swapAfterHash(h, 2);
+    await expect(h.engine.moveToCloudOnly(ID, 'sub/a.txt')).rejects.toMatchObject(engineError(code));
+    expectMovedFolder(h, { 'a.txt': 'local content' });
+    expect(h.hashFile).toHaveBeenCalledTimes(2);
+    expect(h.server.routes()).toEqual(['upload']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A save that lands after the last content hash is not lost.
+// ---------------------------------------------------------------------------
+
+describe('a local change after the last content hash', () => {
+  const REL = 'sub/a.txt';
+
+  /**
+   * h.at(stage, fn) runs fn once, at one of these points:
+   *  'lastWait'  the last wait before the final path check ends: the last hash of a move,
+   *              or utimes on the download of a restore.
+   *  'pathCheck' the last lookup of the final path check, which is the parent sub.
+   *  'finalStat' the first stat of the local file after the final path check.
+   */
+  function gapHarness(files) {
+    let h;
+    let lastWaitDone = false;
+    let pathChecked = false;
+    const hooks = {};
+    const fire = (stage) => {
+      const fn = hooks[stage];
+      if (!fn) return;
+      delete hooks[stage];
+      h.fired = true;
+      fn();
+    };
+    const passLastWait = () => {
+      lastWaitDone = true;
+      fire('lastWait');
+    };
+    const injected = fsWith({
+      utimes: async (...args) => {
+        await fs.promises.utimes(...args);
+        passLastWait();
+      },
+      lstat: async (p, options) => {
+        const bigint = Boolean(options && options.bigint);
+        if (pathChecked && bigint && String(p) === h.file) fire('finalStat');
+        try {
+          return await fs.promises.lstat(p, options);
+        } finally {
+          if (lastWaitDone && !bigint && String(p) === path.join(h.root, 'sub')) {
+            pathChecked = true;
+            fire('pathCheck');
+          }
+        }
+      },
+    });
+    h = harnessWith(files, { fs: injected });
+    h.file = path.join(h.root, 'sub', 'a.txt');
+    if (fs.existsSync(h.file)) setMtime(h.file);
+    h.at = (stage, fn) => { hooks[stage] = fn; };
+    h.passLastWait = passLastWait;
+    return h;
+  }
+
+  function moveHarness() {
+    const h = gapHarness({ [REL]: 'local content' });
+    let calls = 0;
+    // The first hash is for the upload. The second is the last content check.
+    h.hashFile.mockImplementation(async (abs, options) => {
+      const result = await scanner.hashFile(abs, options);
+      calls += 1;
+      if (calls === 2) h.passLastWait();
+      return result;
+    });
+    h.run = () => h.engine.moveToCloudOnly(ID, REL);
+    return h;
+  }
+
+  /** The server has the versions "one" and "two". The restore asks for "one". */
+  function replaceHarness(files = { [REL]: 'two' }) {
+    const h = gapHarness({ 'sub/keep': 'k', ...files });
+    const old = h.server.addVersion(REL, 'one');
+    h.server.addVersion(REL, 'two');
+    h.run = () => h.engine.restore({ folderId: ID, path: REL, versionId: old.id });
+    return h;
+  }
+
+  /** Each change differs from the hashed file in one way. content is what must stay. */
+  const CHANGES = [
+    ['a longer save with the same mtime', (h, text) => {
+      fs.writeFileSync(h.file, text + ' and more');
+      setMtime(h.file);
+      return text + ' and more';
+    }],
+    ['a save of the same size with a new mtime', (h, text) => {
+      fs.writeFileSync(h.file, text.toUpperCase());
+      setMtime(h.file, MTIME + 5000);
+      return text.toUpperCase();
+    }],
+    // The old file exists while the new one is made, so the inode differs.
+    ['a new file with the same size and mtime', (h, text) => {
+      const other = write(h.base, 'replacement', text.toUpperCase());
+      setMtime(other);
+      fs.renameSync(other, h.file);
+      return text.toUpperCase();
+    }],
+    ['a folder in place of the file', (h) => {
+      fs.rmSync(h.file);
+      fs.mkdirSync(h.file);
+      return null;
+    }],
+  ];
+
+  function expectStays(h, content) {
+    expect(h.fired).toBe(true);
+    if (content === null) expect(fs.statSync(h.file).isDirectory()).toBe(true);
+    else expect(read(h.root, REL)).toBe(content);
+  }
+
+  /** Runs the call with one change at one stage, and returns the content that must stay. */
+  async function expectLocalChanged(h, stage, change) {
+    let content;
+    h.at(stage, () => { content = change(); });
+    await expect(h.run()).rejects.toMatchObject(engineError('local_changed'));
+    expectStays(h, content);
+  }
+
+  describe.each([
+    ['as the last wait ends', 'lastWait'],
+    ['during the final path check', 'pathCheck'],
+  ])('%s', (_when, stage) => {
+    test.each(CHANGES)('moveToCloudOnly does not unlink after %s', async (_label, change) => {
+      const h = moveHarness();
+      await expectLocalChanged(h, stage, () => change(h, 'local content'));
+      expect(h.server.routes()).toEqual(['upload']);
+      expect(listTree(h.root)).toEqual(['sub', REL]);
+    });
+
+    test.each(CHANGES)('restore does not replace %s', async (_label, change) => {
+      const h = replaceHarness();
+      await expectLocalChanged(h, stage, () => change(h, 'two'));
+      expect(listTree(h.root)).toEqual(['sub', REL, 'sub/keep']);
+    });
+
+    test('restore does not replace a file that appears where there was none', async () => {
+      const h = replaceHarness({});
+      await expectLocalChanged(h, stage, () => {
+        write(h.root, REL, 'new save');
+        return 'new save';
+      });
+      expect(listTree(h.root)).toEqual(['sub', REL, 'sub/keep']);
+    });
+
+    test('restore does not replace a file that appears after the old one went away', async () => {
+      const h = replaceHarness();
+      h.server.on('content', (call, next) => {
+        const result = next();
+        fs.rmSync(h.file);
+        return result;
+      });
+      await expectLocalChanged(h, stage, () => {
+        write(h.root, REL, 'new save');
+        return 'new save';
+      });
+      expect(listTree(h.root)).toEqual(['sub', REL, 'sub/keep']);
+    });
+  });
+
+  test.each([
+    ['moveToCloudOnly', moveHarness, 'local content'],
+    ['restore', replaceHarness, 'two'],
+  ])('%s checks the link again after the final stat of the local file', async (_name, make, text) => {
+    const h = make();
+    h.at('finalStat', () => { h.config.serverUrl = 'https://other.example'; });
+    await expect(h.run()).rejects.toMatchObject(engineError('not_linked'));
+    expectStays(h, text);
+    expect(listTree(h.root).filter((p) => p !== 'sub/keep')).toEqual(['sub', REL]);
   });
 });

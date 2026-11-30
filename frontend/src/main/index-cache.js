@@ -1,8 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const { isPlainObject, writeFileAtomic } = require('./file-util');
 
 /** @typedef {{version:1, serverUrl:string|null, root:string|null,
  *   entries:Object<string,{size:number,mtimeMs:number,ino:string|null,sha256:string}>,
@@ -14,10 +13,6 @@ const INO = /^[1-9][0-9]*$/;
 /** @returns {FolderIndex} serverUrl and root null; both maps are Object.create(null) */
 function emptyIndex() {
   return { version: 1, serverUrl: null, root: null, entries: Object.create(null), pendingRestore: Object.create(null) };
-}
-
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
 function cleanEntry(raw) {
@@ -72,19 +67,7 @@ function saveIndex(filePath, index) {
     entries: index.entries,
     pendingRestore: index.pendingRestore,
   };
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
-    fs.renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch (rmErr) {
-      // Keep the original error.
-    }
-    throw err;
-  }
+  writeFileAtomic(filePath, JSON.stringify(data));
 }
 
 module.exports = { emptyIndex, loadIndex, saveIndex };

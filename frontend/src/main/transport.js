@@ -11,6 +11,64 @@ const MAX_ERROR_BYTES = 64 * 1024;
 const API_PREFIX = '/backup/api/';
 const UPLOAD_CHUNK_BYTES = 65536;
 
+// Settles with promise, or rejects with 'timeout' when the signal aborts first.
+// Late results are ignored, and a late rejection is handled, so nothing is unhandled.
+function raceAbort(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new TransportError('timeout'));
+    if (signal.aborted) {
+      onAbort();
+      promise.then(() => {}, () => {});
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+// Reads a web stream up to MAX_JSON_BYTES. Over the cap, or on abort, it cancels and rejects.
+async function readWebBody(stream, signal) {
+  if (!stream) return Buffer.alloc(0);
+  const reader = stream.getReader();
+  const cancel = () => reader.cancel().catch(() => {});
+  if (signal.aborted) {
+    await cancel();
+    throw new TransportError('timeout');
+  }
+  const onAbort = () => {
+    cancel();
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_JSON_BYTES) {
+        await cancel();
+        throw new TransportError('response_too_large');
+      }
+      chunks.push(value);
+    }
+    // A cancel by abort ends the read as done, so a partial body is not returned.
+    if (signal.aborted) throw new TransportError('timeout');
+    return Buffer.concat(chunks);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Returns:
  *  json(method, path, body?) -> Promise<{status:number, body:any, retryAfterMs:number|null}>
@@ -64,23 +122,14 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
     }
   }
 
-  // Reads a web stream up to MAX_JSON_BYTES. Over the cap, it cancels and rejects.
-  async function readWebBody(stream) {
-    if (!stream) return Buffer.alloc(0);
-    const reader = stream.getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_JSON_BYTES) {
-        await reader.cancel().catch(() => {});
-        throw new TransportError('response_too_large');
-      }
-      chunks.push(value);
+  // Signs out on a 401 for the token that was sent. A throwing listener must not stop the response.
+  function noteUnauthorized(status, token) {
+    if (status !== 401) return;
+    try {
+      if (getToken() === token) onUnauthorized();
+    } catch (err) {
+      // The response must still resolve. A throw here must not escape a listener.
     }
-    return Buffer.concat(chunks);
   }
 
   // Reads a Node response up to a cap. Over the cap, it resolves early so the caller can stop the response.
@@ -123,16 +172,20 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
     let resp;
     let buf;
     try {
-      resp = await net.fetch(url, {
-        method,
-        headers,
-        body: payload,
-        redirect: 'error',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      buf = await readWebBody(resp.body);
+      // The timeout does not depend on net.fetch honouring the signal.
+      const exchange = (async () => {
+        const r = await net.fetch(url, {
+          method,
+          headers,
+          body: payload,
+          redirect: 'error',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        return { resp: r, buf: await readWebBody(r.body, controller.signal) };
+      })();
+      ({ resp, buf } = await raceAbort(exchange, controller.signal));
     } catch (err) {
       if (err instanceof TransportError) throw err;
       throw new TransportError(controller.signal.aborted ? 'timeout' : 'network');
@@ -140,7 +193,8 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
       clearTimeout(timer);
     }
 
-    if (resp.status === 401 && getToken() === token) onUnauthorized();
+    // Only after the race has settled, so a late 401 cannot sign out.
+    noteUnauthorized(resp.status, token);
     return { status: resp.status, body: parseBody(buf), retryAfterMs: parseRetryAfter(resp.headers.get('retry-after')) };
   }
 
@@ -186,7 +240,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
       req.on('response', (r) => {
         if (settled) return;
         res = r;
-        if (r.statusCode === 401 && getToken() === token) onUnauthorized();
+        noteUnauthorized(r.statusCode, token);
         // The server answered before the body was sent. Stop sending it.
         if (readStream) readStream.destroy();
         readCapped(r, MAX_ERROR_BYTES).then(
@@ -252,6 +306,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
         if (ws) ws.destroy();
         if (abort) req.abort();
         if (err && ws) {
+          // Cleanup waits for the write stream to close, so a stalled disk keeps the folder lock.
           // Wait for the close, so the file is not open when it is removed. A destroyed write stream always closes.
           await new Promise((r) => {
             if (ws.closed) r();
@@ -280,7 +335,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
         res = r;
         const status = r.statusCode;
         const retryAfterMs = parseRetryAfter(r.headers['retry-after']);
-        if (status === 401 && getToken() === token) onUnauthorized();
+        noteUnauthorized(status, token);
 
         if (status !== 200) {
           // No file is made for a failed download.

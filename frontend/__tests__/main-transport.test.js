@@ -601,3 +601,111 @@ describe('oversized responses', () => {
     if (name === 'download') expect(fs.existsSync(t.dest)).toBe(false);
   });
 });
+
+describe('a callback that fails on a 401', () => {
+  /** Notes an error that comes out of a response listener. In Electron, nothing would catch it. */
+  function guarded401(before = () => {}) {
+    const escaped = [];
+    const body = { error: 'authentication required' };
+    const script = answering(401, body, {}, before);
+    const { onEnd } = script;
+    script.onEnd = (req) => {
+      try {
+        onEnd(req);
+      } catch (err) {
+        escaped.push(err);
+      }
+    };
+    return { escaped, body, script };
+  }
+
+  test.each(Object.keys(METHODS))('A7: on %s the 401 still resolves when onUnauthorized throws', async (name) => {
+    const g = guarded401();
+    const onUnauthorized = jest.fn(() => { throw new Error('sign-out failed'); });
+    const t = setup(g.script, { onUnauthorized, timeouts: { jsonMs: 500, idleMs: 500, responseMs: 500 } });
+    await expect(METHODS[name](t)).resolves.toMatchObject({ status: 401, body: g.body });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(g.escaped).toEqual([]);
+  });
+
+  test.each(Object.keys(METHODS))('A7: on %s the 401 still resolves when getToken throws', async (name) => {
+    let answered = false;
+    const g = guarded401(() => { answered = true; });
+    const t = setup(g.script, {
+      getToken: () => {
+        if (answered) throw new Error('token store failed');
+        return 'tok-1';
+      },
+      timeouts: { jsonMs: 500, idleMs: 500, responseMs: 500 },
+    });
+    await expect(METHODS[name](t)).resolves.toMatchObject({ status: 401, body: g.body });
+    expect(g.escaped).toEqual([]);
+  });
+});
+
+describe('a JSON timeout when fetch ignores the abort signal', () => {
+  const SHORT = { timeouts: { jsonMs: 30, idleMs: 4000, responseMs: 4000 } };
+
+  /** The outcome of a call, or {hung: true} if it does not settle. */
+  async function outcomeOf(promise) {
+    let limit;
+    const result = await Promise.race([
+      promise.then((value) => ({ value }), (error) => ({ error })),
+      new Promise((resolve) => { limit = setTimeout(() => resolve({ hung: true }), 1500); }),
+    ]);
+    clearTimeout(limit);
+    return result;
+  }
+
+  async function expectTimeout(t) {
+    const result = await outcomeOf(METHODS.json(t));
+    expect(result.hung).toBeUndefined();
+    expect(result.error).toMatchObject(failsWith('timeout'));
+  }
+
+  test('A8: a fetch that never settles gives timeout', async () => {
+    const t = setup({ fetch: () => new Promise(() => {}) }, SHORT);
+    await expectTimeout(t);
+    expect(t.net.fetches[0].init.signal.aborted).toBe(true);
+  });
+
+  test.each([
+    ['cancels', () => {}],
+    ['fails to cancel', () => Promise.reject(new Error('cancel failed'))],
+  ])('A8: a body that never ends gives timeout, and its stream %s', async (_label, onCancel) => {
+    let cancelled = false;
+    const t = setup({
+      fetch: async () => new Response(new ReadableStream({
+        cancel() {
+          cancelled = true;
+          return onCancel();
+        },
+      }), { status: 200 }),
+    }, SHORT);
+    await expectTimeout(t);
+    await waitFor(() => cancelled);
+    // Time for a rejection without a handler to be reported.
+    await delay(30);
+  });
+
+  test('A8: a fetch that fails after the timeout causes no later error', async () => {
+    let fail;
+    const t = setup({ fetch: () => new Promise((_resolve, reject) => { fail = reject; }) }, SHORT);
+    await expectTimeout(t);
+    fail(new TypeError('net::ERR_FAILED'));
+    // Jest fails the test on a rejection without a handler.
+    await delay(30);
+  });
+
+  test('A8: a response that arrives after the timeout is cancelled and does not sign out', async () => {
+    let answer;
+    const onUnauthorized = jest.fn();
+    const t = setup({ fetch: () => new Promise((resolve) => { answer = resolve; }) }, { ...SHORT, onUnauthorized });
+    await expectTimeout(t);
+    let cancelled = false;
+    answer(new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 401 }));
+    await waitFor(() => cancelled);
+    await delay(30);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});

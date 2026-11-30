@@ -1,29 +1,12 @@
 'use strict';
 
-const path = require('path');
-const crypto = require('crypto');
+const { writeFileAtomic } = require('./file-util');
 
 /** @returns {{get():string|null, set(token:string):void, clear():void, persistent:boolean}} */
 function createTokenStore({ safeStorage, filePath, fs = require('fs') }) {
   const persistent = !!safeStorage.isEncryptionAvailable();
   // Holds the token after a successful set or read, so a read does not decrypt again.
   let memToken = null;
-
-  function writeAtomic(data) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' });
-      fs.renameSync(tmp, filePath);
-    } catch (err) {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch (rmErr) {
-        // Keep the original error.
-      }
-      throw err;
-    }
-  }
 
   return {
     persistent,
@@ -48,7 +31,7 @@ function createTokenStore({ safeStorage, filePath, fs = require('fs') }) {
       }
       if (persistent) {
         const encrypted = safeStorage.encryptString(token).toString('base64');
-        writeAtomic(encrypted);
+        writeFileAtomic(filePath, encrypted, { fs });
       }
       memToken = token;
     },

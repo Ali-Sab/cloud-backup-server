@@ -5,7 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  confine, confineReal, isUploadablePath, isIgnoredName, isWellFormed,
+  confine, confineReal, confineStrict, isUploadablePath, isIgnoredName, isWellFormed,
+  TEMP_MARK, replaceLoneSurrogates,
 } = require('../src/main/paths');
 const { makeTmp, cleanupTmp, write, listTree, fsWith, fsError, onWindows } = require('./helpers/tmp');
 
@@ -231,5 +232,119 @@ describe('confineReal', () => {
       },
     });
     await expect(confineReal(root, 'sub/f.txt', { fs: injected })).rejects.toMatchObject({ code: 'EACCES' });
+  });
+});
+
+describe('the temporary file mark', () => {
+  test('A10: a name that ends in the mark and 8 hex digits is ignored', () => {
+    expect(isIgnoredName('.x' + TEMP_MARK + '0a1b2c3d')).toBe(true);
+  });
+
+  test('A10: the dot of the mark is literal', () => {
+    expect(isIgnoredName('x_' + TEMP_MARK.slice(1) + '0a1b2c3d')).toBe(false);
+  });
+});
+
+describe('replaceLoneSurrogates', () => {
+  test.each([
+    ['a lone high surrogate', 'a\uD800b', 'a\uFFFDb'],
+    ['a lone low surrogate', 'a\uDC00b', 'a\uFFFDb'],
+    ['every lone surrogate', '\uD800x\uDC00y\uD800', '\uFFFDx\uFFFDy\uFFFD'],
+    ['a reversed pair', '\uDC00\uD800', '\uFFFD\uFFFD'],
+    ['a high surrogate before a pair', '\uD800\u{1F600}', '\uFFFD\u{1F600}'],
+  ])('A10: replaces %s with U+FFFD', (_label, input, expected) => {
+    expect(replaceLoneSurrogates(input)).toBe(expected);
+  });
+
+  test('A10: keeps a surrogate pair and plain text', () => {
+    expect(replaceLoneSurrogates('d/\u{1F600}.txt')).toBe('d/\u{1F600}.txt');
+    expect(replaceLoneSurrogates('')).toBe('');
+  });
+});
+
+describe('confineStrict', () => {
+  function setup() {
+    const base = makeTmp();
+    const root = path.join(base, 'root');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(root);
+    fs.mkdirSync(outside);
+    return { base, root, outside };
+  }
+
+  testLinks.each([
+    ['at depth 1', 'alias/f.txt'],
+    ['at depth 2', 'd/alias/f.txt'],
+    ['above a plain folder', 'alias/sub/f.txt'],
+    ['above missing folders', 'alias/new/deeper/f.txt'],
+  ])('A12: a link inside the root used as a parent %s gives symlink_target', async (_label, rel) => {
+    const { root } = setup();
+    write(root, 'real/sub/f.txt', 'x');
+    write(root, 'real/f.txt', 'x');
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.symlinkSync(path.join(root, 'real'), path.join(root, 'alias'));
+    fs.symlinkSync(path.join(root, 'real'), path.join(root, 'd', 'alias'));
+    await expect(confineStrict(root, rel)).resolves.toEqual({ error: 'symlink_target' });
+  });
+
+  testLinks('A12: a parent link to outside gives outside_root', async () => {
+    const { root, outside } = setup();
+    write(outside, 'f.txt', 'x');
+    fs.symlinkSync(outside, path.join(root, 'sub'));
+    await expect(confineStrict(root, 'sub/f.txt')).resolves.toEqual({ error: 'outside_root' });
+  });
+
+  testLinks('A12: a linked target gives symlink_target', async () => {
+    const { root } = setup();
+    write(root, 'd/real.txt', 'x');
+    fs.symlinkSync(path.join(root, 'd', 'real.txt'), path.join(root, 'd', 'in.txt'));
+    await expect(confineStrict(root, 'd/in.txt')).resolves.toEqual({ error: 'symlink_target' });
+  });
+
+  test.each([
+    ['a plain nested path', 'a/b/c.txt'],
+    ['a missing parent', 'a/new/deeper/c.txt'],
+    ['a path with nothing there', 'none/c.txt'],
+    ['a file at the root', 'top.txt'],
+  ])('A12: %s gives its absolute path and creates nothing', async (_label, rel) => {
+    const { root } = setup();
+    write(root, 'a/b/c.txt', 'x');
+    const before = listTree(root);
+    await expect(confineStrict(root, rel)).resolves.toEqual({ absPath: path.join(root, ...rel.split('/')) });
+    expect(listTree(root)).toEqual(before);
+  });
+
+  test('A12: a parent that is a regular file is accepted by this check', async () => {
+    const { root } = setup();
+    write(root, 'f', 'x');
+    await expect(confineStrict(root, 'f/g/x')).resolves.toEqual({ absPath: path.join(root, 'f', 'g', 'x') });
+  });
+
+  testLinks('A12: a linked root is accepted, with the lexical path', async () => {
+    const { base, root } = setup();
+    write(root, 'd/f.txt', 'x');
+    const linked = path.join(base, 'linked-root');
+    fs.symlinkSync(root, linked);
+    await expect(confineStrict(linked, 'd/f.txt')).resolves.toEqual({ absPath: path.join(linked, 'd', 'f.txt') });
+  });
+
+  test('A12: the errors of confineReal are returned', async () => {
+    const { base, root } = setup();
+    await expect(confineStrict(root, '../x')).resolves.toEqual({ error: 'outside_root' });
+    await expect(confineStrict(path.join(base, 'no-root'), 'a/b')).resolves.toEqual({ error: 'root_unavailable' });
+    await expect(confineStrict('C:\\r', 'd/CON', { platform: 'win32' }))
+      .resolves.toEqual({ error: 'invalid_local_name' });
+  });
+
+  test('A12: an unexpected error while a parent is checked is thrown', async () => {
+    const { root } = setup();
+    write(root, 'sub/f.txt', 'x');
+    const injected = fsWith({
+      lstat: async (p, ...rest) => {
+        if (String(p) === path.join(root, 'sub')) throw fsError('EACCES');
+        return fs.promises.lstat(p, ...rest);
+      },
+    });
+    await expect(confineStrict(root, 'sub/f.txt', { fs: injected })).rejects.toMatchObject({ code: 'EACCES' });
   });
 });

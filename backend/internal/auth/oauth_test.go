@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ali-sab/cloudbackupserver/backend/internal/hextest"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -73,7 +74,7 @@ func TestStartWeb(t *testing.T) {
 	require.Equal(t, "S256", q.Get("code_challenge_method"))
 	require.Equal(t, "https://cb.test/backup/oauth/callback", q.Get("redirect_uri"))
 	require.Len(t, q.Get("code_challenge"), 43)
-	require.Regexp(t, `^[0-9a-f]{32}$`, q.Get("state"))
+	require.Regexp(t, hextest.ID32, q.Get("state"))
 	require.NotContains(t, u.RawQuery, "web-secret")
 
 	c := findCookie(w, CookieLogin)
@@ -615,7 +616,7 @@ func TestDeviceFlow(t *testing.T) {
 	require.Contains(t, w.Header().Get("Content-Type"), "application/json")
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &fields))
-	require.Len(t, fields, 4)
+	require.Len(t, fields, 5)
 	var a deviceTokenAnswer
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &a))
 	require.Len(t, a.Token, 43)
@@ -1226,7 +1227,7 @@ func TestRequireSessionPrincipal(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var p Principal
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
-	require.Equal(t, Principal{UserID: s.UserID, SessionID: s.ID, Subject: "alice", Kind: KindDevice, DeviceName: "Laptop"}, p)
+	require.Equal(t, Principal{UserID: s.UserID, SessionID: s.ID, Subject: "alice", AccountID: s.AccountID, Kind: KindDevice, DeviceName: "Laptop"}, p)
 }
 
 func TestRequireSessionOriginRules(t *testing.T) {

@@ -1383,7 +1383,7 @@ func TestRunMarksAReplacementDatabase(t *testing.T) {
 	marker := filepath.Join(dir, "recovery-needed")
 	require.FileExists(t, marker)
 	requireMode(t, marker, 0o600)
-	requireFileContent(t, marker, newDatabaseWarning+"\n")
+	requireFileContent(t, marker, newDatabaseWarning(dir)+"\n")
 	require.Contains(t, logs.String(), "WARNING: "+newDBWarning)
 
 	uid, fid := newIDs(t, dir)
@@ -1546,7 +1546,7 @@ func TestNoteNewDatabase(t *testing.T) {
 
 	commitBlob(t, bs, 1, "kept")
 	require.NoError(t, noteNewDatabase(dir, bs))
-	requireFileContent(t, marker, newDatabaseWarning+"\n")
+	requireFileContent(t, marker, newDatabaseWarning(dir)+"\n")
 	require.Contains(t, logs.String(), newDBWarning)
 
 	require.NoError(t, os.WriteFile(marker, []byte("first"), 0o600))

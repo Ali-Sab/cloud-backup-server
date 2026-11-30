@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/hextest"
 )
 
 // publicRoutes need no session. Each checks its own input.
@@ -304,8 +305,9 @@ func TestSessionRoute(t *testing.T) {
 	e := newEnv(t)
 	a := e.bearer("alice", 7)
 	r := a.get("/backup/api/session")
-	require.Equal(t, sessionResp{Subject: "alice", Kind: "device", DeviceName: "PC", SessionID: a.sid},
-		decode[sessionResp](t, r, http.StatusOK))
+	got := decode[sessionResp](t, r, http.StatusOK)
+	require.Regexp(t, hextest.ID32, got.AccountID)
+	require.Equal(t, sessionResp{Subject: "alice", AccountID: got.AccountID, Kind: "device", DeviceName: "PC", SessionID: a.sid}, got)
 }
 
 type devicesResp struct {

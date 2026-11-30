@@ -169,6 +169,17 @@ The server uses two confidential clients of account-manager:
 - A missed notice still ends access within an hour. The next session check then fails.
 - A sign-in and a notice are ordered by one lock.
 
+**Account ID**
+
+- The server makes a random ID for each user row. The row is found by the account-manager `uid`.
+- A restore keeps the IDs that are in the database copy. A user who first signed in after that copy
+  gets a new ID.
+- An empty replacement database gives new IDs.
+- After the account-manager data reset command, the next sign-in makes a new user with a new ID.
+- A copy from before schema 2 gets new IDs when it is migrated.
+- The reset **Rule** in Recovery still applies. If a required re-run is skipped, the server does not
+  make a new user.
+
 ---
 
 ## Data protection

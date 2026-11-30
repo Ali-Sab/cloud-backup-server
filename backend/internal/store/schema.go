@@ -47,4 +47,11 @@ CREATE TABLE scans (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT 
 started_at INTEGER NOT NULL, finished_at INTEGER, complete INTEGER);
 `
 
-var migrations = []string{schemaV1}
+// schemaV2 adds a random account ID. It stays with the user row for the life of the row.
+const schemaV2 = `
+ALTER TABLE users ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
+UPDATE users SET account_id = lower(hex(randomblob(16)));
+CREATE UNIQUE INDEX users_account_id ON users(account_id);
+`
+
+var migrations = []string{schemaV1, schemaV2}

@@ -16,8 +16,9 @@ func TestGetSessionByID(t *testing.T) {
 
 	got, err := st.GetSessionByID(ctx, created.ID, 4_999)
 	require.NoError(t, err)
+	require.NotEmpty(t, u.AccountID)
 	require.Equal(t, &Session{
-		ID: created.ID, UserID: u.ID, AMUID: 41, Subject: "subject-41", Kind: "device", DeviceName: "Laptop",
+		ID: created.ID, UserID: u.ID, AMUID: 41, Subject: "subject-41", AccountID: u.AccountID, Kind: "device", DeviceName: "Laptop",
 		CreatedAt: 1_000, LastUsedAt: 1_000, ExpiresAt: 5_000, AMCheckedAt: 900,
 	}, got)
 

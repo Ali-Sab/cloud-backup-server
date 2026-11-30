@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/ali-sab/cloudbackupserver/backend/internal/hextest"
 )
 
 var ctx = context.Background()
@@ -218,17 +220,17 @@ func TestMigrations(t *testing.T) {
 	st, err := Open(path)
 	require.NoError(t, err)
 	require.True(t, st.IsNew())
-	require.Equal(t, int64(1), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
 	u := user(t, st, 1)
 	require.NoError(t, st.Close())
 
 	st, err = Open(path)
 	require.NoError(t, err)
 	require.False(t, st.IsNew())
-	require.Equal(t, int64(1), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
 	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM users WHERE id=?", u.ID), "data survives a reopen")
 
-	exec(t, st, "PRAGMA user_version = 2")
+	exec(t, st, "PRAGMA user_version = 3")
 	require.NoError(t, st.Close())
 
 	_, err = Open(path)
@@ -1023,11 +1025,11 @@ func TestUpsertUser(t *testing.T) {
 	st := newStore(t)
 	first, err := st.UpsertUser(ctx, "alice", 10, 100)
 	require.NoError(t, err)
-	require.Equal(t, User{ID: first.ID, AMUID: 10, Subject: "alice", CreatedAt: 100}, *first)
+	require.Equal(t, User{ID: first.ID, AMUID: 10, Subject: "alice", AccountID: first.AccountID, CreatedAt: 100}, *first)
 
 	renamed, err := st.UpsertUser(ctx, "alicia", 10, 200)
 	require.NoError(t, err)
-	require.Equal(t, User{ID: first.ID, AMUID: 10, Subject: "alicia", CreatedAt: 100}, *renamed)
+	require.Equal(t, User{ID: first.ID, AMUID: 10, Subject: "alicia", AccountID: first.AccountID, CreatedAt: 100}, *renamed)
 	require.Equal(t, int64(1), rowCount(t, st, "users"))
 	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM users WHERE subject='alicia'"))
 
@@ -1037,20 +1039,23 @@ func TestUpsertUser(t *testing.T) {
 	require.Equal(t, int64(2), rowCount(t, st, "users"))
 }
 
-func TestUserSubject(t *testing.T) {
+func TestUserIdentity(t *testing.T) {
 	st := newStore(t)
 	u := user(t, st, 1)
-	sub, err := st.UserSubject(ctx, u.ID)
+	sub, accountID, err := st.UserIdentity(ctx, u.ID)
 	require.NoError(t, err)
 	require.Equal(t, "subject-1", sub)
+	require.Regexp(t, hextest.ID32, accountID)
+	require.Equal(t, u.AccountID, accountID)
 
 	_, err = st.UpsertUser(ctx, "renamed", 1, tick())
 	require.NoError(t, err)
-	sub, err = st.UserSubject(ctx, u.ID)
+	sub, afterRename, err := st.UserIdentity(ctx, u.ID)
 	require.NoError(t, err)
 	require.Equal(t, "renamed", sub)
+	require.Equal(t, accountID, afterRename)
 
-	_, err = st.UserSubject(ctx, 999)
+	_, _, err = st.UserIdentity(ctx, 999)
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
@@ -1076,8 +1081,9 @@ func TestCreateAndGetSession(t *testing.T) {
 	u := user(t, st, 77)
 	got, err := st.CreateSession(ctx, u.ID, "device", "my pc", "hash1", "refresh", 111, 222, 333)
 	require.NoError(t, err)
+	require.NotEmpty(t, u.AccountID)
 	want := Session{
-		ID: got.ID, UserID: u.ID, AMUID: 77, Subject: u.Subject, Kind: "device", DeviceName: "my pc",
+		ID: got.ID, UserID: u.ID, AMUID: 77, Subject: u.Subject, AccountID: u.AccountID, Kind: "device", DeviceName: "my pc",
 		CreatedAt: 222, LastUsedAt: 222, ExpiresAt: 333, AMCheckedAt: 111,
 	}
 	require.Equal(t, want, *got)

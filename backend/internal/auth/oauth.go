@@ -51,8 +51,9 @@ func (c Config) creds(kind string) (id, secret string) {
 }
 
 type Principal struct {
-	UserID, SessionID         int64
-	Subject, Kind, DeviceName string
+	UserID, SessionID  int64
+	Subject, AccountID string
+	Kind, DeviceName   string
 }
 
 type OAuth struct {
@@ -546,7 +547,7 @@ func (o *OAuth) redeemDevice(ctx context.Context, code, verifier string, nowMs i
 	}
 
 	// The subject is read from the user row now, so a rename since the exchange is seen.
-	sub, err := o.st.UserSubject(ctx, g.UserID)
+	sub, accountID, err := o.st.UserIdentity(ctx, g.UserID)
 	if err != nil {
 		o.forgetGrant(g.ID)
 		return http.StatusInternalServerError, serverErr
@@ -579,7 +580,7 @@ func (o *OAuth) redeemDevice(ctx context.Context, code, verifier string, nowMs i
 	o.mu.Unlock()
 
 	return http.StatusOK, map[string]any{
-		"token": raw, "session_id": s.ID, "subject": s.Subject, "device_name": s.DeviceName,
+		"token": raw, "session_id": s.ID, "subject": s.Subject, "account_id": accountID, "device_name": s.DeviceName,
 	}
 }
 
@@ -697,7 +698,7 @@ func (o *OAuth) RequireSession(next http.Handler) http.Handler {
 				log.Printf("warn: session touch failed: %v", err)
 			}
 		}
-		p := Principal{UserID: s.UserID, SessionID: s.ID, Subject: s.Subject, Kind: s.Kind, DeviceName: s.DeviceName}
+		p := Principal{UserID: s.UserID, SessionID: s.ID, Subject: s.Subject, AccountID: s.AccountID, Kind: s.Kind, DeviceName: s.DeviceName}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(ctx, p)))
 	})
 }

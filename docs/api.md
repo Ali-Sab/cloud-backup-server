@@ -34,9 +34,9 @@ Session means a bearer token or a valid cookie.
 | GET `/backup/oauth/start` | none | query | 302 to account-manager |
 | GET `/backup/oauth/callback` | none | query | 302 to `/backup/` for a web sign-in. A desktop sign-in shows an approval page |
 | POST `/backup/oauth/device-approve` | approval cookie | form | 302 to the desktop loopback |
-| POST `/backup/api/device/token` | none | `{code, code_verifier}` | `{token, session_id, subject, device_name}` |
+| POST `/backup/api/device/token` | none | `{code, code_verifier}` | `{token, session_id, subject, account_id, device_name}` |
 | POST `/backup/api/auth/backchannel-logout` | logout token | form | 200 |
-| GET `/backup/api/session` | session | | `{subject, kind, device_name, session_id}` |
+| GET `/backup/api/session` | session | | `{subject, account_id, kind, device_name, session_id}` |
 | POST `/backup/api/auth/logout` | session | | 204 |
 | GET `/backup/api/devices` | session | | `{devices}` |
 | DELETE `/backup/api/devices/{sessionID}` | session | | 204 |
@@ -193,8 +193,13 @@ Every JSON array is sent as `[]` when it is empty, never as `null`.
 
 Times are Unix milliseconds. A field marked "nullable" is always sent, as `null` when it has no value.
 
-**Session** (`GET /backup/api/session`): `subject` string, `kind` (`web` or `device`), `device_name`
+**Session** (`GET /backup/api/session`): `subject` string, `account_id` string, `kind` (`web` or `device`), `device_name`
 string, `session_id` int.
+
+`account_id` is 32 lowercase hex characters. It is set for each account when the account is first
+seen, and it does not change when the account is renamed. A new account gets a new `account_id`,
+also when it has the same name as an old one. To detect another account, compare `account_id`, not
+`subject`.
 
 **Device** (one item of `devices`): `id` int, `device_name` string, `created_at` int,
 `last_used_at` int, `current` bool (true for the session that made the request).

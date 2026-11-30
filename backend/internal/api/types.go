@@ -34,6 +34,7 @@ type treeEntryJSON struct {
 }
 type sessionResp struct {
 	Subject    string `json:"subject"`
+	AccountID  string `json:"account_id"`
 	Kind       string `json:"kind"`
 	DeviceName string `json:"device_name"`
 	SessionID  int64  `json:"session_id"`

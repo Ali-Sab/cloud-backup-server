@@ -12,7 +12,7 @@ import (
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFrom(r.Context())
 	httpjson.Write(w, http.StatusOK, sessionResp{
-		Subject: p.Subject, Kind: p.Kind, DeviceName: p.DeviceName, SessionID: p.SessionID,
+		Subject: p.Subject, AccountID: p.AccountID, Kind: p.Kind, DeviceName: p.DeviceName, SessionID: p.SessionID,
 	})
 }
 

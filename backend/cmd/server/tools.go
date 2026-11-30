@@ -107,8 +107,7 @@ func runVerify(ctx context.Context, args []string, getenv func(string) string, s
 		return exitFailed
 	}
 
-	buf := make([]byte, 1<<20)
-	checked, problems, ok := checkRows(ctx, st, bs, dataDir, *hash, *quarantine, buf, stdout, stderr)
+	checked, problems, ok := checkRows(ctx, st, bs, dataDir, *hash, *quarantine, stdout, stderr)
 	if !ok {
 		return exitFailed
 	}
@@ -131,7 +130,8 @@ func runVerify(ctx context.Context, args []string, getenv func(string) string, s
 
 // checkRows checks every blob row, one page at a time, and prints each problem. ok is false when
 // it stopped early; the reason is already printed.
-func checkRows(ctx context.Context, st *store.Store, bs *blobstore.Store, dataDir string, hash, quarantine bool, buf []byte, stdout, stderr io.Writer) (checked, problems int, ok bool) {
+func checkRows(ctx context.Context, st *store.Store, bs *blobstore.Store, dataDir string, hash, quarantine bool, stdout, stderr io.Writer) (checked, problems int, ok bool) {
+	buf := make([]byte, 1<<20)
 	var afterUser int64
 	var afterSHA string
 	for {

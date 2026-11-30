@@ -13,7 +13,7 @@ import (
 func principalOf(e *env, raw string) Principal {
 	e.t.Helper()
 	s := mustSession(e, raw)
-	return Principal{UserID: s.UserID, SessionID: s.ID, Subject: s.Subject, Kind: s.Kind, DeviceName: s.DeviceName}
+	return Principal{UserID: s.UserID, SessionID: s.ID, Subject: s.Subject, AccountID: s.AccountID, Kind: s.Kind, DeviceName: s.DeviceName}
 }
 
 // liveRuns calls WithLiveSession and reports how often fn ran.

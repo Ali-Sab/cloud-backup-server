@@ -25,8 +25,13 @@ const (
 	recoveryMarkerName = "recovery-needed"
 	snapshotDirName    = "snapshots"
 	snapshotKeep       = 7
-	newDatabaseWarning = "WARNING: blob files exist but the database is new. Restore the latest snapshot from /data/snapshots before backing up (see docs/architecture.md, Recovery). The server will not delete these files."
 )
+
+// newDatabaseWarning returns the warning text, with the snapshot directory under dataDir.
+func newDatabaseWarning(dataDir string) string {
+	const text = "WARNING: blob files exist but the database is new. Restore the latest snapshot from /data/snapshots before backing up (see docs/architecture.md, Recovery). The server will not delete these files."
+	return strings.Replace(text, "/data/snapshots", filepath.Join(dataDir, snapshotDirName), 1)
+}
 
 var (
 	snapshotName = regexp.MustCompile(`^db-\d{8}-\d{6}\.sqlite$`)
@@ -43,22 +48,23 @@ func noteNewDatabase(dataDir string, bs *blobstore.Store) error {
 	if empty {
 		return nil
 	}
+	warning := newDatabaseWarning(dataDir)
 	// An existing marker is kept as it is.
-	err = writeNewMarker(filepath.Join(dataDir, recoveryMarkerName))
+	err = writeNewMarker(filepath.Join(dataDir, recoveryMarkerName), warning)
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	log.Print(newDatabaseWarning)
+	log.Print(warning)
 	return nil
 }
 
 // writeNewMarker creates the marker and writes the warning into it.
-func writeNewMarker(path string) error {
+func writeNewMarker(path, warning string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(newDatabaseWarning + "\n")
+	_, err = f.WriteString(warning + "\n")
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

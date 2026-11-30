@@ -31,8 +31,7 @@ type Store struct {
 
 // Open opens the SQLite file at path, creating it when missing, and applies pending migrations.
 func Open(path string) (*Store, error) {
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-2048)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsn(path, dsnServe))
 	if err != nil {
 		return nil, err
 	}
@@ -108,14 +107,14 @@ func requireAffected(res sql.Result, err error) error {
 }
 
 type User struct {
-	ID, AMUID int64
-	Subject   string
-	CreatedAt int64
+	ID, AMUID          int64
+	Subject, AccountID string
+	CreatedAt          int64
 }
 
 type Session struct {
 	ID, UserID, AMUID                             int64
-	Subject, Kind, DeviceName                     string // Kind "web" | "device"
+	Subject, AccountID, Kind, DeviceName          string // Kind "web" | "device"
 	CreatedAt, LastUsedAt, ExpiresAt, AMCheckedAt int64
 }
 
@@ -241,7 +240,7 @@ func LatestSchema() int { return len(migrations) }
 // SchemaVersion reads the schema version of an existing database. It does not create or migrate it.
 func SchemaVersion(ctx context.Context, path string) (int, error) {
 	// mode=rw stops SQLite from creating a missing file.
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", dsn(path, dsnRead))
 	if err != nil {
 		return 0, err
 	}
@@ -283,7 +282,7 @@ func (s *Store) Snapshot(ctx context.Context, dest string) (err error) {
 
 	// A second handle, so that the copy does not hold up the store's one connection.
 	// mode=rw stops SQLite from creating a new database if the file was removed.
-	db, err := sql.Open("sqlite", "file:"+s.path+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=cache_size(-2048)")
+	db, err := sql.Open("sqlite", dsn(s.path, dsnSnapshot))
 	if err != nil {
 		return err
 	}

@@ -6,11 +6,11 @@ import "context"
 const day = 86_400_000
 
 // sessionCols is the column list that scanSession reads.
-const sessionCols = "s.id, s.user_id, u.am_uid, u.subject, s.kind, s.device_name, s.created_at, s.last_used_at, s.expires_at, s.am_checked_at"
+const sessionCols = "s.id, s.user_id, u.am_uid, u.subject, u.account_id, s.kind, s.device_name, s.created_at, s.last_used_at, s.expires_at, s.am_checked_at"
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
-	err := row.Scan(&sess.ID, &sess.UserID, &sess.AMUID, &sess.Subject, &sess.Kind, &sess.DeviceName,
+	err := row.Scan(&sess.ID, &sess.UserID, &sess.AMUID, &sess.Subject, &sess.AccountID, &sess.Kind, &sess.DeviceName,
 		&sess.CreatedAt, &sess.LastUsedAt, &sess.ExpiresAt, &sess.AMCheckedAt)
 	return sess, err
 }
@@ -31,8 +31,8 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, kind, deviceNam
 		ID: id, UserID: userID, Kind: kind, DeviceName: deviceName,
 		CreatedAt: now, LastUsedAt: now, ExpiresAt: expiresAt, AMCheckedAt: amCheckedAt,
 	}
-	if err := s.db.QueryRowContext(ctx, "SELECT am_uid, subject FROM users WHERE id=?", userID).
-		Scan(&sess.AMUID, &sess.Subject); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT am_uid, subject, account_id FROM users WHERE id=?", userID).
+		Scan(&sess.AMUID, &sess.Subject, &sess.AccountID); err != nil {
 		return nil, notFound(err)
 	}
 	return sess, nil

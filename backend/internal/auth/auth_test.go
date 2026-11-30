@@ -455,6 +455,7 @@ type deviceTokenAnswer struct {
 	Token      string `json:"token"`
 	SessionID  int64  `json:"session_id"`
 	Subject    string `json:"subject"`
+	AccountID  string `json:"account_id"`
 	DeviceName string `json:"device_name"`
 }
 
@@ -539,15 +540,21 @@ func checks(e *env) []store.SessionCheck {
 	return list
 }
 
-// rowCount reads the database directly: the store has no call that lists device grants.
-func rowCount(e *env, table string) int {
+// queryValue reads one value from the database directly, past the store.
+func queryValue[T any](e *env, query string, args ...any) T {
 	e.t.Helper()
 	db, err := sql.Open("sqlite", "file:"+e.db+"?_pragma=busy_timeout(5000)")
 	require.NoError(e.t, err)
 	defer db.Close()
-	var n int
-	require.NoError(e.t, db.QueryRow("SELECT COUNT(*) FROM "+table).Scan(&n))
-	return n
+	var v T
+	require.NoError(e.t, db.QueryRow(query, args...).Scan(&v))
+	return v
+}
+
+// rowCount reads the database directly: the store has no call that lists device grants.
+func rowCount(e *env, table string) int {
+	e.t.Helper()
+	return queryValue[int](e, "SELECT COUNT(*) FROM "+table)
 }
 
 type syncBuffer struct {

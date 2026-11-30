@@ -16,11 +16,9 @@
   ],
   "license": "GPL-3.0",
   "devDependencies": {
+    "electron": "45.5.0",
     "electron-reload": "^2.0.0-alpha.1",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0"
-  },
-  "dependencies": {
-    "electron": "^28.2.0"
   }
 }

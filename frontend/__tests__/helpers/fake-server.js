@@ -1,0 +1,220 @@
+'use strict';
+
+// A stateful fake of the transport. It answers as docs/api.md says and records every call.
+
+const fs = require('fs');
+const { sha256 } = require('./tmp');
+
+const reply = (status, body = null, retryAfterMs = null) => ({ status, body, retryAfterMs });
+const inBinFolder = () => reply(410, { error: 'folder_in_bin' });
+const notFound = () => reply(404, { error: 'not found' });
+const unauthorized = () => reply(401, { error: 'authentication required' });
+const authDown = () => reply(503, { error: 'auth_check_unavailable' });
+const busy = (retryAfterMs = null) => reply(503, { error: 'server is busy' }, retryAfterMs);
+const bodyTimeout = () => reply(408, { error: 'request body timeout' });
+
+const ENTRY_REQUIRED = ['path', 'sha256', 'size', 'mtime_ms'];
+const ENTRY_ALLOWED = [...ENTRY_REQUIRED, 'restored_from_version_id'];
+
+class FakeServer {
+  constructor({ folderIds = [7], scanId = 500, versionId = 100 } = {}) {
+    this.folderIds = folderIds;
+    this.nextScanId = scanId;
+    this.nextVersionId = versionId;
+    this.calls = [];
+    this.hooks = {};
+    this.files = new Map(); // path -> versions, oldest first
+    this.content = new Map(); // version id -> Buffer
+    this.statusFor = new Map(); // path -> { status?, in_bin? }
+    this.defaultStatus = null;
+    this.folderStats = {};
+    this.pageSize = 1000;
+    this.missing = 0;
+    this.transport = {
+      json: (method, url, body) => this._handle({ method, url, body: clone(body) }),
+      upload: (url, absPath, headers) => this._handle({ method: 'PUT', url, absPath, headers: { ...headers } }),
+      download: (url, destPath, options = {}) => this._handle({ method: 'GET', url, destPath, options, isDownload: true }),
+    };
+  }
+
+  /** fn(call, next) returns the response. next() gives the default response. */
+  on(route, fn) {
+    this.hooks[route] = fn;
+    return this;
+  }
+
+  of(route) {
+    return this.calls.filter((c) => c.route === route);
+  }
+
+  routes() {
+    return this.calls.map((c) => c.route);
+  }
+
+  sentEntries() {
+    return this.of('entries').flatMap((c) => c.body.entries);
+  }
+
+  addVersion(filePath, content, extra = {}) {
+    const data = Buffer.from(content);
+    const versions = this.files.get(filePath) || [];
+    const version = {
+      id: this.nextVersionId++,
+      version: versions.length + 1,
+      sha256: sha256(data),
+      size: data.length,
+      mtime_ms: 1600000000000,
+      created_at: 1600000000000,
+      restored_from_version_id: null,
+      device_name: 'pc',
+      ...extra,
+    };
+    versions.push(version);
+    this.files.set(filePath, versions);
+    this.content.set(version.id, data);
+    return version;
+  }
+
+  current(filePath) {
+    const versions = this.files.get(filePath);
+    return versions ? versions[versions.length - 1] : undefined;
+  }
+
+  fileObject(filePath) {
+    return { path: filePath, missing_since: null, current: { ...this.current(filePath) } };
+  }
+
+  async _handle(call) {
+    const url = new URL(call.url, 'http://fake.invalid');
+    call.query = url.searchParams;
+    const { route, folderId, scanId } = classify(call, url);
+    Object.assign(call, { route, folderId, scanId });
+    this.calls.push(call);
+    call.n = this.of(route).length;
+    if (call.route === 'upload') {
+      try { call.bytes = fs.readFileSync(call.absPath); } catch { call.bytes = null; }
+    }
+    await null;
+    const next = () => this._default(call);
+    const hook = this.hooks[route];
+    const result = await (hook ? hook(call, next) : next());
+    if (call.isDownload) return { sha256: null, bytes: 0, ...result };
+    return result;
+  }
+
+  _default(call) {
+    const filePath = call.query.get('path');
+    switch (call.route) {
+      case 'folders':
+        return reply(200, {
+          folders: this.folderIds.map((id) => ({
+            id, name: 'folder-' + id, created_at: 1, total_bytes: 0, last_backup_at: null,
+            file_count: this.files.size, missing_count: 0, ...this.folderStats,
+          })),
+        });
+      case 'probe':
+        return reply(200, { files: [], next_after: '' });
+      case 'scans':
+        return reply(201, { scan_id: this.nextScanId++ });
+      case 'entries':
+        return reply(200, { results: call.body.entries.map((e) => this._decide(e)) });
+      case 'finish':
+        return reply(200, { missing: this.missing });
+      case 'upload': {
+        const data = call.bytes === null ? fs.readFileSync(call.absPath) : call.bytes;
+        const cur = this.current(filePath);
+        const created = !cur || cur.sha256 !== sha256(data);
+        const v = created ? this.addVersion(filePath, data) : cur;
+        return reply(200, { version_id: v.id, version: v.version, created, in_bin: false });
+      }
+      case 'details':
+        if (!this.files.has(filePath)) return notFound();
+        return reply(200, {
+          file: this.fileObject(filePath),
+          versions: this.files.get(filePath).map((v) => ({ ...v })).reverse(),
+        });
+      case 'files': {
+        const after = Buffer.from(call.query.get('after') || '');
+        const all = [...this.files.keys()]
+          .filter((p) => Buffer.compare(Buffer.from(p), after) > 0)
+          .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+        const page = all.slice(0, this.pageSize);
+        return reply(200, {
+          files: page.map((p) => this.fileObject(p)),
+          next_after: page.length === this.pageSize ? page[page.length - 1] : '',
+        });
+      }
+      case 'content': {
+        const data = this.content.get(Number(call.query.get('version_id')));
+        if (!data) return notFound();
+        fs.writeFileSync(call.destPath, data, { flag: 'wx' });
+        return { status: 200, body: null, retryAfterMs: null, sha256: sha256(data), bytes: data.length };
+      }
+      default:
+        throw new Error('unexpected request: ' + call.method + ' ' + call.url);
+    }
+  }
+
+  _decide(entry) {
+    const forced = this.statusFor.get(entry.path) || {};
+    const cur = this.current(entry.path);
+    let status = forced.status || this.defaultStatus;
+    if (!status) status = cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload';
+    return { path: entry.path, status, in_bin: forced.in_bin || false };
+  }
+
+  /** The rules that hold for every engine run. */
+  assertSafe() {
+    for (const call of this.calls) {
+      expect(['GET', 'POST', 'PUT']).toContain(call.method);
+      expect(call.url).not.toMatch(/\/api\/(bin|account)/);
+      expect(call.route).not.toBe('unknown');
+      if (call.route === 'scans') expect(call.body).toBeUndefined();
+      if (call.route === 'finish') {
+        expect(Object.keys(call.body)).toEqual(['complete']);
+        expect(typeof call.body.complete).toBe('boolean');
+      }
+      if (call.route === 'entries') {
+        expect(Object.keys(call.body)).toEqual(['entries']);
+        expect(call.body.entries.length).toBeGreaterThan(0);
+        for (const entry of call.body.entries) {
+          expect(Object.keys(entry)).toEqual(expect.arrayContaining(ENTRY_REQUIRED));
+          expect(Object.keys(entry).filter((k) => !ENTRY_ALLOWED.includes(k))).toEqual([]);
+        }
+      }
+    }
+  }
+}
+
+function clone(body) {
+  return body === undefined ? undefined : JSON.parse(JSON.stringify(body));
+}
+
+function classify(call, url) {
+  const { pathname } = url;
+  const m = call.method;
+  if (m === 'GET' && pathname === '/backup/api/folders') return { route: 'folders' };
+  const match = /^\/backup\/api\/folders\/(\d+)\/(.+)$/.exec(pathname);
+  if (!match) return { route: 'unknown' };
+  const folderId = match[1];
+  const rest = match[2];
+  const scan = /^scans\/(\d+)\/(entries|finish)$/.exec(rest);
+  let route = 'unknown';
+  if (rest === 'scans' && m === 'POST') route = 'scans';
+  else if (scan && m === 'POST') return { route: scan[2], folderId, scanId: scan[1] };
+  else if (rest === 'file/content' && m === 'PUT' && !call.isDownload) route = 'upload';
+  else if (rest === 'file/content' && m === 'GET' && call.isDownload) route = 'content';
+  else if (rest === 'file' && m === 'GET') route = 'details';
+  else if (rest === 'files' && m === 'GET') route = url.searchParams.get('limit') === '1' ? 'probe' : 'files';
+  return { route, folderId };
+}
+
+/** Reads a header without regard to its letter case. */
+function header(headers, name) {
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : String(headers[key]);
+}
+
+module.exports = {
+  FakeServer, header, reply, inBinFolder, notFound, unauthorized, authDown, busy, bodyTimeout,
+};

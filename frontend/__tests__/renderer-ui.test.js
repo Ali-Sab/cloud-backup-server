@@ -42,7 +42,7 @@ function load(state = {}) {
   document.body.innerHTML = BODY;
   localStorage.clear();
   delete window._testMode;
-  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History']) delete window[name];
+  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff']) delete window[name];
 
   const env = {
     app: {
@@ -113,6 +113,8 @@ function load(state = {}) {
     window[name] = client[name];
   }
   window.API = require('../src/renderer/api').API;
+  // Under Jest `module` is defined, so diff.js never sets window.Diff itself.
+  window.Diff = require('../src/renderer/diff');
   require('../src/renderer/dashboard');
   require('../src/renderer/files');
   require('../src/renderer/history');
@@ -866,7 +868,7 @@ describe('settings', () => {
 
 describe('U7: the page files', () => {
   const SCRIPTS = [
-    'api-client.js', 'api.js', 'ui.js', 'dashboard.js', 'files.js',
+    'api-client.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
     'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
   ];
   const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
@@ -911,7 +913,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the ten listed scripts, in order', () => {
+  test('the page loads exactly the eleven listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
@@ -930,7 +932,7 @@ describe('U7: the page files', () => {
   });
 
   test('PLAN-2/13: every innerHTML value is empty or a single literal without data', () => {
-    const issues = ['dashboard.js', 'files.js', 'history.js']
+    const issues = ['dashboard.js', 'files.js', 'history.js', 'diff.js']
       .flatMap((name) => innerHtmlIssues(sourceOf(name)).map((rhs) => name + ': ' + rhs));
     expect(issues).toEqual([]);
   });
@@ -1659,6 +1661,440 @@ describe('file browser on the engine', () => {
       .find((s) => text(s) === longName);
     expect(seg).toBeTruthy();
     expect(seg.getAttribute('title')).toBe(longName);
+  });
+});
+
+describe('version compare', () => {
+  const VERSION_ID = 10;
+  const VERSION_CREATED = 1700000000000;
+  const CURRENT_CREATED = 1690000000000;
+  const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
+
+  const dateLabel = (ms) => new Date(ms).toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  const bytes = (value) => {
+    const buf = Buffer.from(value, 'utf8');
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  };
+  const bigText = (count, prefix) => Array.from(
+    { length: count }, (_, i) => prefix + ' ' + i,
+  ).join('\n');
+
+  const currentFile = (extra) => ({
+    id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+    created_at: CURRENT_CREATED, restored_from_version_id: null, device_name: 'My PC', ...extra,
+  });
+  const versionFile = (extra) => ({
+    id: VERSION_ID, version: 1, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+    created_at: VERSION_CREATED, restored_from_version_id: null, device_name: 'Old laptop', ...extra,
+  });
+  const detailsFor = (overrides = {}) => {
+    const current = currentFile(overrides.current);
+    const version = versionFile(overrides.version);
+    return { file: { current, missing_since: null }, versions: [current, version] };
+  };
+
+  const compareModal = () => [...document.querySelectorAll('.modal-overlay')]
+    .find((el) => /Compare v\d+ with current/.test(text(el)));
+
+  const versionRow = (modal, number) => {
+    const badge = [...modal.querySelectorAll('.version-badge')]
+      .find((b) => text(b) === 'v' + number);
+    return badge && badge.closest('li');
+  };
+
+  const spanTexts = (row) => [...row.querySelectorAll('span')].map((s) => s.textContent);
+
+  async function loadTextFile(details, name = 'a.txt') {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry(name)]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: name, status: 'done' }]));
+    env.routes['GET /backup/api/folders/1/file?path=' + name] = () => http(200, details);
+    await openFiles(env);
+    return env;
+  }
+
+  async function openVersions(env, name = 'a.txt') {
+    await click(rowFor(name).querySelector('.file-info-btn'));
+    await settle();
+    return $('#metadata-modal');
+  }
+
+  async function openCompare(env, name = 'a.txt') {
+    const modal = await openVersions(env, name);
+    await click(btnIn(versionRow(modal, 1), '⇄ Compare'));
+    return compareModal();
+  }
+
+  async function closeWithEscape() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+  }
+
+  let savedCreate;
+  let savedRevoke;
+  beforeEach(() => {
+    savedCreate = URL.createObjectURL;
+    savedRevoke = URL.revokeObjectURL;
+  });
+  afterEach(() => {
+    if (savedCreate) URL.createObjectURL = savedCreate;
+    else delete URL.createObjectURL;
+    if (savedRevoke) URL.revokeObjectURL = savedRevoke;
+    else delete URL.revokeObjectURL;
+    jest.restoreAllMocks();
+  });
+
+  function fakeBlobUrls() {
+    let n = 0;
+    const create = jest.fn(() => 'blob:compare-' + (++n));
+    const revoke = jest.fn();
+    URL.createObjectURL = create;
+    URL.revokeObjectURL = revoke;
+    return { create, revoke };
+  }
+
+  test('C1: only the non-current row offers Compare, and it fetches the version then the current', async () => {
+    const env = await loadTextFile(detailsFor());
+    const modal = await openVersions(env);
+
+    const currentRow = versionRow(modal, 2);
+    expect(currentRow.querySelector('.version-compare-btn')).toBeNull();
+
+    const row = versionRow(modal, 1);
+    const compareBtn = row.querySelector('.version-compare-btn');
+    expect(compareBtn).toBeTruthy();
+    expect(text(compareBtn)).toBe('⇄ Compare');
+    expect(compareBtn.getAttribute('aria-label')).toBe('Compare v1 with current');
+    expect(compareBtn.getAttribute('title')).toBe('Compare this version with the current one');
+
+    await click(compareBtn);
+    const calls = env.bridge.readServerPreview.mock.calls.map(([arg]) => arg);
+    expect(calls).toHaveLength(2);
+    const selected = calls.find((arg) => arg.versionId !== undefined);
+    const current = calls.find((arg) => arg.versionId === undefined);
+    expect(selected).toEqual({ folderId: 1, path: 'a.txt', versionId: VERSION_ID });
+    expect(current).toEqual({ folderId: 1, path: 'a.txt' });
+  });
+
+  test('C2: a text compare renders add/del/ctx rows with both line numbers and the labels', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined
+        ? 'alpha\nbeta\ngamma'
+        : 'alpha\nBETA\ngamma'),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    const rows = [...modal.querySelectorAll('.diff-row')];
+    const ctx = rows.find((r) => r.classList.contains('diff-ctx'));
+    const del = rows.find((r) => r.classList.contains('diff-del'));
+    const add = rows.find((r) => r.classList.contains('diff-add'));
+
+    expect(ctx).toBeTruthy();
+    expect(del).toBeTruthy();
+    expect(add).toBeTruthy();
+    const ctxSpans = spanTexts(ctx);
+    expect(ctxSpans).toHaveLength(3);
+    expect(ctxSpans[0]).toBe('1');
+    expect(ctxSpans[1]).toBe('1');
+    expect(ctxSpans[2]).toBe(' alpha');
+
+    const delSpans = spanTexts(del);
+    expect(delSpans).toHaveLength(3);
+    expect(delSpans[0]).toBe('2');
+    expect(delSpans[1]).not.toMatch(/\d/);
+    expect(delSpans[2]).toBe('− beta');
+
+    const addSpans = spanTexts(add);
+    expect(addSpans).toHaveLength(3);
+    expect(addSpans[0]).not.toMatch(/\d/);
+    expect(addSpans[1]).toBe('2');
+    expect(addSpans[2]).toBe('+ BETA');
+
+    const shown = text(modal);
+    expect(shown).toContain('v1 · ' + dateLabel(VERSION_CREATED) + ' · 2.0 KB');
+    expect(shown).toContain('Current · ' + dateLabel(CURRENT_CREATED) + ' · 2.0 KB');
+
+    // The line-text span keeps indentation: the rule lives in the stylesheet.
+    const styles = fs.readFileSync(path.join(RENDERER, 'styles.css'), 'utf8');
+    expect(styles).toMatch(/\.diff-row\s+\.diff-text\s*\{[^}]*white-space:\s*pre-wrap/);
+    expect(styles).toMatch(/\.diff-row\s+\.diff-text\s*\{[^}]*tab-size:\s*4/);
+  });
+
+  test('C2: a CRLF text compare renders the same rows with no carriage returns', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined
+        ? 'alpha\r\nbeta\r\ngamma\r\n'
+        : 'alpha\r\nBETA\r\ngamma\r\n'),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).not.toContain('\r');
+    const rows = [...modal.querySelectorAll('.diff-row')];
+    for (const row of rows) expect(row.textContent).not.toContain('\r');
+    expect(rows.some((r) => r.classList.contains('diff-del'))).toBe(true);
+    expect(rows.some((r) => r.classList.contains('diff-add'))).toBe(true);
+  });
+
+  test('C3: an image compare shows two labelled img panes and revokes both URLs on close', async () => {
+    const env = await loadTextFile(detailsFor(), 'photo.jpg');
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? 'old image' : 'new image'),
+    }));
+    const { revoke } = fakeBlobUrls();
+
+    const modal = await openCompare(env, 'photo.jpg');
+    expect(modal).toBeTruthy();
+    expect(modal.querySelectorAll('img')).toHaveLength(2);
+    const shown = text(modal);
+    expect(shown).toContain('v1 · ' + dateLabel(VERSION_CREATED) + ' · 2.0 KB');
+    expect(shown).toContain('Current · ' + dateLabel(CURRENT_CREATED) + ' · 2.0 KB');
+
+    await closeWithEscape();
+    expect(compareModal()).toBeUndefined();
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(revoke).toHaveBeenCalledWith('blob:compare-1');
+    expect(revoke).toHaveBeenCalledWith('blob:compare-2');
+  });
+
+  test('C4: a PDF compare shows exactly two application/pdf embeds and no frame', async () => {
+    const env = await loadTextFile(detailsFor(), 'report.pdf');
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? '%PDF-old' : '%PDF-new'),
+    }));
+    fakeBlobUrls();
+
+    const modal = await openCompare(env, 'report.pdf');
+    expect(modal).toBeTruthy();
+    expect(modal.querySelectorAll('embed')).toHaveLength(2);
+    for (const embed of modal.querySelectorAll('embed')) {
+      expect(embed.getAttribute('type')).toBe('application/pdf');
+    }
+    expect(modal.querySelector('iframe')).toBeNull();
+    expect(document.querySelectorAll('embed')).toHaveLength(2);
+  });
+
+  test.each(['mp3', 'mp4', 'zip', 'weird'])(
+    'C5: a .%s compare shows the metadata table with no preview fetch at all',
+    async (ext) => {
+      const name = 'sample.' + ext;
+      const big = 100 * 1024 * 1024;
+      const env = await loadTextFile(
+        detailsFor({ current: { size: big }, version: { size: big } }), name,
+      );
+
+      const modal = await openCompare(env, name);
+      expect(modal).toBeTruthy();
+      expect(env.bridge.readServerPreview).not.toHaveBeenCalled();
+      expect(modal.querySelectorAll('img, embed, pre')).toHaveLength(0);
+
+      const shown = text(modal);
+      expect(shown).toContain('Version');
+      expect(shown).toContain('Date');
+      expect(shown).toContain('Size');
+      expect(shown).toContain('SHA-256');
+      expect(shown).toContain('a'.repeat(8) + '…' + 'a'.repeat(8));
+      expect(shown).toContain('b'.repeat(8) + '…' + 'b'.repeat(8));
+      expect(shown).toContain('Device');
+      expect(shown).not.toMatch(/too large/i);
+    },
+  );
+
+  test('C6: a too_large text side falls back to the metadata table with its note', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => (arg.versionId !== undefined
+      ? { ok: false, error: { code: 'too_large' } }
+      : ok({ buffer: bytes('current version') })));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(text(modal)).toContain('One version is too large to compare.');
+    expect(text(modal)).toContain('SHA-256');
+    expect(modal.querySelectorAll('.diff-row')).toHaveLength(0);
+  });
+
+  test('C6: a too_large current side falls back to the metadata table with its note', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => (arg.versionId === undefined
+      ? { ok: false, error: { code: 'too_large' } }
+      : ok({ buffer: bytes('selected version') })));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    const shown = text(modal);
+    expect(shown).toContain('One version is too large to compare.');
+    expect(shown).toContain('Version');
+    expect(shown).toContain('Date');
+    expect(shown).toContain('Size');
+    expect(shown).toContain('SHA-256');
+    expect(shown).toContain('Device');
+    expect(shown).toContain('a'.repeat(8) + '…' + 'a'.repeat(8));
+    expect(shown).toContain('b'.repeat(8) + '…' + 'b'.repeat(8));
+    expect(modal.querySelectorAll('.diff-row')).toHaveLength(0);
+  });
+
+  test('C7: version_not_found shows its text in the error area', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockResolvedValue(fail('version_not_found'));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(text(modal)).toContain('Could not find this version on the server.');
+    expect(modal.querySelectorAll('.diff-row')).toHaveLength(0);
+  });
+
+  test('C7: signed_out closes the compare modal and checks the session', async () => {
+    const env = await loadTextFile(detailsFor());
+    const check = jest.spyOn(window.Auth, 'checkSession').mockImplementation(() => {});
+    env.bridge.readServerPreview.mockResolvedValue(fail('signed_out'));
+
+    await openCompare(env);
+    expect(compareModal()).toBeUndefined();
+    expect(check).toHaveBeenCalled();
+  });
+
+  test.each([
+    ['the selected version', { version: { size: 4096 } }, 'v1 was cut to its first 2000 lines.'],
+    ['the current version', {}, 'The current version was cut to its first 2000 lines.'],
+  ])('C8: %s cut at 2000 lines shows its exact note', async (_label, overrides, message) => {
+    const env = await loadTextFile(detailsFor(overrides));
+    const long = bigText(2005, 'line');
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? long : (overrides.version ? 'short' : long)),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(text(modal)).toContain(message);
+  });
+
+  test('C9: the same sha256 skips both fetches and says the content is the same', async () => {
+    const env = await loadTextFile(detailsFor({ version: { sha256: 'a'.repeat(64) } }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(env.bridge.readServerPreview).not.toHaveBeenCalled();
+    expect(text(modal)).toContain('These versions have the same content.');
+    expect(text(modal)).toContain('SHA-256');
+    expect(modal.querySelectorAll('.diff-row')).toHaveLength(0);
+  });
+
+  test('C10: each del and add block over 300 rows is capped with its own note', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? bigText(400, 'old') : bigText(400, 'new')),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(modal.querySelectorAll('.diff-del')).toHaveLength(300);
+    expect(modal.querySelectorAll('.diff-add')).toHaveLength(300);
+    expect(text(modal)).toContain('− 100 more lines not shown.');
+    expect(text(modal)).toContain('+ 100 more lines not shown.');
+  });
+
+  test('C10: a long unchanged run folds to first, gap and last', async () => {
+    const env = await loadTextFile(detailsFor());
+    const unchanged = Array.from({ length: 10 }, (_, i) => 'same ' + i);
+    const oldText = ['old first'].concat(unchanged, ['old last']).join('\n');
+    const newText = ['new first'].concat(unchanged, ['new last']).join('\n');
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? oldText : newText),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    const gaps = [...modal.querySelectorAll('.diff-gap')];
+    expect(gaps).toHaveLength(1);
+    expect(text(gaps[0])).toBe('⋯ 8 unchanged lines');
+  });
+
+  test('C10: a truncated diff shows the too-large note', async () => {
+    const env = await loadTextFile(detailsFor());
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? bigText(1600, 'old') : bigText(1600, 'new')),
+    }));
+
+    const modal = await openCompare(env);
+    expect(modal).toBeTruthy();
+    expect(text(modal)).toContain(
+      'The change is too large to show in full. Parts were left out.',
+    );
+  });
+
+  test('C11: closing while the fetch is pending creates no URL and no DOM node', async () => {
+    const env = await loadTextFile(detailsFor(), 'photo.jpg');
+    const gateA = deferred();
+    const gateB = deferred();
+    env.bridge.readServerPreview
+      .mockReturnValueOnce(gateA.promise)
+      .mockReturnValueOnce(gateB.promise);
+    const { create } = fakeBlobUrls();
+
+    await openCompare(env, 'photo.jpg');
+    expect(compareModal()).toBeTruthy();
+    await closeWithEscape();
+
+    gateA.resolve(ok({ buffer: bytes('old image') }));
+    gateB.resolve(ok({ buffer: bytes('new image') }));
+    await settle();
+
+    expect(create).not.toHaveBeenCalled();
+    expect(compareModal()).toBeUndefined();
+    expect(document.querySelector('.diff-panes')).toBeNull();
+  });
+
+  test('C11: Files.hide() closes an open compare modal and revokes its URLs', async () => {
+    const env = await loadTextFile(detailsFor(), 'photo.jpg');
+    env.bridge.readServerPreview.mockImplementation(async (arg) => ok({
+      buffer: bytes(arg.versionId !== undefined ? 'old image' : 'new image'),
+    }));
+    const { revoke } = fakeBlobUrls();
+
+    const modal = await openCompare(env, 'photo.jpg');
+    expect(modal.querySelectorAll('img')).toHaveLength(2);
+
+    window.Files.hide();
+    await settle();
+    expect(compareModal()).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith('blob:compare-1');
+    expect(revoke).toHaveBeenCalledWith('blob:compare-2');
+  });
+
+  test('C11: a late fetch from a closed compare cannot render into the newer one', async () => {
+    const env = await loadTextFile(detailsFor(), 'photo.jpg');
+    const gates = [deferred(), deferred(), deferred(), deferred()];
+    let call = 0;
+    env.bridge.readServerPreview.mockImplementation(() => gates[call++].promise);
+    const { create } = fakeBlobUrls();
+
+    // A: opened, then closed while both of its fetches are pending.
+    await openCompare(env, 'photo.jpg');
+    await closeWithEscape();
+
+    // B: opened after A closed.
+    for (const el of [...document.querySelectorAll('#metadata-modal')]) el.remove();
+    const modalB = await openCompare(env, 'photo.jpg');
+    expect(modalB).toBeTruthy();
+
+    gates[2].resolve(ok({ buffer: bytes('B old') }));
+    gates[3].resolve(ok({ buffer: bytes('B new') }));
+    await settle();
+    expect(modalB.querySelectorAll('img')).toHaveLength(2);
+    expect(create).toHaveBeenCalledTimes(2);
+
+    // A's late results must leave B's modal untouched and create no URL.
+    gates[0].resolve(ok({ buffer: bytes('A old') }));
+    gates[1].resolve(ok({ buffer: bytes('A new') }));
+    await settle();
+    expect(document.body.contains(modalB)).toBe(true);
+    expect(modalB.querySelectorAll('img')).toHaveLength(2);
+    expect(create).toHaveBeenCalledTimes(2);
   });
 });
 

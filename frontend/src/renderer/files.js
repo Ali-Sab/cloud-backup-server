@@ -305,9 +305,16 @@ if (typeof module !== 'undefined') {
   const FOLDER_IN_BIN_TEXT =
     'This folder is in the server bin. Restore it on the web page, or stop backing it up here.';
 
+  // Compare modal caps: each side, each del/add block, and the context fold.
+  const COMPARE_MAX_LINES = 2000;
+  const COMPARE_MAX_CHARS = 512 * 1024;
+  const DIFF_BLOCK_ROWS = 300;
+  const DIFF_CONTEXT_RUN = 3;
+
   let currentFolderId = null;
   let currentPath = null;
   let _keyHandler = null;
+  let currentCompare = null;
 
   // #21/#22 — Search and sort state
   let _searchQuery = '';
@@ -474,6 +481,7 @@ if (typeof module !== 'undefined') {
     _backupInFlight = false;
     closeMetadataModal();
     closePreviewModal();
+    closeCompareModal();
     try { electronAPI.unwatchDirectory(); } catch { /* The window may be closing. */ }
   }
 
@@ -1559,6 +1567,19 @@ if (typeof module !== 'undefined') {
         li.appendChild(previewBtn);
       }
 
+      const currentVersion = data.file && data.file.current;
+      if (currentVersion && v.id !== currentVersion.id) {
+        const compareBtn = make('button', '⇄ Compare', {
+          class: 'version-compare-btn', type: 'button',
+          'aria-label': 'Compare v' + v.version + ' with current',
+          title: 'Compare this version with the current one',
+        });
+        compareBtn.addEventListener('click', function () {
+          openCompareModal(entry, data, v);
+        });
+        li.appendChild(compareBtn);
+      }
+
       const restoreBtn = make('button', '↓ Restore', {
         class: 'version-restore-btn',
         title: 'Restore this version locally and back it up immediately',
@@ -1708,16 +1729,19 @@ if (typeof module !== 'undefined') {
     const versionId = opts && opts.versionId;
     const fromServer = Boolean(entry.isCloudOnly) || versionId != null;
     const knownSize = (opts && opts.versionSize) || entry.size || 0;
+    // Bind the fetch to the folder the preview was opened for. Never mutate the
+    // module's currentFolderId (S8-SEC-5).
+    const folderId = opts && opts.folderId != null ? opts.folderId : currentFolderId;
 
     let r;
     try {
       if (fromServer) {
         const arg = versionId != null
-          ? { folderId: currentFolderId, path: entry.relativePath, versionId }
-          : { folderId: currentFolderId, path: entry.relativePath };
+          ? { folderId, path: entry.relativePath, versionId }
+          : { folderId, path: entry.relativePath };
         r = await electronAPI.readServerPreview(arg);
       } else {
-        r = await electronAPI.readFilePreview(currentFolderId, entry.relativePath);
+        r = await electronAPI.readFilePreview(folderId, entry.relativePath);
       }
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
@@ -1743,9 +1767,7 @@ if (typeof module !== 'undefined') {
     body.textContent = '';
 
     if (type === 'image') {
-      const ext = entry.name.split('.').pop().toLowerCase();
-      const mimeExt = ext === 'jpg' ? 'jpeg' : ext;
-      const mime = ext === 'svg' ? 'image/svg+xml' : 'image/' + mimeExt;
+      const mime = imageMime(entry.name);
       const blobUrl = createBlobUrl(new Blob([buffer], { type: mime }));
       const img = make('img', undefined, { class: 'preview-image', alt: entry.name });
       if (blobUrl) img.src = blobUrl;
@@ -1757,7 +1779,7 @@ if (typeof module !== 'undefined') {
       };
       body.appendChild(img);
     } else if (type === 'pdf') {
-      const blobUrl = createBlobUrl(new Blob([buffer], { type: 'application/pdf' }));
+      const blobUrl = pdfBlobUrl(buffer);
       const embed = make('embed', undefined, { class: 'preview-pdf', type: 'application/pdf' });
       if (blobUrl) embed.src = blobUrl;
       // Revoke after a short delay — the browser needs the URL while rendering.
@@ -1795,6 +1817,16 @@ if (typeof module !== 'undefined') {
     try { URL.revokeObjectURL(url); } catch { /* Already gone. */ }
   }
 
+  function imageMime(name) {
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    if (ext === 'svg') return 'image/svg+xml';
+    return 'image/' + (ext === 'jpg' ? 'jpeg' : ext);
+  }
+
+  function pdfBlobUrl(buffer) {
+    return createBlobUrl(new Blob([buffer], { type: 'application/pdf' }));
+  }
+
   function decodeText(buffer) {
     try {
       if (typeof TextDecoder !== 'undefined') {
@@ -1823,6 +1855,359 @@ if (typeof module !== 'undefined') {
     modal.remove();
   }
 
+  // ---- Compare modal ------------------------------------------------------
+
+  function isCompareActive(state) {
+    return !state.closed && state === currentCompare;
+  }
+
+  function compareVersionLabel(v) {
+    return 'v' + v.version + ' · ' + formatDate(v.created_at) + ' · ' + formatSize(v.size || 0);
+  }
+
+  function compareCurrentLabel(current) {
+    return 'Current · ' + formatDate(current && current.created_at)
+      + ' · ' + formatSize((current && current.size) || 0);
+  }
+
+  function openCompareModal(entry, data, v) {
+    closeCompareModal();
+    // Take the folder at open time; navigation while the fetch runs must not matter.
+    const folderId = currentFolderId;
+    const current = data.file && data.file.current;
+
+    const overlay = make('div', undefined, {
+      id: 'compare-modal', class: 'modal-overlay preview-overlay',
+    });
+    overlay.addEventListener('click', function (e) {
+      if (e.target === overlay) closeCompareModal();
+    });
+
+    const card = make('div', undefined, { class: 'modal-card preview-card', role: 'dialog' });
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', 'Compare v' + v.version + ' with current');
+
+    const header = make('div', undefined, { class: 'modal-header' });
+    header.appendChild(make('h3', 'Compare v' + v.version + ' with current', {
+      class: 'modal-title',
+    }));
+    const closeBtn = make('button', '×', {
+      class: 'modal-close', 'aria-label': 'Close compare',
+    });
+    header.appendChild(closeBtn);
+
+    const body = make('div', undefined, { class: 'preview-body compare-body' });
+    body.appendChild(make('div', 'Loading…', { class: 'preview-loading' }));
+
+    card.appendChild(header);
+    card.appendChild(body);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    // One state object per open, captured by the closure. A late continuation
+    // checks it and is inert after close (or after a newer compare opened).
+    const state = { closed: false, urls: [], body, overlay, keyHandler: null };
+    currentCompare = state;
+
+    closeBtn.addEventListener('click', closeCompareModal);
+
+    state.keyHandler = function (e) {
+      if (e.key === 'Escape') { closeCompareModal(); return; }
+      if (e.key !== 'Tab') return;
+      const focusable = Array.from(card.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), '
+        + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter(function (el) { return el.offsetParent !== null; });
+      if (!focusable.length) { e.preventDefault(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !card.contains(document.activeElement)) {
+          e.preventDefault(); last.focus();
+        }
+      } else if (document.activeElement === last || !card.contains(document.activeElement)) {
+        e.preventDefault(); first.focus();
+      }
+    };
+    document.addEventListener('keydown', state.keyHandler);
+
+    requestAnimationFrame(function () { overlay.classList.add('modal-visible'); });
+    closeBtn.focus();
+
+    // Decide the type before any fetch: a metadata-only compare downloads nothing.
+    const type = previewType(entry.name);
+    if (type === null) {
+      renderCompareMetadata(state, current, v, null);
+      return;
+    }
+    if (current && v.sha256 === current.sha256) {
+      renderCompareMetadata(state, current, v, 'These versions have the same content.');
+      return;
+    }
+
+    fetchCompareSides(state, folderId, entry, current, v, type);
+  }
+
+  async function fetchCompareSides(state, folderId, entry, current, v, type) {
+    const fetchSide = function (arg) {
+      return Promise.resolve()
+        .then(function () { return electronAPI.readServerPreview(arg); })
+        .catch(function () { return { ok: false, error: { code: 'internal_error' } }; });
+    };
+
+    const results = await Promise.all([
+      fetchSide({ folderId, path: entry.relativePath, versionId: v.id }),
+      fetchSide({ folderId, path: entry.relativePath }),
+    ]);
+    if (!isCompareActive(state)) return;
+
+    const selected = results[0];
+    const currentResult = results[1];
+    const codes = [selected, currentResult]
+      .filter(function (r) { return !r || !r.ok; })
+      .map(function (r) { return (r && r.error && r.error.code) || 'internal_error'; });
+
+    if (codes.indexOf('signed_out') !== -1) {
+      closeCompareModal();
+      window.Auth.checkSession();
+      return;
+    }
+    if (codes.indexOf('too_large') !== -1) {
+      renderCompareMetadata(state, current, v, 'One version is too large to compare.');
+      return;
+    }
+    if (codes.length > 0) {
+      showPreviewError(state.body, actionErrorText(codes[0]));
+      return;
+    }
+
+    if (!isCompareActive(state)) return;
+    const selectedBuffer = (selected.data && selected.data.buffer) || new ArrayBuffer(0);
+    const currentBuffer = (currentResult.data && currentResult.data.buffer) || new ArrayBuffer(0);
+
+    if (type === 'text') {
+      renderCompareText(state, current, v, selectedBuffer, currentBuffer);
+    } else {
+      renderComparePanes(state, entry, current, v, type, selectedBuffer, currentBuffer);
+    }
+  }
+
+  function cutCompareLines(buffer) {
+    const all = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    let bytes = all;
+    let cut = false;
+    // Decode at most COMPARE_MAX_CHARS * 4 bytes (the most a UTF-8 character can
+    // need), so a large buffer is never turned into a string in full.
+    const maxBytes = COMPARE_MAX_CHARS * 4;
+    if (all.length > maxBytes) {
+      bytes = trimPartialUtf8(all.subarray(0, maxBytes));
+      cut = true;
+    }
+    let text = decodeText(bytes);
+    if (text.length > COMPARE_MAX_CHARS) {
+      text = text.slice(0, COMPARE_MAX_CHARS);
+      cut = true;
+    }
+    let lines = text.split(/\r?\n/);
+    if (lines.length > COMPARE_MAX_LINES) {
+      lines = lines.slice(0, COMPARE_MAX_LINES);
+      cut = true;
+    }
+    return { lines, cut };
+  }
+
+  // Drop a trailing incomplete UTF-8 sequence (at most 3 bytes) so the decode
+  // does not turn a character split by the byte cap into a replacement char.
+  function trimPartialUtf8(bytes) {
+    let end = bytes.length;
+    let lead = end - 1;
+    while (lead >= end - 3 && lead >= 0 && (bytes[lead] & 0xC0) === 0x80) lead--;
+    if (lead < 0) return bytes;
+    const b = bytes[lead];
+    const need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+    if (end - lead < need) end = lead;
+    return end < bytes.length ? bytes.subarray(0, end) : bytes;
+  }
+
+  function renderCompareText(state, current, v, selectedBuffer, currentBuffer) {
+    const body = state.body;
+    body.textContent = '';
+
+    const labels = make('div', undefined, { class: 'diff-labels' });
+    labels.appendChild(make('span', compareVersionLabel(v), { class: 'diff-label' }));
+    labels.appendChild(make('span', compareCurrentLabel(current), { class: 'diff-label' }));
+    body.appendChild(labels);
+
+    const oldSide = cutCompareLines(selectedBuffer);
+    const newSide = cutCompareLines(currentBuffer);
+    if (oldSide.cut) {
+      body.appendChild(make('div', 'v' + v.version + ' was cut to its first '
+        + COMPARE_MAX_LINES + ' lines.', { class: 'diff-note' }));
+    }
+    if (newSide.cut) {
+      body.appendChild(make('div', 'The current version was cut to its first '
+        + COMPARE_MAX_LINES + ' lines.', { class: 'diff-note' }));
+    }
+
+    const result = window.Diff.diffLines(oldSide.lines, newSide.lines);
+    if (result.truncated) {
+      body.appendChild(make('div',
+        'The change is too large to show in full. Parts were left out.',
+        { class: 'diff-note' }));
+    }
+    body.appendChild(buildDiffRows(result.rows));
+  }
+
+  function buildDiffRows(rows) {
+    const fragment = document.createDocumentFragment();
+    let i = 0;
+    while (i < rows.length) {
+      const row = rows[i];
+      if (row.type === 'ctx') {
+        let j = i;
+        while (j < rows.length && rows[j].type === 'ctx') j++;
+        const run = rows.slice(i, j);
+        if (run.length > DIFF_CONTEXT_RUN) {
+          fragment.appendChild(buildDiffRow(run[0]));
+          fragment.appendChild(buildDiffGap(run.length - 2));
+          fragment.appendChild(buildDiffRow(run[run.length - 1]));
+        } else {
+          for (const ctxRow of run) fragment.appendChild(buildDiffRow(ctxRow));
+        }
+        i = j;
+      } else if (row.type === 'del' || row.type === 'add') {
+        let j = i;
+        while (j < rows.length && rows[j].type === row.type) j++;
+        const run = rows.slice(i, j);
+        const shown = run.slice(0, DIFF_BLOCK_ROWS);
+        for (const blockRow of shown) fragment.appendChild(buildDiffRow(blockRow));
+        if (run.length > DIFF_BLOCK_ROWS) {
+          const prefix = row.type === 'del' ? '− ' : '+ ';
+          fragment.appendChild(make('div',
+            prefix + (run.length - DIFF_BLOCK_ROWS) + ' more lines not shown.',
+            { class: 'diff-note' }));
+        }
+        i = j;
+      } else {
+        i++;
+      }
+    }
+    return fragment;
+  }
+
+  function buildDiffGap(count) {
+    const row = make('div', undefined, { class: 'diff-row diff-gap' });
+    row.appendChild(make('span', '⋯ ' + count + ' unchanged lines', {
+      class: 'diff-gap-text',
+    }));
+    return row;
+  }
+
+  function buildDiffRow(row) {
+    const el = make('div', undefined, { class: 'diff-row diff-' + row.type });
+    el.appendChild(make('span', row.a == null ? '' : String(row.a), {
+      class: 'diff-num',
+    }));
+    el.appendChild(make('span', row.b == null ? '' : String(row.b), {
+      class: 'diff-num',
+    }));
+    const prefix = row.type === 'del' ? '− ' : row.type === 'add' ? '+ ' : ' ';
+    el.appendChild(make('span', prefix + row.text, { class: 'diff-text' }));
+    return el;
+  }
+
+  function buildComparePane(label, url, type, alt) {
+    const pane = make('div', undefined, { class: 'diff-pane' });
+    pane.appendChild(make('div', label, { class: 'diff-pane-label' }));
+    if (type === 'image') {
+      const img = make('img', undefined, { class: 'diff-image', alt });
+      if (url) img.src = url;
+      pane.appendChild(img);
+    } else {
+      const embed = make('embed', undefined, { class: 'diff-pdf', type: 'application/pdf' });
+      if (url) embed.src = url;
+      pane.appendChild(embed);
+    }
+    return pane;
+  }
+
+  function renderComparePanes(state, entry, current, v, type, selectedBuffer, currentBuffer) {
+    const body = state.body;
+    body.textContent = '';
+
+    const panes = make('div', undefined, { class: 'diff-panes' });
+
+    const selectedUrl = type === 'image'
+      ? createBlobUrl(new Blob([selectedBuffer], { type: imageMime(entry.name) }))
+      : pdfBlobUrl(selectedBuffer);
+    if (selectedUrl) state.urls.push(selectedUrl);
+    panes.appendChild(buildComparePane(
+      compareVersionLabel(v), selectedUrl, type, 'v' + v.version,
+    ));
+
+    const currentUrl = type === 'image'
+      ? createBlobUrl(new Blob([currentBuffer], { type: imageMime(entry.name) }))
+      : pdfBlobUrl(currentBuffer);
+    if (currentUrl) state.urls.push(currentUrl);
+    panes.appendChild(buildComparePane(
+      compareCurrentLabel(current), currentUrl, type, 'Current',
+    ));
+
+    body.appendChild(panes);
+  }
+
+  function shortSha(sha) {
+    if (!sha) return '—';
+    return sha.slice(0, 8) + '…' + sha.slice(-8);
+  }
+
+  function renderCompareMetadata(state, current, v, note) {
+    const body = state.body;
+    body.textContent = '';
+
+    if (note) body.appendChild(make('div', note, { class: 'diff-note' }));
+
+    const table = make('table', undefined, { class: 'diff-meta' });
+    const head = make('thead');
+    const headRow = make('tr');
+    headRow.appendChild(make('th', ''));
+    headRow.appendChild(make('th', 'v' + v.version));
+    headRow.appendChild(make('th', 'Current'));
+    head.appendChild(headRow);
+    table.appendChild(head);
+
+    const tbody = make('tbody');
+    function appendRow(label, selectedValue, currentValue) {
+      const tr = make('tr');
+      tr.appendChild(make('th', label, { class: 'diff-meta-label' }));
+      tr.appendChild(make('td', selectedValue));
+      tr.appendChild(make('td', currentValue));
+      tbody.appendChild(tr);
+    }
+    appendRow('Version', 'v' + v.version, current ? 'v' + current.version : '—');
+    appendRow('Date', formatDate(v.created_at),
+      current ? formatDate(current.created_at) : '—');
+    appendRow('Size', formatSize(v.size || 0),
+      current ? formatSize(current.size || 0) : '—');
+    appendRow('SHA-256', shortSha(v.sha256), current ? shortSha(current.sha256) : '—');
+    appendRow('Device', v.device_name || '—',
+      current && current.device_name ? current.device_name : '—');
+    table.appendChild(tbody);
+
+    body.appendChild(table);
+  }
+
+  function closeCompareModal() {
+    const state = currentCompare;
+    if (!state) return;
+    currentCompare = null;
+    state.closed = true;
+    if (state.keyHandler) document.removeEventListener('keydown', state.keyHandler);
+    if (state.overlay) state.overlay.remove();
+    for (const url of state.urls) revokeBlobUrl(url);
+    state.urls.length = 0;
+  }
+
   // ---- Expose -------------------------------------------------------------
 
   function formatSize(bytes) {
@@ -1842,9 +2227,7 @@ if (typeof module !== 'undefined') {
   function previewCloudFile(folderId, relativePath, filename) {
     if (!previewType(filename)) return;
     const entry = { name: filename, relativePath, isDirectory: false, isCloudOnly: true };
-    const previous = currentFolderId;
-    if (folderId != null) currentFolderId = folderId;
-    openPreviewModal(entry).finally(function () { currentFolderId = previous; });
+    return openPreviewModal(entry, { folderId });
   }
 
   window.Files = {

@@ -157,6 +157,10 @@ content share one blob file.
   types. Other names are blocked.
 - The folder view lists links. The app does not follow a link to open, preview, back up, restore or
   move a file. A link in a parent folder inside the root also blocks these operations.
+- The version list offers a preview of each version and a compare-with-current view. Compare shows a
+  line diff for text, two side-by-side panes for images and PDFs, and a metadata table for everything
+  else (audio included; there is no audio diff). Each side of a text diff is cut at 2000 lines or
+  512 KiB. Types shown only as metadata are not downloaded.
 - One folder backup runs at a time for each folder. A repeated click reuses the run that is already
   in progress. A run scans the folder, hashes the files, sends the entries to the server and uploads
   the changed files. Only a complete run may label files as missing on the server.

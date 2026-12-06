@@ -80,7 +80,8 @@ folder to a readable directory, and `after-restore` prepares a restored database
 
 The desktop app is in `frontend/`. Run it with `npm start`. See [docs/development.md](docs/development.md).
 The folder views work: back up a folder, open it to browse its files and versions, and restore a
-version. The web page comes in a later update.
+version. In the version list you can also compare a version with the current one. The web page comes
+in a later update.
 
 - **Server:** enter the server address in Settings. Use `https://`. `http://` works only for
   `localhost` and `127.0.0.1`. The address has no path, query or fragment.

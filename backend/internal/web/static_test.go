@@ -284,6 +284,18 @@ func TestIndexHTMLIsStatic(t *testing.T) {
 	}
 }
 
+func TestAppJSTogglesNavWithSession(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	// The nav starts hidden in index.html and is shown only after a successful
+	// API call, so a signed-out page cannot offer Sign out and Sign in together.
+	require.Contains(t, readStatic(t, "static/index.html"), `<nav id="main-nav" hidden>`)
+	require.Contains(t, src, "nav.hidden = !on")
+	requireInOrder(t, src, "function viewSignIn()", "setSignedIn(false)")
+	requireInOrder(t, src, "setSignedIn(false)", "You are signed out.")
+	requireInOrder(t, src, "res.status === 200", "setSignedIn(true)")
+	require.Contains(t, readStatic(t, "static/style.css"), "nav[hidden]")
+}
+
 func TestStyleCSSHasDarkMode(t *testing.T) {
 	src := readStatic(t, "static/style.css")
 	require.NotEmpty(t, src)

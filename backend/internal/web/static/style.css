@@ -62,6 +62,11 @@ nav {
   gap: 4px 16px;
 }
 
+/* The flex rule above would otherwise beat the hidden attribute. */
+nav[hidden] {
+  display: none;
+}
+
 nav a {
   min-height: 44px;
   display: inline-flex;

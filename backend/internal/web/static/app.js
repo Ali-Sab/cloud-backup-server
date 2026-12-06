@@ -2,6 +2,7 @@
 
 (function () {
   var view = document.getElementById('view');
+  var nav = document.getElementById('main-nav');
   var notice = null;
   var dialogOpen = false;
   var routeToken = 0;
@@ -100,6 +101,12 @@
     container.appendChild(p);
   }
 
+  // The nav links and Sign out need a session. Hide them while signed out so
+  // the page cannot offer both "Sign out" and "You are signed out".
+  function setSignedIn(on) {
+    nav.hidden = !on;
+  }
+
   function api(method, path, body) {
     return fetch('/backup/api' + path, {
       method: method,
@@ -112,9 +119,11 @@
       throw err;
     }).then(function (res) {
       if (res.status === 204) {
+        setSignedIn(true);
         return null;
       }
       if (res.status === 200 || res.status === 201) {
+        setSignedIn(true);
         return res.json().catch(function () {
           var err = new Error('bad response');
           err.status = 0;
@@ -132,6 +141,7 @@
         return null;
       }).then(function (data) {
         if (res.status === 503 && data && data.error === 'auth_check_unavailable') {
+          setSignedIn(false);
           view.textContent = '';
           var p = el('p');
           p.textContent = 'The server cannot check your sign-in right now. Try again later.';
@@ -151,6 +161,7 @@
   }
 
   function viewSignIn() {
+    setSignedIn(false);
     view.textContent = '';
     var p = el('p');
     p.textContent = 'You are signed out.';

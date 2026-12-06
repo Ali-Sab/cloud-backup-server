@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Backup</title>
+<link rel="stylesheet" href="/backup/style.css">
+</head>
+<body>
+<header>
+<h1>Cloud Backup</h1>
+<nav>
+<a href="#/">Folders</a>
+<a href="#/bin">Bin</a>
+<a href="#/search">Search</a>
+<a href="#/history">History</a>
+<a href="#/devices">Devices</a>
+<button id="nav-signout" type="button">Sign out</button>
+</nav>
+</header>
+<main id="view"></main>
+<dialog id="confirm">
+<p id="confirm-msg"></p>
+<p id="confirm-input-row" hidden><input id="confirm-input" autocomplete="off"></p>
+<menu>
+<button id="confirm-cancel" type="button">Cancel</button>
+<button id="confirm-ok" type="button">Confirm</button>
+</menu>
+</dialog>
+<script src="/backup/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,291 @@
+package web
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func readStatic(t *testing.T, name string) string {
+	t.Helper()
+	b, err := static.ReadFile(name)
+	require.NoError(t, err, name)
+	return string(b)
+}
+
+// appSection returns the source slice from the first occurrence of start up to the next
+// occurrence of end after it. It fails when either marker is missing or out of order, so
+// a scan cannot silently match in the wrong flow.
+func appSection(t *testing.T, src, start, end string) string {
+	t.Helper()
+	i := strings.Index(src, start)
+	require.GreaterOrEqual(t, i, 0, "missing marker %q", start)
+	j := strings.Index(src[i:], end)
+	require.Greater(t, j, 0, "missing end marker %q after %q", end, start)
+	return src[i : i+j]
+}
+
+// requireInOrder asserts that first occurs before second, so a scan proves the dialog
+// value is the one guarding the request that follows it.
+func requireInOrder(t *testing.T, src, first, second string) {
+	t.Helper()
+	a := strings.Index(src, first)
+	require.GreaterOrEqual(t, a, 0, "missing %q", first)
+	b := strings.Index(src[a:], second)
+	require.Greater(t, b, 0, "%q must come before %q", first, second)
+}
+
+// TestAppJSAssignsNoHTMLFromData keeps every server string on a textContent sink.
+func TestAppJSAssignsNoHTMLFromData(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.NotRegexp(t, `innerHTML\s*=\s*[^'"\x60]`, src)
+	require.NotContains(t, src, "insertAdjacentHTML")
+	require.NotRegexp(t, `document\.write`, src)
+	require.NotRegexp(t, `outerHTML\s*=`, src)
+	require.NotRegexp(t, `eval\(`, src)
+	require.NotContains(t, src, "new Function")
+}
+
+// TestAppJSHasNoTemplateLiterals enforces the single-quote-only style rule, because the
+// other scans match exact single-quoted strings.
+func TestAppJSHasNoTemplateLiterals(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.NotContains(t, src, "`")
+}
+
+// TestAppJSUsesSafeURLOperators rejects the bare encodeURI, which does not encode the
+// characters that break a query value.
+func TestAppJSUsesSafeURLOperators(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.NotRegexp(t, `encodeURI\([^C]`, src)
+	require.Contains(t, src, "encodeURIComponent")
+}
+
+func TestAppJSUsesSafePatterns(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, "textContent")
+	require.Contains(t, src, "encodeURIComponent")
+	require.Contains(t, src, "credentials: 'same-origin'")
+	require.True(t, strings.HasPrefix(src, "'use strict'"), "app.js starts with 'use strict'")
+}
+
+// TestAppJSContainsExactTextsAndEndpoints pins the approved warning and notice texts and
+// the API subpaths the page calls.
+func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		// PLAN-30 still-on-a-computer warning.
+		"'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.'",
+		// Only-version warning.
+		"'This is the only remaining version. The whole file goes to the bin.'",
+		// PLAN-35 delete-forever warnings.
+		"'Items from this folder that are listed separately in the bin are deleted too.'",
+		"'Items that are listed separately in the bin are deleted too.'",
+		// Typed confirmations.
+		"'Type DELETE ALL to confirm.'",
+		"'Type EMPTY BIN to confirm.'",
+		// One-shot notice after an automatic file-to-bin move.
+		"'The file went to the bin.'",
+		"setNotice(",
+		// Restore provenance is a version number, never the version row id.
+		"'restored from v '",
+		"'restored from an earlier version'",
+		// Endpoints and request fields.
+		"confirm_name",
+		"'/account/data'",
+		"'/versions/'",
+		"'/bin/'",
+		"'/restore'",
+		"'/auth/logout'",
+	} {
+		require.Contains(t, src, want)
+	}
+}
+
+// TestAppJSRestoreProvenanceUsesVersionNumber pins the wiring, not just the wording:
+// the version row that is looked up by id supplies the number printed after "v ".
+func TestAppJSRestoreProvenanceUsesVersionNumber(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, "byID.get(v.restored_from_version_id)")
+	require.Contains(t, src, "'restored from v ' + src.version")
+	// A raw version id printed after "v " would pass the literal scan but be wrong.
+	require.NotRegexp(t, `'restored from v '\s*\+\s*v\.`, src)
+}
+
+// TestAppJSTypedConfirmsMatchTheirRequests asserts that each fixed-phrase confirmation
+// is the one attached to its endpoint, so a swapped or null expected value fails.
+func TestAppJSTypedConfirmsMatchTheirRequests(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+
+	account := appSection(t, src, "deleteAllButton.addEventListener('click'", "actions.appendChild(deleteAllButton)")
+	require.Contains(t, account, "warn: ['Type DELETE ALL to confirm.']")
+	require.Regexp(t, `expected:\s*'DELETE ALL'[\s\S]*api\('DELETE', '/account/data', \{confirm: 'DELETE ALL'\}\)`, account)
+	require.NotContains(t, account, "EMPTY BIN")
+
+	empty := appSection(t, src, "emptyButton.addEventListener('click'", "actions.appendChild(emptyButton)")
+	require.Contains(t, empty, "warn: ['Type EMPTY BIN to confirm.']")
+	require.Regexp(t, `expected:\s*'EMPTY BIN'[\s\S]*api\('DELETE', '/bin', \{confirm: 'EMPTY BIN'\}\)`, empty)
+	require.NotContains(t, empty, "DELETE ALL")
+}
+
+// TestAppJSFolderDeleteConfirmsWithTypedName pins confirm_name to the folder name the
+// dialog checks, so the folder name cannot be dropped from either side.
+func TestAppJSFolderDeleteConfirmsWithTypedName(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "deleteButton.addEventListener('click'", "function viewTree(")
+	require.Regexp(t, `expected:\s*folder\.name[\s\S]*api\('DELETE', '/folders/' \+ id, \{confirm_name: folder\.name\}\)`, block)
+	// This flow is confirmed by the typed folder name, not a fixed phrase.
+	require.NotRegexp(t, `expected:\s*'`, block)
+}
+
+// TestAppJSDeleteVersionWarnsAndRequestsVersionDelete proves the PLAN-30 warning is
+// referenced in the delete-version flow too, and that the untyped confirm guards the
+// version request rather than the file request.
+func TestAppJSDeleteVersionWarnsAndRequestsVersionDelete(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "function deleteVersion(", "function renderSearchResults(")
+
+	require.Contains(t, block, "'This is the only remaining version. The whole file goes to the bin.'")
+	// Accept the shared literal or a shared constant, but require it inside this flow.
+	require.Regexp(t, `file\.current\.id === v\.id[\s\S]*warns\.push\((?:'This file was on a computer at the last backup\.|[A-Za-z_$][\w$]*\))`, block)
+
+	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
+	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
+	// Untyped confirmation: a fixed phrase here would need typed input.
+	require.NotContains(t, block, "{confirm:")
+}
+
+// TestAppJSDeleteFileWarnsAndRequestsFileDelete pins the still-on-a-computer warning to
+// the file delete flow and the untyped confirm to the file request.
+func TestAppJSDeleteFileWarnsAndRequestsFileDelete(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "deleteFileButton.addEventListener('click'", "function deleteVersion(")
+
+	require.Regexp(t, `file\.missing_since === null[\s\S]*warns\.push\(`, block)
+	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
+	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
+	require.NotContains(t, block, "/versions/")
+}
+
+// TestAppJSBinRestoreAndPurgeWiring pairs each bin request with its own untyped confirm
+// and rejects a restore that would delete or a purge that would hit the restore route.
+func TestAppJSBinRestoreAndPurgeWiring(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+
+	restore := appSection(t, src, "restoreButton.addEventListener('click'", "row.appendChild(restoreButton)")
+	require.Contains(t, restore, "api('POST', '/bin/' + item.id + '/restore')")
+	requireInOrder(t, restore, "expected: null", "api('POST', '/bin/' + item.id + '/restore')")
+	require.NotContains(t, restore, "api('DELETE'")
+
+	purge := appSection(t, src, "purgeButton.addEventListener('click'", "row.appendChild(purgeButton)")
+	require.Contains(t, purge, "api('DELETE', '/bin/' + item.id)")
+	requireInOrder(t, purge, "expected: null", "api('DELETE', '/bin/' + item.id)")
+	require.NotContains(t, purge, "/restore")
+}
+
+// TestAppJSDestructiveFlowsGuardAgainstStaleRoute proves each destructive continuation
+// re-checks the route token before it sends the request. A dialog can resolve after the
+// user navigated away; without this guard the request fires from the old view.
+// Mutation check: delete any one `token !== routeToken` in these blocks and this test
+// fails because the guard no longer comes before the request.
+func TestAppJSDestructiveFlowsGuardAgainstStaleRoute(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	cases := []struct {
+		name  string
+		start string
+		end   string
+		call  string
+	}{
+		{
+			"folder delete",
+			"deleteButton.addEventListener('click'",
+			"function viewTree(",
+			"api('DELETE', '/folders/' + id, {confirm_name: folder.name})",
+		},
+		{
+			"file delete",
+			"deleteFileButton.addEventListener('click'",
+			"function deleteVersion(",
+			"api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))",
+		},
+		{
+			"version delete",
+			"function deleteVersion(",
+			"function renderSearchResults(",
+			"api('DELETE', '/folders/' + id + '/versions/' + v.id)",
+		},
+		{
+			"device revoke",
+			"revokeButton.addEventListener('click'",
+			"row.appendChild(revokeButton)",
+			"api('DELETE', '/devices/' + d.id)",
+		},
+		{
+			"delete all",
+			"deleteAllButton.addEventListener('click'",
+			"actions.appendChild(deleteAllButton)",
+			"api('DELETE', '/account/data', {confirm: 'DELETE ALL'})",
+		},
+		{
+			"empty bin",
+			"emptyButton.addEventListener('click'",
+			"actions.appendChild(emptyButton)",
+			"api('DELETE', '/bin', {confirm: 'EMPTY BIN'})",
+		},
+		{
+			"purge",
+			"purgeButton.addEventListener('click'",
+			"row.appendChild(purgeButton)",
+			"api('DELETE', '/bin/' + item.id)",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			block := appSection(t, src, c.start, c.end)
+			require.Contains(t, block, c.call)
+			requireInOrder(t, block, "token !== routeToken", c.call)
+		})
+	}
+}
+
+// TestAppJSNavigateReusesRouteForSameHash pins both branches of navigate: a request for
+// the current hash must call route() itself because no hashchange fires, while a
+// different hash is set so the browser emits hashchange.
+func TestAppJSNavigateReusesRouteForSameHash(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "function navigate(hash)", "function viewFolders(")
+
+	require.Contains(t, block, "location.hash === hash")
+	requireInOrder(t, block, "location.hash === hash", "route()")
+	requireInOrder(t, block, "route()", "location.hash = hash")
+	// The equal branch must return, so it cannot fall through and assign the hash too.
+	require.Regexp(t, `location\.hash === hash\)\s*\{\s*route\(\);\s*return;\s*\}`, block)
+}
+
+func TestIndexHTMLIsStatic(t *testing.T) {
+	src := readStatic(t, "static/index.html")
+	require.Contains(t, src, `<script src="/backup/app.js" defer></script>`)
+	require.NotRegexp(t, `\son[a-z]+\s*=`, src)
+	require.NotContains(t, src, "<style")
+
+	// Every script tag must load a file, so no inline script can exist.
+	rest := src
+	for {
+		i := strings.Index(rest, "<script")
+		if i < 0 {
+			break
+		}
+		rest = rest[i:]
+		end := strings.Index(rest, ">")
+		require.GreaterOrEqual(t, end, 0, "unterminated script tag")
+		require.Contains(t, rest[:end], " src=", "script tag without src")
+		rest = rest[end:]
+	}
+}
+
+func TestStyleCSSHasDarkMode(t *testing.T) {
+	src := readStatic(t, "static/style.css")
+	require.NotEmpty(t, src)
+	require.Contains(t, src, "prefers-color-scheme: dark")
+}

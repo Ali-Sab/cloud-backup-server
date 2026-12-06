@@ -33,6 +33,8 @@ Use these values in `.env` for a local run:
 | `ACCOUNT_MANAGER_URL` | the account-manager address, for example `http://localhost:3001` |
 | `JWT_ISSUER` | the issuer of that account-manager |
 
+With `COOKIE_SECURE=false`, the web page is at `http://127.0.0.1:8085/backup/`.
+
 The OAuth redirect URI that account-manager must allow is
 `http://localhost:8085/backup/oauth/callback`.
 

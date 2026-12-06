@@ -34,6 +34,10 @@ Session means a bearer token or a valid cookie.
 | GET `/backup/oauth/start` | none | query | 302 to account-manager |
 | GET `/backup/oauth/callback` | none | query | 302 to `/backup/` for a web sign-in. A desktop sign-in shows an approval page |
 | POST `/backup/oauth/device-approve` | approval cookie | form | 302 to the desktop loopback |
+| GET `/backup` | none | | 301 to `/backup/` |
+| GET `/backup/` | none | | Page file (`text/html`, CSP, `no-cache`) |
+| GET `/backup/app.js` | none | | Page file (`text/javascript`, CSP, `no-cache`) |
+| GET `/backup/style.css` | none | | Page file (`text/css`, CSP, `no-cache`) |
 | POST `/backup/api/device/token` | none | `{code, code_verifier}` | `{token, session_id, subject, account_id, device_name}` |
 | POST `/backup/api/auth/backchannel-logout` | logout token | form | 200 |
 | GET `/backup/api/session` | session | | `{subject, account_id, kind, device_name, session_id}` |
@@ -62,8 +66,10 @@ Session means a bearer token or a valid cookie.
 | DELETE `/backup/api/bin/{id}` | session | | 204 |
 | DELETE `/backup/api/bin` | session | `{confirm}` | 204 |
 
-The `/backup/oauth/*` pages are for people. The other routes return JSON. Every JSON response has
-`Cache-Control: no-store`.
+Any other path under `/backup/` answers 404.
+
+The `/backup/oauth/*` pages and the `/backup/` page files are for people. The other routes return
+JSON. Every JSON response has `Cache-Control: no-store`.
 
 ---
 

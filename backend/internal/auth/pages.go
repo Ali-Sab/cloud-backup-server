@@ -18,6 +18,7 @@ var approveTmpl = template.Must(template.New("approve").Parse(`<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cloud Backup</title>
+<link rel="stylesheet" href="/backup/style.css">
 </head>
 <body>
 <p>Allow this desktop app to back up and restore files for {{.Subject}}?</p>
@@ -38,6 +39,7 @@ var messageTmpl = template.Must(template.New("message").Parse(`<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cloud Backup</title>
+<link rel="stylesheet" href="/backup/style.css">
 </head>
 <body>
 <p>{{.Message}}</p>

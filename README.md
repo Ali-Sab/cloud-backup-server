@@ -4,7 +4,7 @@ Cloud Backup is one Go service. It stores file metadata in SQLite and file conte
 files on disk. Users sign in through account-manager. Explicit deletes go to a 90-day recycle bin.
 
 > **Status:** the desktop app can sign in, manage devices and change settings, back up folders and
-> browse their files. The web page comes in a later update.
+> browse their files. The web page is included.
 
 ---
 
@@ -80,8 +80,7 @@ folder to a readable directory, and `after-restore` prepares a restored database
 
 The desktop app is in `frontend/`. Run it with `npm start`. See [docs/development.md](docs/development.md).
 The folder views work: back up a folder, open it to browse its files and versions, and restore a
-version. In the version list you can also compare a version with the current one. The web page comes
-in a later update.
+version. In the version list you can also compare a version with the current one.
 
 - **Server:** enter the server address in Settings. Use `https://`. `http://` works only for
   `localhost` and `127.0.0.1`. The address has no path, query or fragment.
@@ -97,6 +96,15 @@ in a later update.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Settings saved by an
   earlier version return to their defaults once.
 - To run a program or script, use the file manager.
+
+---
+
+## Web page
+
+The same service serves the web page at `/backup/`. No extra deploy is needed. Sign in through
+account-manager. The page can browse folders and versions, search, view history and manage devices.
+Downloads are attachments only. Every server delete goes to the bin first. Delete forever and empty
+bin free space. Destructive actions ask for a typed confirmation.
 
 ---
 

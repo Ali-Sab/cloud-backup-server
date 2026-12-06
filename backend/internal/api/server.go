@@ -26,6 +26,7 @@ import (
 	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/web"
 )
 
 // BinRetention is the minimum server running time that an item stays in the bin.
@@ -95,6 +96,14 @@ func (s *Server) Routes() http.Handler {
 	r.Post(auth.PathDeviceApprove, s.oa.DeviceApprove)
 	r.Post("/backup/api/device/token", s.oa.DeviceToken)
 	r.Post("/backup/api/auth/backchannel-logout", s.oa.Backchannel)
+
+	webUI := web.Handler()
+	r.Get("/backup", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/backup/", http.StatusMovedPermanently)
+	})
+	r.Get("/backup/", webUI.ServeHTTP)
+	r.Get("/backup/app.js", webUI.ServeHTTP)
+	r.Get("/backup/style.css", webUI.ServeHTTP)
 
 	r.Group(func(r chi.Router) {
 		r.Use(s.oa.RequireSession)

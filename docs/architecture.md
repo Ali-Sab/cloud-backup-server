@@ -2,7 +2,7 @@
 
 The server is one Go program, `cmd/server`. It keeps metadata in a SQLite file and file content in a
 folder of blob files. The desktop app can sign in, manage devices and change settings, back up folders
-and browse their files. The web page comes in a later update.
+and browse their files. The same server also serves a built-in web page.
 
 ---
 
@@ -18,6 +18,7 @@ and browse their files. The web page comes in a later update.
 | `internal/httpjson` | Writes JSON responses. Every JSON answer uses it |
 | `internal/config` | Reads and checks the environment |
 | `internal/fsutil` | Flushes files and directories to disk |
+| `internal/web` | The embedded web page served on /backup/ |
 
 The data directory holds:
 
@@ -173,6 +174,26 @@ content share one blob file.
   of the download and checks the local file again before the rename. Paths through links are refused.
 - `Stop backing up on this PC` unlinks the folder on this computer only. `Delete from server` moves
   the folder and its files to the server bin.
+
+---
+
+## Web page
+
+The server embeds three static files with `go:embed` and serves them on exactly `/backup/`,
+`/backup/app.js` and `/backup/style.css`. Any other path under `/backup/` answers 404. Each answer
+has `Cache-Control: no-cache` and the page content security policy. `GET /backup` redirects to
+`/backup/`.
+
+The page uses the web session cookie. Changes follow the same `Origin` rule as the API.
+
+Destructive actions ask for a typed confirmation: the folder name, `DELETE ALL` or `EMPTY BIN`. The
+delete dialogs warn when a file was on a computer at the last backup. Delete forever of a folder, or
+of all data, names the items listed separately in the bin that are deleted with it.
+
+The page does not preview file content. Downloads are attachments with a sandbox policy, outside the
+page document. A preview would parse untrusted file bytes inside the app origin, where the session
+cookie grants destructive API access. The desktop app previews files instead, in its own sandboxed
+window without the cookie.
 
 ---
 

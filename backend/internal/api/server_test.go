@@ -28,6 +28,10 @@ var publicRoutes = []string{
 	"POST /backup/oauth/device-approve",
 	"POST /backup/api/device/token",
 	"POST /backup/api/auth/backchannel-logout",
+	"GET /backup",
+	"GET /backup/",
+	"GET /backup/app.js",
+	"GET /backup/style.css",
 }
 
 var sessionRoutes = []string{

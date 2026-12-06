@@ -40,8 +40,11 @@ func requireMessage(t *testing.T, w *httptest.ResponseRecorder, status int, msg 
 func requireNoInlineAssets(t *testing.T, body string) {
 	t.Helper()
 	lower := strings.ToLower(body)
+	// The one same-origin stylesheet tag is allowed; every other <link> is refused.
+	const styleLink = `<link rel="stylesheet" href="/backup/style.css">`
+	removeStyleLink := strings.ReplaceAll(lower, styleLink, "")
 	for _, bad := range []string{"<link", "<script", "<style", "style="} {
-		require.NotContains(t, lower, bad)
+		require.NotContains(t, removeStyleLink, bad)
 	}
 	require.Contains(t, lower, "<!doctype html>")
 	require.Contains(t, lower, `<meta charset="utf-8">`)

@@ -160,6 +160,11 @@ content share one blob file.
 - One folder backup runs at a time for each folder. A repeated click reuses the run that is already
   in progress. A run scans the folder, hashes the files, sends the entries to the server and uploads
   the changed files. Only a complete run may label files as missing on the server.
+- A folder can hold a skip list of files in the app's `config.json`. Unlinking the folder, or a change
+  of server or account, clears the list. A backup run does not upload a skipped file. For each skipped
+  file with a live row on the server, the run sends the server's own current hash, so the server sees
+  the file as unchanged and never labels it missing. A skipped path with no live row sends nothing.
+  Open, preview, restore, move to cloud only and delete still work on skipped files.
 - A restore first uploads local content that no version on the server holds. It then checks the hash
   of the download and checks the local file again before the rename. Paths through links are refused.
 - `Stop backing up on this PC` unlinks the folder on this computer only. `Delete from server` moves

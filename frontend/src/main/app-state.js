@@ -1,9 +1,12 @@
 'use strict';
 
 const path = require('path');
-const { loadConfig, saveConfig, normalizeServerUrl, defaults } = require('./config');
+const {
+  loadConfig, saveConfig, normalizeServerUrl, defaults, MAX_SKIPPED_PER_FOLDER,
+} = require('./config');
 const { AppError } = require('./errors');
 const { toId } = require('./engine-common');
+const { isUploadablePath } = require('./paths');
 
 /**
  * Owns the app config, sign-in flow, token lifetime and folder links.
@@ -262,6 +265,31 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     }
   }
 
+  /** Adds or removes one path from a folder's skip list. */
+  function setSkipped(folderId, relPath, skipped) {
+    assertReadable();
+    const id = toId(folderId);
+    if (id === null || typeof skipped !== 'boolean' || typeof relPath !== 'string') {
+      throw new AppError('invalid_argument');
+    }
+    const entry = config.folders[String(id)];
+    if (!entry) throw new AppError('not_linked');
+    if (!isUploadablePath(relPath)) throw new AppError('unsupported_path');
+    let list = Array.isArray(entry.skipped) ? entry.skipped.slice() : [];
+    if (skipped) {
+      if (list.indexOf(relPath) === -1) {
+        if (list.length >= MAX_SKIPPED_PER_FOLDER) throw new AppError('skip_limit_reached');
+        list.push(relPath);
+      }
+    } else {
+      list = list.filter((p) => p !== relPath);
+    }
+    const folders = Object.assign(Object.create(null), config.folders);
+    folders[String(id)] = list.length ? { ...entry, skipped: list } : { localPath: entry.localPath };
+    commit({ ...config, folders });
+    return {};
+  }
+
   return {
     getConfig,
     getState,
@@ -275,6 +303,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     linkFolder,
     unlinkFolder,
     getFolderLinks,
+    setSkipped,
   };
 }
 

@@ -4,7 +4,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { normalizeServerUrl, loadConfig, saveConfig, defaults, DEFAULT_CONFIG } = require('../src/main/config');
+const {
+  normalizeServerUrl, loadConfig, saveConfig, defaults, DEFAULT_CONFIG, MAX_SKIPPED_PER_FOLDER,
+} = require('../src/main/config');
 const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
@@ -106,6 +108,37 @@ describe('loadConfig', () => {
     const cfg = loadConfig(file);
     expect(Object.keys(cfg.folders).sort()).toEqual(['1', '1700000000001']);
     expect(cfg.folders['1']).toEqual({ localPath: good });
+  });
+
+  test('C4: a valid skipped list round-trips through save and load', () => {
+    const good = path.resolve('/data/docs');
+    const skipped = ['a.txt', 'd/b c.txt'];
+    const file = configFile({ folders: { 1: { localPath: good, skipped } } });
+    expect(loadConfig(file).folders['1']).toEqual({ localPath: good, skipped });
+    saveConfig(file, loadConfig(file));
+    expect(loadConfig(file).folders['1']).toEqual({ localPath: good, skipped });
+  });
+
+  test('C4: exactly MAX_SKIPPED_PER_FOLDER paths are kept', () => {
+    const good = path.resolve('/data/docs');
+    const skipped = Array.from({ length: MAX_SKIPPED_PER_FOLDER }, (_, i) => `f${i}.txt`);
+    const cfg = loadConfig(configFile({ folders: { 1: { localPath: good, skipped } } }));
+    expect(cfg.folders['1']).toEqual({ localPath: good, skipped });
+  });
+
+  test.each([
+    ['a string', 'a.txt'],
+    ['a number', 5],
+    ['an object', { a: 'b.txt' }],
+    ['a non-string item', ['a.txt', 5]],
+    ['an invalid path', ['ok.txt', '../x']],
+    ['a control character', ['a\u0001b.txt']],
+    ['too many paths', Array.from({ length: MAX_SKIPPED_PER_FOLDER + 1 }, (_, i) => `f${i}.txt`)],
+  ])('C4: skipped as %s drops the key and keeps the link', (_label, skipped) => {
+    const good = path.resolve('/data/docs');
+    const cfg = loadConfig(configFile({ folders: { 1: { localPath: good, skipped } } }));
+    expect(cfg.folders['1']).toEqual({ localPath: good });
+    expect(Object.keys(cfg.folders)).toEqual(['1']);
   });
 
   test('C4: a bad URL and non-boolean flags are replaced', () => {

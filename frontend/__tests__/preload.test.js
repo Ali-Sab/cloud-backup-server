@@ -19,6 +19,7 @@ const INVOKE = [
   ['linkFolder', 'folders:link', 2],
   ['unlinkFolder', 'folders:unlink', 1],
   ['getFolderLinks', 'folders:links', 0],
+  ['setSkipFile', 'folders:skip', 3],
   ['readDirectory', 'local:read-directory', 1],
   ['watchDirectory', 'local:watch', 1],
   ['unwatchDirectory', 'local:unwatch', 0],
@@ -55,12 +56,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 25 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 26 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(25);
+    expect(names).toHaveLength(26);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name]) => name).sort());

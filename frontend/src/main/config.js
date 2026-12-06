@@ -3,13 +3,16 @@
 const fs = require('fs');
 const path = require('path');
 const { isPlainObject, writeFileAtomic } = require('./file-util');
+const { isUploadablePath } = require('./paths');
 
 /**
- * @typedef {{serverUrl:string|null, account:{id:string, name:string}|null, folders:Object<string,{localPath:string}>,
+ * @typedef {{serverUrl:string|null, account:{id:string, name:string}|null,
+ *   folders:Object<string,{localPath:string, skipped?:string[]}>,
  *   autoBackup:boolean, startAtLogin:boolean}} AppConfig
  */
 // The server's account ID: 32 lowercase hex characters.
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
+const MAX_SKIPPED_PER_FOLDER = 500;
 const DEFAULT_CONFIG = Object.freeze({
   serverUrl: null,
   account: null,
@@ -85,7 +88,11 @@ function loadConfig(filePath) {
       if (!isPlainObject(value)) continue;
       const localPath = value.localPath;
       if (typeof localPath !== 'string' || localPath === '' || !path.isAbsolute(localPath)) continue;
-      cfg.folders[key] = { localPath };
+      const skipped = value.skipped;
+      const valid = Array.isArray(skipped) && skipped.length > 0
+        && skipped.length <= MAX_SKIPPED_PER_FOLDER
+        && skipped.every((p) => typeof p === 'string' && isUploadablePath(p));
+      cfg.folders[key] = valid ? { localPath, skipped: skipped.slice() } : { localPath };
     }
   }
 
@@ -99,4 +106,12 @@ function saveConfig(filePath, cfg) {
   writeFileAtomic(filePath, JSON.stringify(cfg, null, 2));
 }
 
-module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG, defaults, ACCOUNT_ID };
+module.exports = {
+  normalizeServerUrl,
+  loadConfig,
+  saveConfig,
+  DEFAULT_CONFIG,
+  defaults,
+  ACCOUNT_ID,
+  MAX_SKIPPED_PER_FOLDER,
+};

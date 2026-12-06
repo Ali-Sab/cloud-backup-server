@@ -23,9 +23,9 @@ const fail = (code) => ({ ok: false, error: { code } });
 const http = (status, body = null) => ok({ status, body });
 
 const METHODS = [
-  'cancelSignIn', 'signOut', 'selectDirectory', 'linkFolder', 'unlinkFolder', 'getFolderLinks', 'readDirectory',
-  'watchDirectory', 'unwatchDirectory', 'openFile', 'readFilePreview', 'backupFolder', 'backupFile',
-  'moveToCloudOnly', 'restoreVersion', 'localStatus', 'readServerPreview',
+  'cancelSignIn', 'signOut', 'selectDirectory', 'linkFolder', 'unlinkFolder', 'getFolderLinks', 'setSkipFile',
+  'readDirectory', 'watchDirectory', 'unwatchDirectory', 'openFile', 'readFilePreview', 'backupFolder',
+  'backupFile', 'moveToCloudOnly', 'restoreVersion', 'localStatus', 'readServerPreview',
 ];
 
 const device = (extra) => ({ created_at: 1690000000000, last_used_at: 1700000000000, current: false, ...extra });
@@ -950,6 +950,10 @@ describe('U7: the page files', () => {
       expect(sources).not.toMatch(new RegExp('electronAPI\\.' + name + '\\b'));
     }
   });
+
+  test('S8-STYLE-2: the folder picker reads only the bridge envelope', () => {
+    expect(sourceOf('dashboard.js')).not.toMatch(/typeof picked === 'string'/);
+  });
 });
 
 describe('dashboard on the engine', () => {
@@ -1048,7 +1052,7 @@ describe('dashboard on the engine', () => {
 
   test('D6: add folder links the picked basename, and a failed add links nothing', async () => {
     const env = await signedInHome([], {});
-    env.bridge.selectDirectory.mockResolvedValue('/home/u/Photos');
+    env.bridge.selectDirectory.mockResolvedValue(ok({ path: '/home/u/Photos' }));
     env.routes['POST /backup/api/folders'] = () => http(200, { id: 9, name: 'Photos' });
     await click(btnIn($('#dashboard'), 'Add Folder'));
     expect(env.bridge.apiRequest.mock.calls.some(
@@ -1057,7 +1061,7 @@ describe('dashboard on the engine', () => {
     expect(env.bridge.linkFolder).toHaveBeenCalledWith(9, '/home/u/Photos');
 
     const failed = await signedInHome([], {});
-    failed.bridge.selectDirectory.mockResolvedValue('/home/u/Photos');
+    failed.bridge.selectDirectory.mockResolvedValue(ok({ path: '/home/u/Photos' }));
     failed.routes['POST /backup/api/folders'] = () => http(500, { error: 'x' });
     await click(btnIn($('#dashboard'), 'Add Folder'));
     expect(toasts(failed)).toContain('Could not add folder');
@@ -1658,6 +1662,207 @@ describe('file browser on the engine', () => {
   });
 });
 
+describe('per-file skip in the file browser', () => {
+  const SKIP = 'Skip this file in backups';
+  const INCLUDE = 'Include in backups';
+  const LIMIT_TEXT = 'Too many skipped files in this folder. Include some first.';
+  const NORMAL_DELETE_WARNING = 'This file was on a computer at the last backup. The next backup will '
+    + 'copy it again unless you delete it there too.';
+  const SKIP_DELETE_WARNING = 'This file is skipped in backups on this PC, so the next backup from this '
+    + 'PC will not copy it again.';
+  const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
+  const details = (missingSince = null) => ({
+    file: {
+      current: {
+        id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+        created_at: 1, restored_from_version_id: null, device_name: 'PC',
+      },
+      missing_since: missingSince,
+    },
+    versions: [],
+  });
+
+  async function openMenu(name) {
+    const row = rowFor(name);
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+    await settle();
+    return document.getElementById('file-context-menu');
+  }
+
+  const badge = (name, label) => rowFor(name).querySelector(`.backup-status[aria-label="${label}"]`);
+
+  test('K1: a new file offers Skip, and the reload shows the skipped state', async () => {
+    const env = load({});
+    let skipped = false;
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('new.txt')]));
+    env.bridge.localStatus.mockImplementation(async () => (skipped
+      ? statusesResponse([], [], { skippedPaths: ['new.txt'] })
+      : statusesResponse([{ path: 'new.txt', status: 'new' }])));
+    env.bridge.setSkipFile.mockImplementation(async (_id, _path, value) => {
+      skipped = value;
+      return ok({});
+    });
+    await openFiles(env);
+
+    const menu = await openMenu('new.txt');
+    expect(text(menu)).toContain(SKIP);
+    const before = env.bridge.localStatus.mock.calls.length;
+    await click(btnIn(menu, SKIP));
+
+    expect(env.bridge.setSkipFile).toHaveBeenCalledWith(1, 'new.txt', true);
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
+    expect(rowFor('new.txt').classList.contains('skipped-file')).toBe(true);
+    const skippedBadge = badge('new.txt', 'Skipped');
+    expect(skippedBadge).toBeTruthy();
+    expect(text(skippedBadge)).toBe('⊘');
+  });
+
+  test('K2: a skipped row offers Include, and the reload restores its status', async () => {
+    const env = load({});
+    let skipped = true;
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockImplementation(async () => (skipped
+      ? statusesResponse([], [], { skippedPaths: ['a.txt'] })
+      : statusesResponse([{ path: 'a.txt', status: 'done' }])));
+    env.bridge.setSkipFile.mockImplementation(async (_id, _path, value) => {
+      skipped = value;
+      return ok({});
+    });
+    await openFiles(env);
+    expect(rowFor('a.txt').classList.contains('skipped-file')).toBe(true);
+
+    const menu = await openMenu('a.txt');
+    expect(text(menu)).toContain(INCLUDE);
+    await click(btnIn(menu, INCLUDE));
+
+    expect(env.bridge.setSkipFile).toHaveBeenCalledWith(1, 'a.txt', false);
+    expect(rowFor('a.txt').classList.contains('skipped-file')).toBe(false);
+    const doneBadge = badge('a.txt', 'Backed up');
+    expect(doneBadge).toBeTruthy();
+    expect(text(doneBadge)).toBe('✓');
+  });
+
+  test('K3: skip_limit_reached shows the limit toast and keeps the old state', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('new.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'new.txt', status: 'new' }]));
+    env.bridge.setSkipFile.mockResolvedValue(fail('skip_limit_reached'));
+    await openFiles(env);
+    const calls = env.bridge.localStatus.mock.calls.length;
+
+    const menu = await openMenu('new.txt');
+    await click(btnIn(menu, SKIP));
+
+    expect(env.toast.mock.calls).toContainEqual([LIMIT_TEXT, 'error']);
+    expect(env.toast.mock.calls).not.toContainEqual(['Could not save the skip setting.', 'error']);
+    expect(env.bridge.localStatus.mock.calls.length).toBe(calls);
+    expect(rowFor('new.txt').classList.contains('skipped-file')).toBe(false);
+    expect(badge('new.txt', 'Not backed up')).toBeTruthy();
+  });
+
+  test('K4: no menu on a neverBackedUp, link or directory row, and no skip item on a plain cloud row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('new.txt', { neverBackedUp: true }),
+      fileEntry('link', { link: true }),
+      { name: 'dir', relativePath: 'dir', isDirectory: true, size: 0, modified: 0 },
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [
+      { path: 'gone.txt', missing_since: 1, current: { size: 1, mtime_ms: 1 } },
+    ]));
+    await openFiles(env);
+
+    for (const name of ['new.txt', 'link', 'dir']) {
+      const menu = await openMenu(name);
+      expect(menu).toBeNull();
+      const stale = document.getElementById('file-context-menu');
+      if (stale) stale.remove();
+    }
+
+    const menu = await openMenu('gone.txt');
+    const shown = menu ? text(menu) : '';
+    expect(shown).not.toContain(SKIP);
+    expect(shown).not.toContain(INCLUDE);
+  });
+
+  test('K5: the metadata modal shows Skipped for a skipped file', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [], { skippedPaths: ['a.txt'] }));
+    await openFiles(env);
+
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    const modal = $('#metadata-modal');
+    const label = [...modal.querySelectorAll('dt')].find((dt) => text(dt) === 'Backup');
+    expect(label).toBeTruthy();
+    expect(text(label.nextElementSibling)).toBe('Skipped');
+  });
+
+  test('K6: a skipped cloud-only row offers Include and Delete, and shows Skipped', async () => {
+    const env = load({});
+    let skipped = true;
+    const cloudOnly = [{ path: 'gone/doc.pdf', missing_since: 1, current: { size: 12345, mtime_ms: 12 } }];
+    env.bridge.localStatus.mockImplementation(async () => statusesResponse([], cloudOnly, {
+      skippedPaths: skipped ? ['gone/doc.pdf'] : [],
+    }));
+    env.bridge.setSkipFile.mockImplementation(async (_id, _path, value) => {
+      skipped = value;
+      return ok({});
+    });
+    await openFiles(env);
+
+    const row = rowFor('doc.pdf');
+    expect(row.classList.contains('skipped-file')).toBe(true);
+    const menu = await openMenu('doc.pdf');
+    expect(text(menu)).toContain(INCLUDE);
+    expect(text(menu)).toContain('Delete cloud backup');
+    expect(text(menu)).not.toContain(SKIP);
+
+    await click(rowFor('doc.pdf').querySelector('.file-info-btn'));
+    const modalText = text($('#metadata-modal'));
+    expect(modalText).toContain('Skipped');
+    expect(modalText).not.toContain('Cloud only — not present locally');
+
+    const again = await openMenu('doc.pdf');
+    await click(btnIn(again, INCLUDE));
+    expect(env.bridge.setSkipFile).toHaveBeenCalledWith(1, 'gone/doc.pdf', false);
+  });
+
+  test('K7: Delete is offered on a skipped row, with the skip-aware confirm', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [], { skippedPaths: ['a.txt'] }));
+    env.routes['GET ' + FILE_URL] = () => http(404, { error: 'not found' });
+    await openFiles(env);
+
+    let menu = await openMenu('a.txt');
+    expect(text(menu)).toContain('Delete cloud backup');
+    await click(btnIn(menu, 'Delete cloud backup'));
+    expect(toasts(env)).toContain('Could not load the file details.');
+    expect(deletes(env)).toEqual([]);
+
+    env.routes['GET ' + FILE_URL] = () => http(200, details(null));
+    window.confirm.mockReturnValue(false);
+    menu = await openMenu('a.txt');
+    await click(btnIn(menu, 'Delete cloud backup'));
+    const confirmText = window.confirm.mock.calls[0][0];
+    expect(confirmText).toContain(SKIP_DELETE_WARNING);
+    expect(confirmText).not.toContain('will copy it again unless');
+
+    const plain = load({});
+    plain.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    plain.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    plain.routes['GET ' + FILE_URL] = () => http(200, details(null));
+    await openFiles(plain);
+    window.confirm.mockReturnValue(false);
+    const plainMenu = await openMenu('a.txt');
+    await click(btnIn(plainMenu, 'Delete cloud backup'));
+    const plainConfirm = window.confirm.mock.calls[0][0];
+    expect(plainConfirm).toContain(NORMAL_DELETE_WARNING);
+    expect(plainConfirm).not.toContain(SKIP_DELETE_WARNING);
+  });
+});
+
 describe('history on before_id paging', () => {
   const item = (i, extra) => ({
     path: 'docs/file-' + i + '.txt',
@@ -1737,59 +1942,43 @@ describe('history on before_id paging', () => {
 });
 
 describe('account and settings return to the open file view', () => {
-  async function openFilesThenAccount() {
+  const PANEL = {
+    Account: { open: () => window.Account.show('jane.doe'), scope: () => account() },
+    Settings: { open: () => window.Settings.show(), scope: () => $('#settings') },
+  };
+
+  /**
+   * Opens a panel from the file view or the dashboard, then clicks its Back
+   * button. Returns the spy on Files.show (from the file view) or Dashboard.show.
+   */
+  async function openPanelAndReturn({ panel, backLabel, filesOpen = false }) {
     const env = load({ signedIn: true, account: 'jane.doe' });
     const show = jest.fn();
-    const realShow = window.Files.show;
-    window.Files.show = show.mockImplementation((id, path) => realShow(id, path));
-    await window.Files.show(1, '/home/u/Docs');
+    if (filesOpen) {
+      const realShow = window.Files.show;
+      window.Files.show = show.mockImplementation((id, p) => realShow(id, p));
+      await window.Files.show(1, '/home/u/Docs');
+      await settle();
+      show.mockClear();
+    } else {
+      const realShow = window.Dashboard.show;
+      window.Dashboard.show = show.mockImplementation(() => realShow());
+    }
+    PANEL[panel].open();
     await settle();
-    show.mockClear();
-    window.Account.show('jane.doe');
-    await settle();
-    return { env, show };
+    await click(buttons(PANEL[panel].scope()).find((b) => text(b).includes(backLabel)));
+    return show;
   }
 
-  test('A1: Account Back returns to Files.show(current)', async () => {
-    const { show } = await openFilesThenAccount();
-    await click(buttons(account()).find((b) => text(b).includes('Back')));
-    expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
-  });
-
-  test('A1: Account Back goes to the dashboard when no file view is open', async () => {
-    const env = load({ signedIn: true, account: 'jane.doe' });
-    const show = jest.fn();
-    const realShow = window.Dashboard.show;
-    window.Dashboard.show = show.mockImplementation(() => realShow());
-    window.Account.show('jane.doe');
-    await settle();
-    await click(buttons(account()).find((b) => text(b).includes('Back')));
-    expect(show).toHaveBeenCalled();
-  });
-
-  test('S1: Settings Close returns to Files.show(current)', async () => {
-    const env = load({ signedIn: true, account: 'jane.doe' });
-    const show = jest.fn();
-    const realShow = window.Files.show;
-    window.Files.show = show.mockImplementation((id, path) => realShow(id, path));
-    await window.Files.show(1, '/home/u/Docs');
-    await settle();
-    show.mockClear();
-    window.Settings.show();
-    await settle();
-    await click(buttons($('#settings')).find((b) => text(b).includes('Back')));
-    expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
-  });
-
-  test('S1: Settings Close goes to the dashboard when no file view is open', async () => {
-    const env = load({ signedIn: true, account: 'jane.doe' });
-    const show = jest.fn();
-    const realShow = window.Dashboard.show;
-    window.Dashboard.show = show.mockImplementation(() => realShow());
-    window.Settings.show();
-    await settle();
-    await click(buttons($('#settings')).find((b) => text(b).includes('Back')));
-    expect(show).toHaveBeenCalled();
+  test.each([
+    ['A1: Account Back returns to Files.show(current)', 'Account', 'Back', true],
+    ['A1: Account Back goes to the dashboard when no file view is open', 'Account', 'Back', false],
+    ['S1: Settings Close returns to Files.show(current)', 'Settings', 'Back', true],
+    ['S1: Settings Close goes to the dashboard when no file view is open', 'Settings', 'Back', false],
+  ])('%s', async (_label, panel, backLabel, filesOpen) => {
+    const show = await openPanelAndReturn({ panel, backLabel, filesOpen });
+    if (filesOpen) expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
+    else expect(show).toHaveBeenCalled();
   });
 });
 

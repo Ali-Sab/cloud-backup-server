@@ -104,7 +104,8 @@ listens on `127.0.0.1` for the redirect and stops waiting after 5 minutes.
 
 The app keeps its files in the user data folder of Electron:
 
-- `config.json`: the server address and the folder links,
+- `config.json`: the server address and the folder links. A folder entry can hold a `skipped` list of
+  relative paths,
 - `token.bin`: the device token, encrypted with the OS key store. If no OS key store is available,
   the token is kept in memory only,
 - `index/`: the local index.

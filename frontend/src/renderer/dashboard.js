@@ -485,7 +485,7 @@ if (typeof module !== 'undefined') {
 
   // ---- Actions ------------------------------------------------------------
 
-  /** The picked directory path, or null. Handles the envelope and a plain string. */
+  /** The picked directory path, or null. */
   async function pickDirectory() {
     let picked;
     try {
@@ -494,7 +494,6 @@ if (typeof module !== 'undefined') {
       window.UI.toast('Could not open folder picker', 'error');
       return null;
     }
-    if (typeof picked === 'string') return picked || null;
     if (!picked || !picked.ok) {
       window.UI.toast('Could not open folder picker', 'error');
       return null;

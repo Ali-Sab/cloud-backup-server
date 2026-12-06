@@ -15,6 +15,7 @@ const scanner = require('../src/main/scanner');
 const { emptyIndex, loadIndex, saveIndex } = require('../src/main/index-cache');
 const { TransportError } = require('../src/main/errors');
 const { DEFAULT_PREVIEW_BYTES } = require('../src/main/engine');
+const { engineSummaryToast } = require('../src/renderer/files');
 
 const testLinks = onWindows ? test.skip : test;
 const testLocked = isRoot || onWindows ? test.skip : test;
@@ -835,6 +836,274 @@ describe('backupFolder', () => {
     h.hashFile.mockClear();
     await h.engine.backupFolder(ID);
     expect(h.hashedPaths()).toEqual(['a']);
+  });
+});
+
+describe('skipped files', () => {
+  /** Puts the skip list on the linked folder in the in-memory config. */
+  const skip = (h, paths) => {
+    h.config.folders[ID] = { localPath: h.root, skipped: paths };
+    return h;
+  };
+  const heldFor = (h, rel) => h.server.sentEntries().find((e) => e.path === rel);
+
+  test('E-skip-1: a skipped file is held with the server row, not hashed or uploaded', async () => {
+    const h = harnessWith({ 'a.txt': 'local content', 'b.txt': 'same' });
+    setMtime(path.join(h.root, 'a.txt'));
+    setMtime(path.join(h.root, 'b.txt'));
+    const serverA = h.server.addVersion('a.txt', 'server content');
+    h.server.addVersion('b.txt', 'same');
+    // A stale index entry must not supply the held hash.
+    const index = emptyIndex();
+    index.serverUrl = SERVER_URL;
+    index.root = h.root;
+    const stat = fs.statSync(path.join(h.root, 'a.txt'), { bigint: true });
+    index.entries['a.txt'] = {
+      size: Number(stat.size),
+      mtimeMs: Number(stat.mtimeMs),
+      ino: stat.ino.toString(),
+      sha256: sha256('index content'),
+    };
+    saveIndex(h.indexPath(), index);
+    skip(h, ['a.txt']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.hashedPaths()).toEqual(['b.txt']);
+    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.sentEntries().map((e) => e.path).sort()).toEqual(['a.txt', 'b.txt']);
+    expect(heldFor(h, 'a.txt')).toEqual({
+      path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+    });
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 0, unchanged: 1,
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+    // A complete run keeps the index entry of a skipped path (8b-3 step 6).
+    expect(h.indexKeys()).toContain('a.txt');
+  });
+
+  test('E-skip-2: a local change to a skipped file does not change the held hash', async () => {
+    const h = harnessWith({ 'a.txt': 'changed locally', 'b.txt': 'same' });
+    const serverA = h.server.addVersion('a.txt', 'server content');
+    h.server.addVersion('b.txt', 'same');
+    skip(h, ['a.txt']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.hashedPaths()).toEqual(['b.txt']);
+    expect(heldFor(h, 'a.txt')).toEqual({
+      path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+    });
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 0,
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+    expect(h.server.of('upload')).toHaveLength(0);
+  });
+
+  test('E-skip-3: a skipped file deleted locally is still sent from the server row', async () => {
+    const h = harnessWith({ 'a.txt': 'only' });
+    const serverA = h.server.addVersion('a.txt', 'only');
+    skip(h, ['a.txt']);
+    fs.rmSync(path.join(h.root, 'a.txt'));
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.sentEntries()).toEqual([{
+      path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+    }]);
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, missing: 0,
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+    expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+  });
+
+  test('E-skip-4: a skipped file moved to cloud only is still held', async () => {
+    const h = harnessWith({ 'a.txt': 'only' });
+    skip(h, ['a.txt']);
+    await expect(h.engine.moveToCloudOnly(ID, 'a.txt')).resolves.toEqual({ status: 'moved' });
+    expect(fs.existsSync(path.join(h.root, 'a.txt'))).toBe(false);
+    const uploads = h.server.of('upload').length;
+    const current = h.server.current('a.txt');
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.of('entries').at(-1).body.entries).toEqual([{
+      path: 'a.txt', sha256: current.sha256, size: current.size, mtime_ms: current.mtime_ms,
+    }]);
+    expect(h.server.of('upload')).toHaveLength(uploads);
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, missing: 0,
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+  });
+
+  test('E-skip-5: a moved-on-server version is listed again and never overwritten', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    h.server.addVersion('a.txt', 'v1');
+    skip(h, ['a.txt']);
+    await h.engine.backupFolder(ID);
+
+    const v2 = h.server.addVersion('a.txt', 'v2');
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.server.of('files')).toHaveLength(2);
+    expect(h.server.of('entries').at(-1).body.entries).toEqual([{
+      path: 'a.txt', sha256: v2.sha256, size: v2.size, mtime_ms: v2.mtime_ms,
+    }]);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    expect([...h.server.files.keys()]).toEqual(['a.txt']);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(summary).toMatchObject({ state: 'done', complete: true, uploaded: 0 });
+  });
+
+  test('E-skip-6: a skipped path with no live row sends no entry and still counts', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    skip(h, ['a.txt']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.server.of('entries')).toHaveLength(0);
+    expect(h.server.sentEntries()).toEqual([]);
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, errors: [],
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+    expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+  });
+
+  test('E-skip-7: a failed skip list stops the run before any scan or finish', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    h.server.addVersion('a.txt', 'local');
+    skip(h, ['a.txt']);
+    h.server.on('files', () => reply(500, { error: 'server_error' }));
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'server_unavailable', complete: false });
+    expect(h.server.of('scans')).toHaveLength(0);
+    expect(h.server.of('finish')).toHaveLength(0);
+  });
+
+  test('E-skip-8: localStatus reports the paths, does not hash them and leaves statuses out', async () => {
+    const h = harnessWith({ 'a.txt': 'local a', 'b.txt': 'local b' });
+    h.server.addVersion('a.txt', 'local a');
+    skip(h, ['a.txt']);
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.skippedPaths).toEqual(['a.txt']);
+    expect(result.skippedPaths).not.toBe(h.config.folders[ID].skipped);
+    expect(h.hashedPaths()).toEqual(['b.txt']);
+    expect(Object.hasOwn(result.statuses, 'a.txt')).toBe(false);
+    expect(result.statuses['b.txt']).toBe('new');
+  });
+
+  test('E-skip-9: a scanner error for a skipped path is dropped and keeps the run complete', async () => {
+    const h = harnessWith({ 'a.txt': 'local a', 'b.txt': 'b' });
+    skip(h, ['a.txt']);
+    // The scanner marks the whole scan incomplete for the skipped path's own error.
+    h.scanFolder.mockImplementation(async (root, options) => {
+      const real = await scanner.scanFolder(root, options);
+      return { ...real, complete: false, errors: [...real.errors, { path: 'a.txt', code: 'read_failed' }] };
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, errors: [],
+      skipped: [{ path: 'a.txt', reason: 'user' }],
+    });
+    expect(summary.errors.some((e) => e.path === 'a.txt')).toBe(false);
+    expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+  });
+
+  test('E-skip-14: a non-skipped scan error keeps the run incomplete and stays in the summary', async () => {
+    const h = harnessWith({ 'a.txt': 'a', 'bad.txt': 'b' });
+    skip(h, ['a.txt']);
+    // Both errors mark the scan incomplete: one is the skip's own, one is genuine.
+    h.scanFolder.mockImplementation(async (root, options) => {
+      const real = await scanner.scanFolder(root, options);
+      return {
+        ...real,
+        complete: false,
+        errors: [
+          ...real.errors,
+          { path: 'a.txt', code: 'read_failed' },
+          { path: 'bad.txt', code: 'read_failed' },
+        ],
+      };
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'done', complete: false });
+    expect(summary.errors.map((e) => e.path)).toContain('bad.txt');
+    expect(summary.errors.map((e) => e.path)).not.toContain('a.txt');
+    expect(h.server.of('finish')[0].body).toEqual({ complete: false });
+  });
+
+  testLinks('E-skip-13: a skipped path the scanner also skips is counted once', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    fs.symlinkSync(path.join(h.root, 'a.txt'), path.join(h.root, 'link'));
+    skip(h, ['link']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary.skipped.filter((s) => s.path === 'link')).toHaveLength(1);
+    expect(engineSummaryToast(summary).message).toContain('1 skipped');
+  });
+
+  test('E-skip-10: a folder with only skipped files has no folder_empty warning', async () => {
+    const h = harnessWith({ 'only.txt': 'only' });
+    const serverOnly = h.server.addVersion('only.txt', 'only');
+    h.server.folderStats = { file_count: 1, missing_count: 0 };
+    skip(h, ['only.txt']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'done', complete: true, uploaded: 0 });
+    expect(summary.warning).toBeUndefined();
+    expect(heldFor(h, 'only.txt')).toEqual({
+      path: 'only.txt', sha256: serverOnly.sha256, size: serverOnly.size, mtime_ms: serverOnly.mtime_ms,
+    });
+  });
+
+  test('E-skip-11: single-file actions still work on a skipped path', async () => {
+    const h = harnessWith({ 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'local c' });
+    skip(h, ['a.txt', 'b.txt', 'c.txt']);
+    const serverC = h.server.addVersion('c.txt', 'server c');
+
+    await expect(h.engine.backupFile(ID, 'a.txt')).resolves.toMatchObject({ status: 'uploaded' });
+    await expect(h.engine.moveToCloudOnly(ID, 'b.txt')).resolves.toEqual({ status: 'moved' });
+    await expect(h.engine.restore({ folderId: ID, path: 'c.txt', versionId: serverC.id }))
+      .resolves.toMatchObject({ status: 'restored' });
+    expect(read(h.root, 'c.txt')).toBe('server c');
+    expect(fs.existsSync(path.join(h.root, 'b.txt'))).toBe(false);
+  });
+
+  test.each([
+    ['a string', 'a.txt'],
+    ['a number', 42],
+    ['an object', {}],
+    ['an array with no strings', [5, null]],
+  ])('E-skip-12: an invalid skipped value (%s) is ignored', async (_label, value) => {
+    const h = harnessWith({ 'a.txt': 'a', 'b.txt': 'b' });
+    h.config.folders[ID] = { localPath: h.root, skipped: value };
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.hashedPaths()).toEqual(['a.txt', 'b.txt']);
+    expect(h.server.sentEntries().map((e) => e.path).sort()).toEqual(['a.txt', 'b.txt']);
+    expect(summary).toMatchObject({ state: 'done', complete: true, uploaded: 2, skipped: [] });
   });
 });
 

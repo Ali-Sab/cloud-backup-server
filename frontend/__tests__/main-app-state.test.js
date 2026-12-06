@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createAppState } = require('../src/main/app-state');
+const { loadConfig, MAX_SKIPPED_PER_FOLDER } = require('../src/main/config');
 const { createTokenStore } = require('../src/main/token-store');
 const { SignInError } = require('../src/main/signin');
 const { makeTmp, cleanupTmp, write, delay, deferred } = require('./helpers/tmp');
@@ -741,6 +742,105 @@ describe('folder links', () => {
     const env = linked();
     expect(thrown(() => env.state.unlinkFolder(id))).toMatchObject(appError('invalid_argument'));
     expect(env.state.getFolderLinks()).toEqual({ 7: env.docs });
+  });
+});
+
+describe('S14: setSkipped', () => {
+  function withSkipped(paths) {
+    const docs = makeTmp();
+    const env = setup({ config: config({ folders: { 7: { localPath: docs, skipped: paths } } }) });
+    env.docs = docs;
+    return env;
+  }
+
+  const savedFolder = (env, id = '7') => env.readConfig().folders[id];
+
+  test('S14: bad ids and a non-boolean flag are invalid_argument with no commit', () => {
+    const env = withSkipped(['a.txt']);
+    const before = fs.readFileSync(env.configPath, 'utf8');
+    for (const id of [0, -1, 1.5, '01', 'a', '__proto__', null, undefined]) {
+      expect(thrown(() => env.state.setSkipped(id, 'a.txt', true)))
+        .toMatchObject(appError('invalid_argument'));
+    }
+    for (const flag of [1, 'true', undefined, null, {}]) {
+      expect(thrown(() => env.state.setSkipped(7, 'a.txt', flag)))
+        .toMatchObject(appError('invalid_argument'));
+    }
+    // A rejected call neither commits nor rewrites the file.
+    expect(savedFolder(env)).toEqual({ localPath: env.docs, skipped: ['a.txt'] });
+    expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
+  });
+
+  test('S14: validation order is config, id/flag, link, path, then the limit', () => {
+    const broken = setup({ config: '{"serverUrl":' });
+    expect(thrown(() => broken.state.setSkipped(0, '../x', 1)))
+      .toMatchObject(appError('config_unreadable'));
+
+    const env = withSkipped(Array.from({ length: MAX_SKIPPED_PER_FOLDER }, (_, i) => `f${i}.txt`));
+    expect(thrown(() => env.state.setSkipped(8, '../x', 1)))
+      .toMatchObject(appError('invalid_argument'));
+    expect(thrown(() => env.state.setSkipped(8, '../x', true)))
+      .toMatchObject(appError('not_linked'));
+    expect(thrown(() => env.state.setSkipped(7, '../x', true)))
+      .toMatchObject(appError('unsupported_path'));
+    expect(thrown(() => env.state.setSkipped(7, 'new.txt', true)))
+      .toMatchObject(appError('skip_limit_reached'));
+    expect(thrown(() => env.state.setSkipped(7, 'a\\b', true)))
+      .toMatchObject(appError('unsupported_path'));
+  });
+
+  test('S14: at exactly the limit an existing path is still a no-op', () => {
+    const paths = Array.from({ length: MAX_SKIPPED_PER_FOLDER }, (_, i) => `f${i}.txt`);
+    const env = withSkipped(paths);
+    expect(env.state.setSkipped(7, paths[0], true)).toEqual({});
+    expect(savedFolder(env).skipped).toEqual(paths);
+    expect(thrown(() => env.state.setSkipped(7, 'one-more.txt', true)))
+      .toMatchObject(appError('skip_limit_reached'));
+  });
+
+  test('S14: adding an existing path and removing a missing path commit unchanged lists', () => {
+    const env = withSkipped(['a.txt']);
+    expect(env.state.setSkipped(7, 'a.txt', true)).toEqual({});
+    expect(savedFolder(env)).toEqual({ localPath: env.docs, skipped: ['a.txt'] });
+    expect(env.state.setSkipped(7, 'missing.txt', false)).toEqual({});
+    expect(savedFolder(env)).toEqual({ localPath: env.docs, skipped: ['a.txt'] });
+    expect(loadConfig(env.configPath).folders['7']).toEqual({ localPath: env.docs, skipped: ['a.txt'] });
+  });
+
+  test('S14: removing the last path omits the skipped key', () => {
+    const env = withSkipped(['a.txt']);
+    expect(env.state.setSkipped(7, 'a.txt', false)).toEqual({});
+    expect(savedFolder(env)).toEqual({ localPath: env.docs });
+    expect(Object.hasOwn(savedFolder(env), 'skipped')).toBe(false);
+  });
+
+  test('S14: the saved list is loaded again by loadConfig', () => {
+    const env = withSkipped([]);
+    expect(env.state.setSkipped(7, 'a/b.txt', true)).toEqual({});
+    expect(env.state.setSkipped(7, 'c d.txt', true)).toEqual({});
+    expect(loadConfig(env.configPath).folders['7']).toEqual({
+      localPath: env.docs, skipped: ['a/b.txt', 'c d.txt'],
+    });
+  });
+
+  test('S14: unlink clears the list and a relink of the same id starts empty', () => {
+    const env = withSkipped(['a.txt']);
+    env.state.unlinkFolder(7);
+    expect(env.readConfig().folders).toEqual({});
+
+    env.real.set('tok');
+    env.state.approvePath(env.docs, env.state.getSelectionEpoch());
+    env.state.linkFolder(7, env.docs);
+    expect(savedFolder(env)).toEqual({ localPath: env.docs });
+    expect(Object.hasOwn(savedFolder(env), 'skipped')).toBe(false);
+  });
+
+  test('S14: config_unreadable refuses with no commit', () => {
+    const env = setup({ config: '{"serverUrl":"https://backup.example",' });
+    const before = fs.readFileSync(env.configPath, 'utf8');
+    expect(thrown(() => env.state.setSkipped(7, 'a.txt', true)))
+      .toMatchObject(appError('config_unreadable'));
+    expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
   });
 });
 

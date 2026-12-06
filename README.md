@@ -91,6 +91,8 @@ version. The web page comes in a later update.
   unlinks folders on this PC.
 - **Folders:** after sign-out, an expired sign-in or an account change, a folder must be picked
   again before it can be linked.
+- **Skip files:** right-click a file and choose `Skip this file in backups` to keep it out of folder
+  backups. Choose `Include in backups` to add it again. A skipped file shows a `⊘` marker in the list.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Settings saved by an
   earlier version return to their defaults once.
 - To run a program or script, use the file manager.

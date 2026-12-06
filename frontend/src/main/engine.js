@@ -41,9 +41,13 @@ function newSummary() {
   };
 }
 
+function baseEntry(h) {
+  return { path: h.path, sha256: h.sha256, size: h.size, mtime_ms: h.mtimeMs };
+}
+
 // Clears any pending restore that does not match the sha that is sent.
 function entryBody(index, h) {
-  const entry = { path: h.path, sha256: h.sha256, size: h.size, mtime_ms: h.mtimeMs };
+  const entry = baseEntry(h);
   const pending = index.pendingRestore[h.path];
   if (pending) {
     if (pending.sha256 === h.sha256) entry.restored_from_version_id = pending.versionId;
@@ -220,6 +224,14 @@ class BackupEngine {
     const serverUrl = config && typeof config.serverUrl === 'string' ? config.serverUrl : '';
     if (root === '' || serverUrl === '') return null;
     return { serverUrl, root };
+  }
+
+  // The folder's skip list, with any non-string entry dropped.
+  _skipSet(id) {
+    const config = this.getConfig();
+    const folder = config && config.folders ? config.folders[String(id)] : undefined;
+    return new Set(Array.isArray(folder && folder.skipped)
+      ? folder.skipped.filter((p) => typeof p === 'string') : []);
   }
 
   _linkOrThrow(id) {
@@ -400,6 +412,7 @@ class BackupEngine {
       id, link, summary: newSummary(), index: null, hashed: [], total: 0, complete: false,
       state: null, saveDue: false, uploads: [], uploadDone: 0, scanId: null, stop: null,
       failStreak: 0, inBin: new Set(), retryAfterMs: undefined,
+      skip: this._skipSet(id), held: [],
     };
     try {
       await this._runFolder(run);
@@ -423,14 +436,18 @@ class BackupEngine {
     const { id, link, summary } = run;
     this.emit({ folderId: id, phase: 'scanning', done: 0, total: 0 });
     const scan = await this.scanFolder(link.root, { fs: this.fs });
-    summary.errors = scan.errors.slice();
+    // A skipped path's read failure is the run's choice to ignore.
+    summary.errors = scan.errors.filter((e) => !run.skip.has(e.path));
     summary.skipped = scan.skipped.slice();
     if (!scan.rootOk) {
       this.emit({ folderId: id, phase: 'unavailable', done: 0, total: 0 });
       run.state = 'unavailable';
       return;
     }
-    run.complete = scan.complete;
+    // A skipped path's scan error is already ignored; only other errors mark the run incomplete.
+    // A scanner that reports an incomplete scan without an error stays incomplete too.
+    run.complete = scan.complete
+      || (scan.errors.length > 0 && scan.errors.every((e) => run.skip.has(e.path)));
     run.total = scan.entries.length;
     run.index = this._indexFor(id, link);
     run.saveDue = true;
@@ -444,6 +461,7 @@ class BackupEngine {
     for (const e of entries) {
       done++;
       this.emit({ folderId: id, phase: 'hashing', done, total: entries.length });
+      if (run.skip.has(e.path)) continue;
       const c = confine(link.root, e.path, { platform: this.platform });
       if (c.error) {
         summary.errors.push({ path: e.path, code: c.error });
@@ -478,7 +496,26 @@ class BackupEngine {
       const probe = await this._probe(id, run.link);
       throw probe || new EngineError('server_unavailable');
     }
-    if (run.hashed.length === 0 && run.complete && (folder.file_count || 0) - (folder.missing_count || 0) > 0) {
+
+    // Held entries carry the server's own live row, never a local or index sha.
+    // A path without a live row gets no entry: an entry could un-bin or revert it.
+    if (run.skip.size > 0) {
+      const remote = await this._listAllFiles(id);
+      const live = new Map(remote.map((f) => [f.path, f]));
+      run.held = [];
+      for (const p of run.skip) {
+        if (!summary.skipped.some((s) => s.path === p)) summary.skipped.push({ path: p, reason: 'user' });
+        const cur = live.get(p);
+        if (cur && cur.current) {
+          run.held.push({
+            path: p, sha256: cur.current.sha256, size: cur.current.size, mtimeMs: cur.current.mtime_ms,
+          });
+        }
+      }
+    }
+
+    if (run.hashed.length === 0 && run.held.length === 0 && run.complete
+      && (folder.file_count || 0) - (folder.missing_count || 0) > 0) {
       run.complete = false;
       summary.warning = 'folder_empty';
     }
@@ -514,9 +551,11 @@ class BackupEngine {
 
   async _sendBatches(run) {
     const { id, summary, index } = run;
-    for (let start = 0; start < run.hashed.length; start += BATCH_SIZE) {
-      const batch = run.hashed.slice(start, start + BATCH_SIZE);
-      const entries = batch.map((h) => entryBody(index, h));
+    const all = run.hashed.concat(run.held);
+    for (let start = 0; start < all.length; start += BATCH_SIZE) {
+      const batch = all.slice(start, start + BATCH_SIZE);
+      // A held entry is exactly the server's own row: no restore marker is added.
+      const entries = batch.map((h) => (run.skip.has(h.path) ? baseEntry(h) : entryBody(index, h)));
       const byPath = new Map(batch.map((h) => [h.path, h]));
       const url = this._url(id, `scans/${run.scanId}/entries`);
       this._checkLink(id, run.link);
@@ -525,6 +564,7 @@ class BackupEngine {
         return this.transport.json('POST', url, { entries });
       }, 200, (b) => validResults(b, byPath), 'server_unavailable', run.link);
       for (const r of body.results) {
+        if (run.skip.has(r.path)) continue;
         const h = byPath.get(r.path);
         if (r.status === 'upload') {
           run.uploads.push({ h, inBin: r.in_bin });
@@ -549,6 +589,8 @@ class BackupEngine {
     // Only a complete, finished scan may drop entries. Otherwise a missing file may just be unscanned.
     if (run.state === 'done' && run.complete) {
       const present = new Set(run.hashed.map((h) => h.path));
+      // A skipped path with an index entry keeps it: nothing else may drop it.
+      for (const p of run.skip) if (index.entries[p]) present.add(p);
       for (const key of Object.keys(index.entries)) {
         if (!present.has(key)) delete index.entries[key];
       }
@@ -583,10 +625,13 @@ class BackupEngine {
   async _localStatusUnlocked(id) {
     const link = this._linkOrThrow(id);
     const scan = await this.scanFolder(link.root, { fs: this.fs });
-    if (!scan.rootOk) return { rootOk: false, complete: false, statuses: {}, cloudOnly: [] };
+    if (!scan.rootOk) {
+      return { rootOk: false, complete: false, statuses: {}, cloudOnly: [], skippedPaths: [...this._skipSet(id)] };
+    }
 
     const remote = await this._listAllFiles(id);
     const serverBy = new Map(remote.map((f) => [f.path, f]));
+    const skip = this._skipSet(id);
     const index = this._indexFor(id, link);
     // Null prototype, so a file named like an Object property gets its own key.
     const statuses = Object.create(null);
@@ -594,6 +639,7 @@ class BackupEngine {
     let indexChanged = false;
 
     for (const e of scan.entries) {
+      if (skip.has(e.path)) continue;
       const c = confine(link.root, e.path, { platform: this.platform });
       if (c.error) {
         complete = false;
@@ -627,7 +673,7 @@ class BackupEngine {
       && !f.path.split('/').some(isIgnoredName)
       && !isUnder(f.path, blocked));
 
-    return { rootOk: true, complete, statuses, cloudOnly };
+    return { rootOk: true, complete, statuses, cloudOnly, skippedPaths: [...skip] };
   }
 }
 

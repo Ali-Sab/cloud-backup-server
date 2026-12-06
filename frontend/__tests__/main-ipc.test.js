@@ -121,6 +121,7 @@ function makeDeps() {
     linkFolder: jest.fn(),
     unlinkFolder: jest.fn(),
     getFolderLinks: jest.fn(() => ({ 7: '/data' })),
+    setSkipped: jest.fn(() => ({})),
   };
   const localFiles = {
     readDirectory: jest.fn(async () => ({ entries: [], complete: true, errors: [] })),
@@ -264,6 +265,44 @@ describe('createHandlers', () => {
       cloudOnly,
     });
     expect(t.engine.localStatus).toHaveBeenCalledWith(7);
+  });
+
+  test('N6: local status carries skippedPaths through', async () => {
+    const t = setup();
+    t.engine.localStatus.mockResolvedValue({
+      rootOk: true, complete: true, statuses: {}, cloudOnly: [], skippedPaths: ['a/b.txt', 'c.txt'],
+    });
+    await expect(t.call('localStatus', 7)).resolves.toEqual({
+      rootOk: true, complete: true, statuses: [], cloudOnly: [], skippedPaths: ['a/b.txt', 'c.txt'],
+    });
+  });
+
+  test('N9: setSkipFile passes all three arguments through unchanged', async () => {
+    const t = setup();
+    await expect(t.invoke('setSkipFile', 7, 'a/b.txt', true)).resolves.toStrictEqual({ ok: true, data: {} });
+    expect(t.appState.setSkipped.mock.calls[0]).toEqual([7, 'a/b.txt', true]);
+    for (const value of [1, 'true', undefined]) {
+      await t.call('setSkipFile', 7, 'a/b.txt', value);
+    }
+    expect(t.appState.setSkipped.mock.calls).toEqual([
+      [7, 'a/b.txt', true],
+      [7, 'a/b.txt', 1],
+      [7, 'a/b.txt', 'true'],
+      [7, 'a/b.txt', undefined],
+    ]);
+  });
+
+  test('N9: a non-boolean flag is not coerced before app-state rejects it', async () => {
+    const t = setup();
+    t.appState.setSkipped.mockImplementation((folderId, relPath, skipped) => {
+      if (typeof skipped !== 'boolean') throw new AppError('invalid_argument');
+      return {};
+    });
+    for (const value of [1, 'true', undefined]) {
+      await expect(t.invoke('setSkipFile', 7, 'a/b.txt', value))
+        .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
+    }
+    expect(t.appState.setSkipped.mock.calls.map((call) => call[2])).toEqual([1, 'true', undefined]);
   });
 
   test('N7: the chosen folder is approved and returned', async () => {

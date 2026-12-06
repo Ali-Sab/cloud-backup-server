@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   linkFolder: invoke('folders:link', 2),
   unlinkFolder: invoke('folders:unlink', 1),
   getFolderLinks: invoke('folders:links', 0),
+  setSkipFile: invoke('folders:skip', 3),
   readDirectory: invoke('local:read-directory', 1),
   watchDirectory: invoke('local:watch', 1),
   unwatchDirectory: invoke('local:unwatch', 0),

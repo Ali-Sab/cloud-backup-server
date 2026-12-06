@@ -5,7 +5,7 @@
  *   window.electronAPI  (readDirectory, watchDirectory, unwatchDirectory,
  *                        onDirectoryChange, onBackupProgress, openFile,
  *                        readFilePreview, readServerPreview, restoreVersion,
- *                        moveToCloudOnly, backupFolder, localStatus)
+ *                        moveToCloudOnly, backupFolder, localStatus, setSkipFile)
  *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
  *   window.Dashboard    (show)
  *   window.UI           (toast)
@@ -219,6 +219,8 @@ function actionErrorText(code) {
       return 'Could not reach the server. Try again later.';
     case 'unsupported_path':
       return 'This file is not backed up by this app.';
+    case 'skip_limit_reached':
+      return 'Too many skipped files in this folder. Include some first.';
     case 'signed_out':
       return null;
     default:
@@ -327,6 +329,9 @@ if (typeof module !== 'undefined') {
   // Server files that exist in the cloud but not locally, keyed by relativePath.
   const cloudOnlyFiles = new Map();
 
+  // Relative paths the user chose to keep out of folder backups.
+  const skippedFiles = new Set();
+
   // Listing completeness for the incomplete banner.
   let _listingComplete = true;
   let _statusComplete = true;
@@ -403,6 +408,7 @@ if (typeof module !== 'undefined') {
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
+    skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
     _sortDir = 'asc';
@@ -459,6 +465,7 @@ if (typeof module !== 'undefined') {
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
+    skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
     _sortDir = 'asc';
@@ -675,6 +682,8 @@ if (typeof module !== 'undefined') {
     for (const s of (data.statuses || [])) uploadStatus.set(s.path, s.status);
     cloudOnlyFiles.clear();
     for (const f of (data.cloudOnly || [])) cloudOnlyFiles.set(f.path, f);
+    skippedFiles.clear();
+    for (const p of (data.skippedPaths || [])) skippedFiles.add(p);
     _statusComplete = !(data.complete === false);
     renderView();
   }
@@ -982,11 +991,13 @@ if (typeof module !== 'undefined') {
     const isCloudOnly = Boolean(entry && entry.isCloudOnly);
     const isLink = Boolean(entry && entry.link === true);
     const neverBackedUp = Boolean(entry && entry.neverBackedUp === true);
+    const skipped = skippedFiles.has(relPath);
     const status = uploadStatus.get(relPath);
     const li = make('li', undefined, {
       class: 'file-item'
         + (isCloudOnly ? ' cloud-only' : '')
-        + (status === 'outdated' ? ' outdated-file' : ''),
+        + (status === 'outdated' ? ' outdated-file' : '')
+        + (skipped ? ' skipped-file' : ''),
     });
 
     li.appendChild(make('span', isLink ? '🔗' : fileTypeIcon(name), { class: 'file-icon' }));
@@ -1035,7 +1046,11 @@ if (typeof module !== 'undefined') {
       li.appendChild(delBtn);
     } else if (!isLink) {
       const statusEl = make('span');
-      if (status === 'done') {
+      if (skipped) {
+        statusEl.className = 'backup-status skipped';
+        statusEl.textContent = '⊘';
+        statusEl.setAttribute('aria-label', 'Skipped');
+      } else if (status === 'done') {
         statusEl.className = 'backup-status done';
         statusEl.textContent = '✓';
         statusEl.setAttribute('aria-label', 'Backed up');
@@ -1069,8 +1084,8 @@ if (typeof module !== 'undefined') {
       li.appendChild(buildPreviewButton(entry));
     }
 
-    if (!isCloudOnly && !isLink && !neverBackedUp
-      && (status === 'done' || status === 'outdated')) {
+    const hasMenu = entry && (isCloudOnly ? skipped : (!isLink && !neverBackedUp));
+    if (hasMenu) {
       li.addEventListener('contextmenu', function (e) {
         e.preventDefault();
         showFileContextMenu(e.clientX, e.clientY, entry);
@@ -1096,14 +1111,29 @@ if (typeof module !== 'undefined') {
       document.removeEventListener('keydown', dismissKey, true);
     }
 
-    const delItem = make('button', 'Delete cloud backup', {
-      class: 'context-menu-item context-menu-item--danger',
-    });
-    delItem.addEventListener('click', function () {
-      closeMenu();
-      deleteCloudBackup(entry.relativePath);
-    });
-    menu.appendChild(delItem);
+    const relPath = entry.relativePath;
+    const skipped = skippedFiles.has(relPath);
+    const status = uploadStatus.get(relPath);
+
+    if (!entry.isCloudOnly || skipped) {
+      const skipItem = make('button', skipped ? 'Include in backups' : 'Skip this file in backups');
+      skipItem.addEventListener('click', function () {
+        closeMenu();
+        toggleSkip(relPath, !skipped);
+      });
+      menu.appendChild(skipItem);
+    }
+
+    if (entry.isCloudOnly || skipped || status === 'done' || status === 'outdated') {
+      const delItem = make('button', 'Delete cloud backup', {
+        class: 'context-menu-item context-menu-item--danger',
+      });
+      delItem.addEventListener('click', function () {
+        closeMenu();
+        deleteCloudBackup(relPath);
+      });
+      menu.appendChild(delItem);
+    }
 
     document.body.appendChild(menu);
 
@@ -1119,6 +1149,28 @@ if (typeof module !== 'undefined') {
     }
     document.addEventListener('mousedown', dismiss, true);
     document.addEventListener('keydown', dismissKey, true);
+  }
+
+  // Saves the skip setting, then reloads the statuses so the rows reflect it.
+  async function toggleSkip(relPath, skipped) {
+    if (!currentFolderId) return;
+    let r;
+    try {
+      r = await electronAPI.setSkipFile(currentFolderId, relPath, skipped);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') {
+        window.Auth.checkSession();
+      } else {
+        const text = code === 'skip_limit_reached' ? actionErrorText(code) : null;
+        window.UI.toast(text || 'Could not save the skip setting.', 'error');
+      }
+      return;
+    }
+    await loadBackupStatuses();
   }
 
   // ---- Open a local file --------------------------------------------------
@@ -1230,8 +1282,13 @@ if (typeof module !== 'undefined') {
 
     let msg = 'Move "' + name + '" and all its versions to the server bin? It is kept for 90 days.';
     if (details.file && details.file.missing_since === null) {
-      msg += ' This file was on a computer at the last backup. The next backup will copy it '
-        + 'again unless you delete it there too.';
+      if (skippedFiles.has(relativePath)) {
+        msg += ' This file is skipped in backups on this PC, so the next backup from this PC '
+          + 'will not copy it again.';
+      } else {
+        msg += ' This file was on a computer at the last backup. The next backup will copy it '
+          + 'again unless you delete it there too.';
+      }
     }
     if (!window.confirm(msg)) return;
 
@@ -1292,7 +1349,8 @@ if (typeof module !== 'undefined') {
     if (entry.created && entry.created > 0) rows.push(['Created', formatDate(entry.created)]);
 
     if (!entry.isDirectory) {
-      if (entry.isCloudOnly) rows.push(['Backup', 'Cloud only — not present locally']);
+      if (skippedFiles.has(entry.relativePath)) rows.push(['Backup', 'Skipped']);
+      else if (entry.isCloudOnly) rows.push(['Backup', 'Cloud only — not present locally']);
       else if (entry.neverBackedUp) rows.push(['Backup', 'Not backed up']);
       else rows.push(['Backup', formatBackupStatusLabel(uploadStatus.get(entry.relativePath))]);
     }

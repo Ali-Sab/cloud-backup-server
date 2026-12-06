@@ -21,6 +21,7 @@ const CHANNELS = Object.freeze({
   linkFolder: 'folders:link',
   unlinkFolder: 'folders:unlink',
   getFolderLinks: 'folders:links',
+  setSkipFile: 'folders:skip',
   readDirectory: 'local:read-directory',
   watchDirectory: 'local:watch',
   unwatchDirectory: 'local:unwatch',
@@ -166,6 +167,9 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
     },
 
     [CHANNELS.getFolderLinks]: async () => ({ links: appState.getFolderLinks() }),
+
+    [CHANNELS.setSkipFile]: async (folderId, relPath, skipped) =>
+      appState.setSkipped(folderId, relPath, skipped),
 
     [CHANNELS.readDirectory]: async (folderId) => localFiles.readDirectory(folderId),
 

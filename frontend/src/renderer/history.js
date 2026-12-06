@@ -7,11 +7,18 @@
   const PAGE_SIZE = 50;
 
   let _folderId = 0;   // 0 = all folders
-  let _offset   = 0;
+  let _beforeId = null;
   let _loading  = false;
   let _hasMore  = true;
   let _folders  = [];  // [{ id, name }] cached for the filter dropdown
   let _returnTo = null; // 'dashboard' | 'files'
+
+  function make(tag, text, attrs) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
+    return node;
+  }
 
   // ---- Public -----------------------------------------------------------------
 
@@ -26,7 +33,7 @@
     const el = document.getElementById('history');
     el.classList.remove('hidden');
     _folderId = 0;
-    _offset   = 0;
+    _beforeId = null;
     _hasMore  = true;
     _render(el);
     _loadFolders().then(function () { _loadPage(true); });
@@ -34,7 +41,7 @@
 
   function hide() {
     document.getElementById('history').classList.add('hidden');
-    document.getElementById('history').innerHTML = '';
+    document.getElementById('history').textContent = '';
     if (_returnTo === 'files') {
       const cur = window.Files.getCurrent();
       window.Files.show(cur.folderId, cur.folderPath);
@@ -49,33 +56,47 @@
 
   function _render(el) {
     el.className = 'app-view history-view';
-    el.innerHTML = `
-      <div class="card history-card">
-        <div class="view-header history-header">
-          <button id="history-back-btn" class="view-back-btn">← Back</button>
-          <h2 class="view-title history-title">Activity Log</h2>
-          <select id="history-folder-filter" class="history-folder-filter" aria-label="Filter by folder">
-            <option value="0">All folders</option>
-          </select>
-        </div>
-        <ul id="history-list" class="history-list"></ul>
-        <div id="history-load-more-wrap" class="history-load-more-wrap hidden">
-          <button id="history-load-more-btn" class="history-load-more-btn">Load more</button>
-        </div>
-      </div>
-    `;
+    el.textContent = '';
 
-    document.getElementById('history-back-btn').addEventListener('click', hide);
-    document.getElementById('history-folder-filter').addEventListener('change', function (e) {
+    const card = make('div', undefined, { class: 'card history-card' });
+
+    const header = make('div', undefined, { class: 'view-header history-header' });
+    const backBtn = make('button', '← Back', {
+      id: 'history-back-btn', class: 'view-back-btn',
+    });
+    backBtn.addEventListener('click', hide);
+    header.appendChild(backBtn);
+    header.appendChild(make('h2', 'Activity Log', { class: 'view-title history-title' }));
+
+    const filter = make('select', undefined, {
+      id: 'history-folder-filter', class: 'history-folder-filter',
+    });
+    filter.setAttribute('aria-label', 'Filter by folder');
+    filter.appendChild(make('option', 'All folders', { value: '0' }));
+    filter.addEventListener('change', function (e) {
       _folderId = Number(e.target.value);
-      _offset   = 0;
+      _beforeId = null;
       _hasMore  = true;
-      document.getElementById('history-list').innerHTML = '';
+      document.getElementById('history-list').textContent = '';
       _loadPage(true);
     });
-    document.getElementById('history-load-more-btn').addEventListener('click', function () {
-      _loadPage(false);
+    header.appendChild(filter);
+
+    const list = make('ul', undefined, { id: 'history-list', class: 'history-list' });
+
+    const moreWrap = make('div', undefined, {
+      id: 'history-load-more-wrap', class: 'history-load-more-wrap hidden',
     });
+    const moreBtn = make('button', 'Load more', {
+      id: 'history-load-more-btn', class: 'history-load-more-btn',
+    });
+    moreBtn.addEventListener('click', function () { _loadPage(false); });
+    moreWrap.appendChild(moreBtn);
+
+    card.appendChild(header);
+    card.appendChild(list);
+    card.appendChild(moreWrap);
+    el.appendChild(card);
 
     _renderSkeletons();
   }
@@ -83,13 +104,15 @@
   function _renderSkeletons() {
     const ul = document.getElementById('history-list');
     if (!ul) return;
-    ul.innerHTML = '';
+    ul.textContent = '';
+    const widths = [55, 70, 60, 80, 50, 65, 72, 45];
     for (let i = 0; i < 8; i++) {
-      const li = document.createElement('li');
-      li.className = 'history-item skeleton-row';
-      li.innerHTML = '<span class="skeleton skeleton-icon"></span>' +
-        '<span class="skeleton skeleton-line" style="max-width:' + [55,70,60,80,50,65,72,45][i] + '%"></span>' +
-        '<span class="skeleton skeleton-short skeleton-right"></span>';
+      const li = make('li', undefined, { class: 'history-item skeleton-row' });
+      li.appendChild(make('span', undefined, { class: 'skeleton skeleton-icon' }));
+      const line = make('span', undefined, { class: 'skeleton skeleton-line' });
+      line.style.maxWidth = widths[i] + '%';
+      li.appendChild(line);
+      li.appendChild(make('span', undefined, { class: 'skeleton skeleton-short skeleton-right' }));
       ul.appendChild(li);
     }
   }
@@ -101,14 +124,11 @@
       const resp = await window.API.getFolders();
       if (!resp.ok) return;
       const data = await resp.json();
-      _folders = (data.folders || []).map(function (f) { return { id: f.id, name: f.name || f.path }; });
+      _folders = (data.folders || []).map(function (f) { return { id: f.id, name: f.name }; });
       const sel = document.getElementById('history-folder-filter');
       if (!sel) return;
       _folders.forEach(function (f) {
-        const opt = document.createElement('option');
-        opt.value = f.id;
-        opt.textContent = f.name;
-        sel.appendChild(opt);
+        sel.appendChild(make('option', f.name, { value: f.id }));
       });
     } catch (_) {}
   }
@@ -122,83 +142,76 @@
     if (!ul) { _loading = false; return; }
 
     if (reset) {
-      ul.innerHTML = '';
       _renderSkeletons();
     }
 
     try {
       const resp = await window.API.getBackupHistory({
         folderId: _folderId || undefined,
-        limit:  PAGE_SIZE,
-        offset: _offset,
+        beforeId: _beforeId || undefined,
+        limit:    PAGE_SIZE,
       });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const data = await resp.json();
       const items = data.items || [];
 
-      if (reset) ul.innerHTML = '';
+      if (reset) ul.textContent = '';
 
-      if (items.length === 0 && _offset === 0) {
-        ul.innerHTML = '';
-        const empty = document.createElement('li');
-        empty.className = 'history-empty';
-        empty.innerHTML = '<div class="empty-state empty-state--compact">' +
-          '<div class="empty-state-icon">📋</div>' +
-          '<h3 class="empty-state-title">No backup activity yet</h3>' +
-          '<p class="empty-state-body">Files you back up will appear here.</p>' +
-          '</div>';
-        ul.appendChild(empty);
+      if (items.length === 0 && _beforeId === null) {
+        ul.textContent = '';
+        ul.appendChild(_buildEmptyState());
         _hasMore = false;
       } else {
         items.forEach(function (item) { ul.appendChild(_buildRow(item)); });
-        _offset += items.length;
         _hasMore = items.length === PAGE_SIZE;
+        if (_hasMore && items.length > 0) {
+          _beforeId = items[items.length - 1].version_id;
+        }
       }
 
       if (moreWrap) moreWrap.classList.toggle('hidden', !_hasMore);
     } catch (e) {
-      if (reset) ul.innerHTML = '';
-      const err = document.createElement('li');
-      err.className = 'history-empty';
-      err.textContent = 'Could not load activity: ' + e.message;
+      if (reset) ul.textContent = '';
+      const err = make('li', 'Could not load activity: ' + e.message, { class: 'history-empty' });
       ul.appendChild(err);
     } finally {
       _loading = false;
     }
   }
 
+  function _buildEmptyState() {
+    const empty = make('li', undefined, { class: 'history-empty' });
+    const wrap = make('div', undefined, { class: 'empty-state empty-state--compact' });
+    wrap.appendChild(make('div', '📋', { class: 'empty-state-icon' }));
+    wrap.appendChild(make('h3', 'No backup activity yet', { class: 'empty-state-title' }));
+    wrap.appendChild(make('p', 'Files you back up will appear here.', { class: 'empty-state-body' }));
+    empty.appendChild(wrap);
+    return empty;
+  }
+
   // ---- Row builder ------------------------------------------------------------
 
   function _buildRow(item) {
-    const li = document.createElement('li');
-    li.className = 'history-item';
+    const li = make('li', undefined, { class: 'history-item' });
+    const parts = item.path.split('/');
 
-    const icon = document.createElement('span');
-    icon.className = 'history-item-icon';
-    icon.textContent = _fileIcon(item.relative_path.split('/').pop());
+    const icon = make('span', _fileIcon(parts[parts.length - 1]), { class: 'history-item-icon' });
 
-    const body = document.createElement('div');
-    body.className = 'history-item-body';
+    const body = make('div', undefined, { class: 'history-item-body' });
 
-    const name = document.createElement('span');
-    name.className = 'history-item-name';
-    name.textContent = item.relative_path.split('/').pop();
-    name.setAttribute('title', item.relative_path);
+    const name = make('span', parts[parts.length - 1], { class: 'history-item-name' });
+    name.setAttribute('title', item.path);
 
-    const path = document.createElement('span');
-    path.className = 'history-item-path';
-    path.textContent = item.folder_name + (item.relative_path.includes('/') ?
-      ' › ' + item.relative_path.split('/').slice(0, -1).join(' › ') : '');
+    const path = make('span', item.folder_name + (parts.length > 1
+      ? ' › ' + parts.slice(0, -1).join(' › ') : ''), { class: 'history-item-path' });
 
     body.appendChild(name);
     body.appendChild(path);
 
-    const meta = document.createElement('div');
-    meta.className = 'history-item-meta';
+    const meta = make('div', undefined, { class: 'history-item-meta' });
 
-    const time = document.createElement('span');
-    time.className = 'history-item-time';
-    const ts = new Date(item.backed_up_at);
+    const time = make('span', undefined, { class: 'history-item-time' });
+    const ts = new Date(item.created_at);
     time.textContent = _relativeTime(ts);
     time.setAttribute('title', ts.toLocaleString());
     let showRelative = true;
@@ -207,18 +220,21 @@
       time.textContent = showRelative ? _relativeTime(ts) : ts.toLocaleString();
     });
 
-    const size = document.createElement('span');
-    size.className = 'history-item-size';
-    size.textContent = _formatSize(item.size);
+    const size = make('span', _formatSize(item.size), { class: 'history-item-size' });
 
-    const ver = document.createElement('span');
-    ver.className = 'history-item-version';
-    ver.textContent = 'v' + item.version;
-    ver.setAttribute('title', 'Backup version ' + item.version);
+    const ver = make('span', 'v' + item.version, { class: 'history-item-version' });
+    ver.setAttribute('title', item.restored_from_version_id != null
+      ? 'This version was created by restoring a previous version'
+      : 'Backup version ' + item.version);
 
     meta.appendChild(time);
     meta.appendChild(size);
     meta.appendChild(ver);
+    if (item.device_name) {
+      meta.appendChild(make('span', item.device_name, {
+        class: 'history-item-device', title: 'Device that made this backup',
+      }));
+    }
 
     li.appendChild(icon);
     li.appendChild(body);

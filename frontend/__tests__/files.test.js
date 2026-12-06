@@ -9,67 +9,153 @@
 global.window = global.window || {};
 window._testMode = true;
 
-const { buildBackupSummary, formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, filterTree, sortEntries } = require('../src/renderer/files');
+const {
+  engineSummaryToast,
+  restoreResultText,
+  actionErrorText,
+  formatDate,
+  formatBackupStatusLabel,
+  fileTypeIcon,
+  previewType,
+  filterTree,
+  sortEntries,
+} = require('../src/renderer/files');
 
-describe('buildBackupSummary', () => {
-  test('returns null for empty results', () => {
-    expect(buildBackupSummary([])).toBeNull();
+const summary = (extra) => ({
+  state: 'done',
+  complete: true,
+  uploaded: 0,
+  linked: 0,
+  unchanged: 0,
+  missing: 0,
+  inBinReadded: 0,
+  errors: [],
+  skipped: [],
+  ...extra,
+});
+
+const READDED = 'files or versions that are in the server bin were backed up again because '
+  + 'they are still on this PC. Delete them on this PC too if you don\'t want them.';
+
+describe('engineSummaryToast', () => {
+  test.each([
+    ['folder_deleted', 'This folder was deleted forever on the server.', 'error'],
+    ['folder_in_bin',
+      'This folder is in the server bin. Restore it on the web page, or stop backing it up here.',
+      'info'],
+    ['unavailable', 'Folder is not available. Nothing was changed on the server.', 'error'],
+    ['auth_unavailable', 'The server cannot check your sign-in right now. Backups will retry.', 'info'],
+    ['server_unavailable', 'Could not reach the server. Try again later.', 'error'],
+    ['not_linked', 'This folder is not linked on this PC.', 'info'],
+  ])('state %s gives its exact message and type', (state, message, type) => {
+    expect(engineSummaryToast(summary({ state }))).toEqual({ message, type });
   });
 
-  test('counts uploaded files', () => {
-    const result = buildBackupSummary([
-      { error: null, skipped: false },
-      { error: null, skipped: false },
-    ]);
-    expect(result).not.toBeNull();
-    expect(result.message).toContain('2 uploaded');
-    expect(result.type).toBe('success');
+  test('signed_out gives null (the caller checks the session)', () => {
+    expect(engineSummaryToast(summary({ state: 'signed_out' }))).toBeNull();
   });
 
-  test('counts skipped (unchanged) files', () => {
-    const result = buildBackupSummary([
-      { error: null, skipped: true },
-      { error: null, skipped: true },
-      { error: null, skipped: true },
-    ]);
-    expect(result.message).toContain('3 unchanged');
-    expect(result.type).toBe('success');
+  test('done with an uploaded count says so, type success', () => {
+    expect(engineSummaryToast(summary({ uploaded: 2 })))
+      .toEqual({ message: 'Backup: 2 uploaded', type: 'success' });
   });
 
-  test('counts failed files', () => {
-    const result = buildBackupSummary([
-      { error: 'network error', skipped: false },
-    ]);
-    expect(result.message).toContain('1 failed');
+  test('done with an error says how many failed, type error', () => {
+    const result = engineSummaryToast(summary({ errors: [{ path: 'a', code: 'read_failed' }] }));
+    expect(result.message).toBe('Backup: 1 failed');
     expect(result.type).toBe('error');
   });
 
-  test('combines all three categories', () => {
-    const result = buildBackupSummary([
-      { error: null, skipped: false },
-      { error: null, skipped: true },
-      { error: 'oops', skipped: false },
-    ]);
-    expect(result.message).toContain('1 uploaded');
+  test('done lists linked, unchanged and skipped counts in the contract order', () => {
+    const result = engineSummaryToast(summary({
+      linked: 1,
+      unchanged: 1,
+      skipped: [{ path: 'b', reason: 'symlink' }],
+    }));
+    expect(result.message).toContain('1 already on the server');
     expect(result.message).toContain('1 unchanged');
-    expect(result.message).toContain('1 failed');
-    expect(result.type).toBe('error');
-  });
-
-  test('type is success when there are uploads and skips but no failures', () => {
-    const result = buildBackupSummary([
-      { error: null, skipped: false },
-      { error: null, skipped: true },
-    ]);
+    expect(result.message).toContain('1 skipped');
+    expect(result.message).toBe('Backup: 1 already on the server, 1 unchanged, 1 skipped');
     expect(result.type).toBe('success');
   });
 
-  test('omits zero-count categories from the message', () => {
-    const result = buildBackupSummary([
-      { error: null, skipped: false },
-    ]);
-    expect(result.message).not.toContain('unchanged');
-    expect(result.message).not.toContain('failed');
+  test('folder_empty warning uses the exact message and type info', () => {
+    expect(engineSummaryToast(summary({ warning: 'folder_empty' }))).toEqual({
+      message: 'Folder looks empty. Nothing was marked missing.',
+      type: 'info',
+    });
+  });
+
+  test('inBinReadded alone gives exactly the re-add sentence, type info', () => {
+    expect(engineSummaryToast(summary({ inBinReadded: 2 }))).toEqual({
+      message: '2 ' + READDED,
+      type: 'info',
+    });
+  });
+
+  test('inBinReadded with errors keeps both parts and type error', () => {
+    const result = engineSummaryToast(summary({
+      inBinReadded: 2,
+      errors: [{ path: 'a', code: 'upload_507' }],
+    }));
+    expect(result.message.startsWith('Backup: 1 failed ')).toBe(true);
+    expect(result.message.endsWith('2 ' + READDED)).toBe(true);
+    expect(result.type).toBe('error');
+  });
+
+  test('done with no counts and no warning gives null', () => {
+    expect(engineSummaryToast(summary({}))).toBeNull();
+  });
+});
+
+describe('restoreResultText', () => {
+  test('an already result says the local file matches', () => {
+    expect(restoreResultText({ status: 'already' }, 3)).toBe('Local file already matches v3');
+  });
+
+  test('a restored result that preserved the old file says where it went', () => {
+    expect(restoreResultText({ status: 'restored', preserved: true }, 3))
+      .toBe('Restored v3. The previous local file was saved to the server first.');
+  });
+
+  test('a plain restored result names the version', () => {
+    expect(restoreResultText({ status: 'restored', preserved: false }, 3)).toBe('Restored v3');
+  });
+});
+
+describe('actionErrorText', () => {
+  test.each([
+    ['file_in_use', 'Close the file in other programs and try again.'],
+    ['preserve_failed', 'Could not save the current local file first. Restore cancelled.'],
+    ['local_changed', 'The local file changed during the restore. Restore cancelled.'],
+    ['symlink_target', 'This path cannot be restored safely.'],
+    ['outside_root', 'This path cannot be restored safely.'],
+    ['invalid_local_name', 'This path cannot be restored safely.'],
+    ['local_not_file', 'This path cannot be restored safely.'],
+    ['root_unavailable', 'Folder is not available.'],
+    ['unavailable', 'Folder is not available.'],
+    ['not_linked', 'This folder is not linked on this PC.'],
+    ['local_missing', 'This file is no longer on this PC.'],
+    ['version_not_found', 'Could not find this version on the server.'],
+    ['file_not_found', 'Could not find this version on the server.'],
+    ['download_failed', 'Could not download this version.'],
+    ['folder_deleted', 'This folder was deleted forever on the server.'],
+    ['folder_in_bin',
+      'This folder is in the server bin. Restore it on the web page, or stop backing it up here.'],
+    ['auth_unavailable', 'The server cannot check your sign-in right now. Backups will retry.'],
+    ['server_unavailable', 'Could not reach the server. Try again later.'],
+    ['unsupported_path', 'This file is not backed up by this app.'],
+  ])('%s gives its exact text', (code, message) => {
+    expect(actionErrorText(code)).toBe(message);
+  });
+
+  test.each(['internal_error', 'forbidden', 'something_else'])(
+    '%s gives the default text', (code) => {
+      expect(actionErrorText(code)).toBe('Something went wrong. Try again.');
+    });
+
+  test('signed_out gives null (the caller checks the session)', () => {
+    expect(actionErrorText('signed_out')).toBeNull();
   });
 });
 
@@ -90,12 +176,11 @@ describe('formatDate', () => {
 
 describe('formatBackupStatusLabel', () => {
   test.each([
-    ['done',      'Backed up ✓'],
-    ['outdated',  'Changed since last backup'],
-    ['error',     'Backup failed ✗'],
-    ['uploading', 'Uploading…'],
-    [undefined,   'Not yet backed up'],
-    ['',          'Not yet backed up'],
+    ['done',     'Backed up ✓'],
+    ['outdated', 'Changed since last backup'],
+    ['new',      'Not backed up'],
+    [undefined,  'Not backed up'],
+    ['',         'Not backed up'],
   ])('status %s → %s', (status, expected) => {
     expect(formatBackupStatusLabel(status)).toBe(expected);
   });

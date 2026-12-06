@@ -1,31 +1,23 @@
 /**
- * File browser UI — recursive directory tree with drill-down navigation.
+ * File browser UI — the open folder, its backup statuses and its versions.
  *
  * Depends on:
  *   window.electronAPI  (readDirectory, watchDirectory, unwatchDirectory,
- *                        onDirectoryChange, checksumFile, uploadFile, saveFile)
- *   window.API          (getFolderFiles, syncFolderFiles, getFolderBackups,
- *                        downloadFromFolder)
+ *                        onDirectoryChange, onBackupProgress, openFile,
+ *                        readFilePreview, readServerPreview, restoreVersion,
+ *                        moveToCloudOnly, backupFolder, localStatus)
+ *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
  *   window.Dashboard    (show)
  *   window.UI           (toast)
  *
- * Exposes: window.Files = { show, hide }
- *   show(folderId, folderPath) — opens the browser for a specific watched folder
- *   hide()                    — closes the browser
+ * Exposes: window.Files = { show, hide, previewCloudFile, previewType,
+ *   engineSummaryToast, getCurrent }
  *
  * Navigation model
  * ────────────────
  * Two independent interactions on directory rows:
  *   • Click the ▶/▼ toggle arrow  → expand/collapse the folder inline (tree stays)
  *   • Click the folder name        → drill into the folder (view resets to that subtree)
- *
- * viewStack tracks the drill-down path:
- *   []                       = at root
- *   [{name:'photos',…}]      = inside photos/
- *   [{…},{name:'2024',…}]    = inside photos/2024/
- *
- * The breadcrumb at the top always reflects viewStack and lets the user
- * jump back to any ancestor level, or use the ← Back button for one level up.
  */
 
 'use strict';
@@ -108,35 +100,130 @@ function formatDate(ms) {
  * @returns {string}
  */
 function formatBackupStatusLabel(status) {
-  if (status === 'done')      return 'Backed up ✓';
-  if (status === 'outdated')  return 'Changed since last backup';
-  if (status === 'error')     return 'Backup failed ✗';
-  if (status === 'uploading') return 'Uploading…';
-  return 'Not yet backed up';
+  if (status === 'done')     return 'Backed up ✓';
+  if (status === 'outdated') return 'Changed since last backup';
+  return 'Not backed up';
 }
 
-/**
- * Compute a backup result summary from an array of per-file upload outcomes.
- * Pure function — no DOM or IPC dependencies.
- *
- * @param {Array<{error: string|null, skipped: boolean}>} results
- * @returns {{ message: string, type: 'success'|'error' }|null}
- *   null when the array is empty (nothing to report).
- */
-function buildBackupSummary(results) {
-  var uploaded = 0, skipped = 0, failed = 0;
-  for (var i = 0; i < results.length; i++) {
-    var r = results[i];
-    if (r.error) { failed++; }
-    else if (r.skipped) { skipped++; }
-    else { uploaded++; }
+/** One toast for a BackupSummary (the JSDoc typedef in src/main/engine.js).
+ *  @param {{state:string, complete:boolean, uploaded:number, linked:number,
+ *           unchanged:number, missing:number, inBinReadded:number,
+ *           errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
+ *           warning?:string, retryAfterMs?:number}} summary
+ *  @returns {{message:string, type:'success'|'error'|'info'}|null} */
+function engineSummaryToast(summary) {
+  const s = summary || {};
+  switch (s.state) {
+    case 'folder_deleted':
+      return { message: 'This folder was deleted forever on the server.', type: 'error' };
+    case 'folder_in_bin':
+      return {
+        message: 'This folder is in the server bin. Restore it on the web page, or stop backing it up here.',
+        type: 'info',
+      };
+    case 'unavailable':
+      return { message: 'Folder is not available. Nothing was changed on the server.', type: 'error' };
+    case 'auth_unavailable':
+      return { message: 'The server cannot check your sign-in right now. Backups will retry.', type: 'info' };
+    case 'server_unavailable':
+      return { message: 'Could not reach the server. Try again later.', type: 'error' };
+    case 'not_linked':
+      return { message: 'This folder is not linked on this PC.', type: 'info' };
+    case 'signed_out':
+      return null;
+    case 'done':
+      break;
+    default:
+      return null;
   }
-  var parts = [];
-  if (uploaded > 0) parts.push(uploaded + ' uploaded');
-  if (skipped > 0) parts.push(skipped + ' unchanged');
-  if (failed > 0) parts.push(failed + ' failed');
+
+  if (s.warning === 'folder_empty') {
+    return { message: 'Folder looks empty. Nothing was marked missing.', type: 'info' };
+  }
+
+  const errors = Array.isArray(s.errors) ? s.errors : [];
+  const skipped = Array.isArray(s.skipped) ? s.skipped : [];
+  const parts = [];
+  if (s.uploaded > 0) parts.push(s.uploaded + ' uploaded');
+  if (s.linked > 0) parts.push(s.linked + ' already on the server');
+  if (s.unchanged > 0) parts.push(s.unchanged + ' unchanged');
+  if (errors.length > 0) parts.push(errors.length + ' failed');
+  if (skipped.length > 0) parts.push(skipped.length + ' skipped');
+
+  if (s.inBinReadded > 0) {
+    const sentence = s.inBinReadded
+      + ' files or versions that are in the server bin were backed up again because '
+      + "they are still on this PC. Delete them on this PC too if you don't want them.";
+    return {
+      message: (parts.length ? 'Backup: ' + parts.join(', ') + ' ' : '') + sentence,
+      type: errors.length ? 'error' : 'info',
+    };
+  }
+
   if (parts.length === 0) return null;
-  return { message: 'Backup: ' + parts.join(', '), type: failed > 0 ? 'error' : 'success' };
+  return {
+    message: 'Backup: ' + parts.join(', '),
+    type: errors.length ? 'error' : 'success',
+  };
+}
+
+/** The toast for a successful restoreVersion result.
+ *  @param {{status:'restored'|'already', preserved:boolean}} result
+ *  @param {number} version  the version number (v<n>) the user clicked
+ *  @returns {string} */
+function restoreResultText(result, version) {
+  const r = result || {};
+  if (r.status === 'already') return 'Local file already matches v' + version;
+  if (r.preserved) {
+    return 'Restored v' + version + '. The previous local file was saved to the server first.';
+  }
+  return 'Restored v' + version;
+}
+
+/** Fixed toast text for an engine error code from a single-file action
+ *  (restore, move-to-cloud-only, download, server preview, localStatus).
+ *  @param {string} code
+ *  @returns {string|null}  null for 'signed_out' (the caller checks the session) */
+function actionErrorText(code) {
+  switch (code) {
+    case 'file_in_use':
+      return 'Close the file in other programs and try again.';
+    case 'preserve_failed':
+      return 'Could not save the current local file first. Restore cancelled.';
+    case 'local_changed':
+      return 'The local file changed during the restore. Restore cancelled.';
+    case 'symlink_target':
+    case 'outside_root':
+    case 'invalid_local_name':
+    case 'local_not_file':
+      return 'This path cannot be restored safely.';
+    case 'root_unavailable':
+    case 'unavailable':
+      return 'Folder is not available.';
+    case 'not_linked':
+      return 'This folder is not linked on this PC.';
+    case 'local_missing':
+      return 'This file is no longer on this PC.';
+    case 'version_not_found':
+    case 'file_not_found':
+      return 'Could not find this version on the server.';
+    case 'download_failed':
+      return 'Could not download this version.';
+    case 'folder_deleted':
+      return 'This folder was deleted forever on the server.';
+    case 'folder_in_bin':
+      return 'This folder is in the server bin. Restore it on the web page, or stop backing it up here.';
+    case 'auth_unavailable':
+      return 'The server cannot check your sign-in right now. Backups will retry.';
+    case 'server_unavailable':
+      return 'Could not reach the server. Try again later.';
+    case 'unsupported_path':
+      return 'This file is not backed up by this app.';
+    case 'signed_out':
+      return null;
+    default:
+      return 'Something went wrong. Try again.';
+  }
 }
 
 /**
@@ -198,10 +285,9 @@ function sortEntries(keys, children, field, dir) {
   });
 }
 
-// ---- Exports (for Jest) -------------------------------------------------
-
 if (typeof module !== 'undefined') {
-  module.exports = { buildBackupSummary, formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, filterTree, sortEntries };
+  module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
+    formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, filterTree, sortEntries };
 }
 
 // ---- Browser / Electron UI ----------------------------------------------
@@ -212,6 +298,11 @@ if (typeof module !== 'undefined') {
 
   const electronAPI = window.electronAPI;
 
+  const WATCH_FAILED_TEXT = 'Live folder watching is not supported on this system — auto-backup disabled';
+  const INCOMPLETE_TEXT = 'Some items could not be read. The list may be incomplete.';
+  const FOLDER_IN_BIN_TEXT =
+    'This folder is in the server bin. Restore it on the web page, or stop backing it up here.';
+
   let currentFolderId = null;
   let currentPath = null;
   let _keyHandler = null;
@@ -220,9 +311,6 @@ if (typeof module !== 'undefined') {
   let _searchQuery = '';
   let _sortField = 'name';   // 'name' | 'size' | 'modified'
   let _sortDir   = 'asc';    // 'asc'  | 'desc'
-
-  // #29 — Per-session skipped files (by relativePath). Resets on folder open.
-  const skippedFiles = new Set();
 
   // Full flat entry list from the most recent disk read.
   let allEntries = [];
@@ -234,21 +322,17 @@ if (typeof module !== 'undefined') {
   const expandedPaths = new Set();
 
   // Per-file backup status. Keys are relativePath strings.
-  // Values: 'uploading' | 'done' | 'outdated' | 'error'
   const uploadStatus = new Map();
 
-  // Backup records for files that exist in the cloud but not locally.
-  // Keys are relativePath strings; values are the raw backup record objects from the server.
+  // Server files that exist in the cloud but not locally, keyed by relativePath.
   const cloudOnlyFiles = new Map();
 
-  // Full backup records from the server, keyed by relativePath.
-  // Populated by loadBackupStatuses; used by the metadata modal.
-  const backupRecords = new Map();
+  // Listing completeness for the incomplete banner.
+  let _listingComplete = true;
+  let _statusComplete = true;
 
-  // Tracks files that were restored from a specific version so the next upload
-  // for that path can tag the new version with provenance.
-  // Keys are relativePath strings; values are the source version ID (number).
-  const pendingRestoreTag = new Map();
+  // A backup run is in flight for the open folder.
+  let _backupInFlight = false;
 
   // Auto-backup debounce timer — fires N ms after the last filesystem change.
   let _autoBackupTimer = null;
@@ -265,8 +349,7 @@ if (typeof module !== 'undefined') {
     _autoBackupTimer = setTimeout(function () {
       _autoBackupTimer = null;
       const btn = document.getElementById('backup-now-btn');
-      // Only auto-backup when this folder is currently open and not already running.
-      if (btn && !btn.disabled && currentPath && currentFolderId) {
+      if (btn && !btn.disabled && currentFolderId) {
         backupNow({ auto: true }).catch(function (err) {
           console.warn('[Files] Auto-backup failed:', err);
           window.UI.toast('Auto-backup failed', 'error');
@@ -275,18 +358,40 @@ if (typeof module !== 'undefined') {
     }, AUTO_BACKUP_DEBOUNCE_MS);
   }
 
-  // Register the live-watch listener once at module startup.
-  electronAPI.onDirectoryChange(function () {
-    if (currentPath) {
-      refreshDirectory(currentPath, { silent: true, skipUpload: true });
-      scheduleAutoBackup();
-    }
+  // Register the live-watch listeners once at module startup.
+  electronAPI.onDirectoryChange(function (data) {
+    if (!currentFolderId || !data || data.folderId !== currentFolderId) return;
+    refreshDirectory();
+    scheduleAutoBackup();
   });
 
   if (typeof electronAPI.onDirectoryWatchFailed === 'function') {
     electronAPI.onDirectoryWatchFailed(function () {
-      window.UI.toast('Live folder watching is not supported on this system — auto-backup disabled', 'error');
+      window.UI.toast(WATCH_FAILED_TEXT, 'error');
     });
+  }
+
+  if (typeof electronAPI.onBackupProgress === 'function') {
+    electronAPI.onBackupProgress(function (event) {
+      if (!event || event.folderId !== currentFolderId || !_backupInFlight) return;
+      const textEl = document.getElementById('backup-progress');
+      const fillEl = document.getElementById('backup-progress-fill');
+      if (event.phase === 'scanning') {
+        if (textEl) textEl.textContent = 'Scanning…';
+      } else if (event.phase === 'hashing' || event.phase === 'uploading') {
+        if (textEl) textEl.textContent = event.done + ' / ' + event.total;
+        if (fillEl && event.total > 0) fillEl.style.width = Math.round((event.done / event.total) * 100) + '%';
+      }
+    });
+  }
+
+  // ---- Small DOM helpers ---------------------------------------------------
+
+  function make(tag, text, attrs) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
+    return node;
   }
 
   // ---- Public interface ---------------------------------------------------
@@ -298,12 +403,12 @@ if (typeof module !== 'undefined') {
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
-    backupRecords.clear();
-    pendingRestoreTag.clear();
-    skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
     _sortDir = 'asc';
+    _listingComplete = true;
+    _statusComplete = true;
+    _backupInFlight = false;
 
     const el = document.getElementById('file-browser');
     el.classList.remove('hidden');
@@ -327,16 +432,16 @@ if (typeof module !== 'undefined') {
     document.addEventListener('keydown', _keyHandler);
 
     try {
-      await electronAPI.watchDirectory(folderPath);
+      const wr = await electronAPI.watchDirectory(folderId);
+      if (wr && !wr.ok && wr.error && wr.error.code === 'watch_failed') {
+        window.UI.toast(WATCH_FAILED_TEXT, 'error');
+      }
     } catch {
-      // Live watching not supported on this platform — directory still loads below.
+      // Live watching not supported on this platform — the folder still loads below.
     }
-    try {
-      await refreshDirectory(folderPath, { silent: true });
-      loadBackupStatuses();
-    } catch {
-      // Non-critical — directory may not exist yet.
-    }
+
+    const listed = await refreshDirectory();
+    if (listed) loadBackupStatuses();
   }
 
   function hide() {
@@ -354,93 +459,97 @@ if (typeof module !== 'undefined') {
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
-    backupRecords.clear();
-    pendingRestoreTag.clear();
-    skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
     _sortDir = 'asc';
+    _listingComplete = true;
+    _statusComplete = true;
+    _backupInFlight = false;
     closeMetadataModal();
-    electronAPI.unwatchDirectory();
-  }
-
-  // ---- Backup status loading ----------------------------------------------
-
-  async function loadBackupStatuses() {
-    if (!currentPath || !currentFolderId) return;
-    try {
-      const resp = await window.API.getFolderBackups(currentFolderId);
-      if (!resp.ok) return;
-      const data = await resp.json();
-      for (const b of data.backups) {
-        backupRecords.set(b.relative_path, b);
-        const result = await electronAPI.checksumFile(currentPath, b.relative_path);
-        if (result.error) {
-          cloudOnlyFiles.set(b.relative_path, b);
-        } else {
-          uploadStatus.set(
-            b.relative_path,
-            result.checksum === b.checksum_sha256 ? 'done' : 'outdated'
-          );
-        }
-        renderView();
-      }
-    } catch (err) {
-      // #28 — Improved UI feedback for backup status load failure
-      console.warn('[Files] loadBackupStatuses failed:', err);
-      window.UI.toast('Could not load backup status', 'error');
-    }
+    closePreviewModal();
+    try { electronAPI.unwatchDirectory(); } catch { /* The window may be closing. */ }
   }
 
   // ---- Scaffold -----------------------------------------------------------
 
   function renderScaffold(el) {
     el.className = 'app-view file-browser';
-    el.innerHTML = `
-      <div class="card">
-        <div class="backup-progress-track"><div id="backup-progress-fill" class="backup-progress-fill"></div></div>
-        <div class="view-header file-browser-header">
-          <button id="all-folders-btn" class="view-back-btn">← All Folders</button>
-          <div id="breadcrumb" class="breadcrumb-area">
-            <h2 class="view-title">Local Folder</h2>
-          </div>
-          <div class="file-browser-actions">
-            <span id="backup-progress" class="backup-progress" aria-live="polite"></span>
-            <button id="backup-now-btn" disabled title="Backup now (B)">Backup Now</button>
-          </div>
-        </div>
-        <div class="file-browser-controls">
-          <div class="file-search-wrap">
-            <input
-              id="file-search-input"
-              class="file-search-input"
-              type="search"
-              placeholder="Search files… (/)"
-              autocomplete="off"
-              aria-label="Filter files"
-            />
-            <button id="file-search-clear" class="file-search-clear hidden" type="button" aria-label="Clear search">×</button>
-          </div>
-          <select id="file-sort-select" class="file-sort-select" aria-label="Sort by">
-            <option value="name">Name</option>
-            <option value="size">Size</option>
-            <option value="modified">Modified</option>
-          </select>
-          <button id="file-sort-dir-btn" class="file-sort-dir-btn" type="button" title="Toggle sort direction">↑ Asc</button>
-        </div>
-        <ul id="file-list" class="file-list"></ul>
-      </div>
-    `;
-    document.getElementById('file-list').appendChild(buildSkeletonRows(6));
-    document.getElementById('all-folders-btn').addEventListener('click', function () {
+    el.textContent = '';
+
+    const card = make('div', undefined, { class: 'card' });
+
+    const track = make('div', undefined, { class: 'backup-progress-track' });
+    track.appendChild(make('div', undefined, { id: 'backup-progress-fill', class: 'backup-progress-fill' }));
+    card.appendChild(track);
+
+    const header = make('div', undefined, { class: 'view-header file-browser-header' });
+    const allBtn = make('button', '← All Folders', { id: 'all-folders-btn', class: 'view-back-btn' });
+    allBtn.addEventListener('click', function () {
       hide();
       window.Dashboard.show();
     });
-    document.getElementById('backup-now-btn').addEventListener('click', backupNow);
+    header.appendChild(allBtn);
 
-    // #21 — Search input handler
-    const searchInput = document.getElementById('file-search-input');
-    const clearBtn    = document.getElementById('file-search-clear');
+    const breadcrumb = make('div', undefined, { id: 'breadcrumb', class: 'breadcrumb-area' });
+    breadcrumb.appendChild(make('h2', 'Local Folder', { class: 'view-title' }));
+    header.appendChild(breadcrumb);
+
+    const actions = make('div', undefined, { class: 'file-browser-actions' });
+    actions.appendChild(make('span', undefined, {
+      id: 'backup-progress', class: 'backup-progress',
+    }));
+    actions.lastChild.setAttribute('aria-live', 'polite');
+    const backupBtn = make('button', 'Backup Now', {
+      id: 'backup-now-btn', title: 'Backup now (B)',
+    });
+    backupBtn.disabled = true;
+    backupBtn.addEventListener('click', function () { backupNow(); });
+    actions.appendChild(backupBtn);
+    header.appendChild(actions);
+    card.appendChild(header);
+
+    const controls = make('div', undefined, { class: 'file-browser-controls' });
+    const searchWrap = make('div', undefined, { class: 'file-search-wrap' });
+    const searchInput = make('input', undefined, {
+      id: 'file-search-input', class: 'file-search-input', type: 'search',
+      placeholder: 'Search files… (/)', autocomplete: 'off',
+    });
+    searchInput.setAttribute('aria-label', 'Filter files');
+    const clearBtn = make('button', '×', {
+      id: 'file-search-clear', class: 'file-search-clear hidden', type: 'button',
+    });
+    clearBtn.setAttribute('aria-label', 'Clear search');
+    searchWrap.appendChild(searchInput);
+    searchWrap.appendChild(clearBtn);
+    controls.appendChild(searchWrap);
+
+    const sortSelect = make('select', undefined, { id: 'file-sort-select', class: 'file-sort-select' });
+    sortSelect.setAttribute('aria-label', 'Sort by');
+    for (const [value, label] of [['name', 'Name'], ['size', 'Size'], ['modified', 'Modified']]) {
+      const opt = make('option', label, { value });
+      sortSelect.appendChild(opt);
+    }
+    sortSelect.value = _sortField;
+    controls.appendChild(sortSelect);
+
+    const sortDirBtn = make('button', _sortDir === 'asc' ? '↑ Asc' : '↓ Desc', {
+      id: 'file-sort-dir-btn', class: 'file-sort-dir-btn', type: 'button',
+      title: 'Toggle sort direction',
+    });
+    controls.appendChild(sortDirBtn);
+    card.appendChild(controls);
+
+    const banner = make('div', INCOMPLETE_TEXT, {
+      id: 'incomplete-banner', class: 'incomplete-banner hidden',
+    });
+    card.appendChild(banner);
+
+    const list = make('ul', undefined, { id: 'file-list', class: 'file-list' });
+    list.appendChild(buildSkeletonRows(6));
+    card.appendChild(list);
+
+    el.appendChild(card);
+
     searchInput.addEventListener('input', function () {
       _searchQuery = searchInput.value;
       clearBtn.classList.toggle('hidden', !_searchQuery);
@@ -453,12 +562,6 @@ if (typeof module !== 'undefined') {
       searchInput.focus();
       renderView();
     });
-
-    // #22 — Sort controls
-    const sortSelect = document.getElementById('file-sort-select');
-    const sortDirBtn = document.getElementById('file-sort-dir-btn');
-    sortSelect.value = _sortField;
-    sortDirBtn.textContent = _sortDir === 'asc' ? '↑ Asc' : '↓ Desc';
     sortSelect.addEventListener('change', function () {
       _sortField = sortSelect.value;
       renderView();
@@ -472,26 +575,17 @@ if (typeof module !== 'undefined') {
 
   function buildSkeletonRows(count) {
     const widths = [55, 70, 45, 80, 60, 50];
-    const rows = [];
+    const fragment = document.createDocumentFragment();
     for (let i = 0; i < count; i++) {
-      rows.push({ w: widths[i % widths.length] });
+      const li = make('li', undefined, { class: 'skeleton-row' });
+      li.appendChild(make('span', undefined, { class: 'skeleton skeleton-icon' }));
+      const line = make('span', undefined, { class: 'skeleton skeleton-line' });
+      line.style.maxWidth = widths[i % widths.length] + '%';
+      li.appendChild(line);
+      li.appendChild(make('span', undefined, { class: 'skeleton skeleton-short skeleton-right' }));
+      fragment.appendChild(li);
     }
-
-    const ul = document.createDocumentFragment();
-    for (const { w } of rows) {
-      const li = document.createElement('li');
-      li.className = 'skeleton-row';
-      const icon = document.createElement('span');
-      icon.className = 'skeleton skeleton-icon';
-      const line = document.createElement('span');
-      line.className = 'skeleton skeleton-line';
-      line.style.maxWidth = w + '%';
-      const short = document.createElement('span');
-      short.className = 'skeleton skeleton-short skeleton-right';
-      li.appendChild(icon); li.appendChild(line); li.appendChild(short);
-      ul.appendChild(li);
-    }
-    return ul;
+    return fragment;
   }
 
   function setBackupButtonEnabled(enabled) {
@@ -499,346 +593,272 @@ if (typeof module !== 'undefined') {
     if (btn) btn.disabled = !enabled;
   }
 
+  // ---- Data loading -------------------------------------------------------
+
+  /**
+   * Read the folder from disk and render it.
+   * @returns {Promise<boolean>}  true when the listing rendered, false on an error state.
+   */
+  async function refreshDirectory() {
+    if (!currentFolderId) return false;
+    let r;
+    try {
+      r = await electronAPI.readDirectory(currentFolderId);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+
+    if (!r || !r.ok) {
+      renderFolderUnavailable();
+      return false;
+    }
+
+    allEntries = Array.isArray(r.data && r.data.entries) ? r.data.entries : [];
+    _listingComplete = !(r.data && r.data.complete === false);
+    renderView();
+    return true;
+  }
+
+  function renderFolderUnavailable() {
+    const listEl = document.getElementById('file-list');
+    if (!listEl) return;
+    listEl.textContent = '';
+    const li = make('li', undefined, { class: 'file-item file-empty' });
+    li.appendChild(make('span', 'Folder is not available.', { class: 'file-list-error-msg' }));
+    const retry = make('button', 'Retry');
+    retry.addEventListener('click', async function () {
+      const listed = await refreshDirectory();
+      if (listed) loadBackupStatuses();
+    });
+    li.appendChild(retry);
+    listEl.appendChild(li);
+  }
+
+  async function loadBackupStatuses() {
+    if (!currentFolderId) return;
+    let r;
+    try {
+      r = await electronAPI.localStatus(currentFolderId);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') {
+        window.Auth.checkSession();
+        return;
+      }
+      if (code === 'folder_deleted') {
+        window.UI.toast(actionErrorText('folder_deleted'), 'error');
+        hide();
+        window.Dashboard.show();
+        return;
+      }
+      if (code === 'folder_in_bin') {
+        window.UI.toast(actionErrorText('folder_in_bin'), 'info');
+        setBackupButtonEnabled(false);
+        return;
+      }
+      window.UI.toast('Could not load backup status', 'error');
+      return;
+    }
+
+    const data = r.data || {};
+    if (data.rootOk === false) {
+      _statusComplete = false;
+      renderFolderUnavailable();
+      return;
+    }
+
+    uploadStatus.clear();
+    for (const s of (data.statuses || [])) uploadStatus.set(s.path, s.status);
+    cloudOnlyFiles.clear();
+    for (const f of (data.cloudOnly || [])) cloudOnlyFiles.set(f.path, f);
+    _statusComplete = !(data.complete === false);
+    renderView();
+  }
+
   // ---- Backup -------------------------------------------------------------
 
   async function backupNow(opts) {
-    if (!currentPath || !currentFolderId) return;
+    if (!currentFolderId) return;
 
     const btn = document.getElementById('backup-now-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Backing up…'; }
+    _backupInFlight = true;
 
-    let entries;
+    let r;
     try {
-      entries = await electronAPI.readDirectory(currentPath);
+      r = await electronAPI.backupFolder(currentFolderId);
     } catch {
-      if (!(opts && opts.auto)) window.UI.toast('Could not read folder', 'error');
-      if (btn) { btn.disabled = false; btn.textContent = 'Backup Now'; }
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+
+    function finish(disabled) {
+      _backupInFlight = false;
+      if (btn) { btn.disabled = Boolean(disabled); btn.textContent = 'Backup Now'; }
+    }
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') window.Auth.checkSession();
+      else window.UI.toast(actionErrorText(code) || 'Backup failed.', 'error');
+      finish(false);
       return;
     }
 
-    allEntries = entries;
-    renderView();
+    const data = r.data || {};
+    const auto = Boolean(opts && opts.auto);
 
-    // Sync file metadata. The server never deletes backups for missing local files.
-    // Include cloud-only files so they stay in the folder's synced file list.
-    const syncFiles = entries.map(function (e) {
-      return {
-        name: e.name,
-        relative_path: e.relativePath,
-        is_directory: e.isDirectory,
-        size: e.size || 0,
-        modified_ms: Math.round(e.modified || 0),
-      };
-    });
-    const localPaths = new Set(syncFiles.map(function (f) { return f.relative_path; }));
-    for (const [relPath, b] of cloudOnlyFiles) {
-      if (!localPaths.has(relPath)) {
-        const parts = relPath.split('/');
-        syncFiles.push({
-          name: parts[parts.length - 1],
-          relative_path: relPath,
-          is_directory: false,
-          size: b.size || 0,
-          modified_ms: 0,
-        });
-      }
+    if (data.state === 'signed_out') {
+      window.Auth.checkSession();
+      finish(false);
+      return;
     }
-    try {
-      await window.API.syncFolderFiles(currentFolderId, syncFiles);
-    } catch {
-      // Non-fatal — continue with upload.
+    if (data.state === 'folder_deleted') {
+      window.UI.toast(actionErrorText('folder_deleted'), 'error');
+      finish(false);
+      hide();
+      window.Dashboard.show();
+      return;
     }
-
-    const fileEntries = entries.filter(function (e) { return !e.isDirectory; });
-    if (fileEntries.length === 0) {
-      if (!(opts && opts.auto)) window.UI.toast('No files to back up');
-    } else {
-      await uploadFiles(currentPath, fileEntries, opts);
-    }
-
-    if (btn) { btn.disabled = false; btn.textContent = 'Backup Now'; }
-  }
-
-  /**
-   * Read the full directory tree from disk, cache entries, sync metadata to backend,
-   * then re-render the current view.
-   *
-   * @param {string} dirPath
-   * @param {{ silent?: boolean }} [opts]
-   */
-  async function refreshDirectory(dirPath, opts) {
-    let entries;
-    try {
-      entries = await electronAPI.readDirectory(dirPath);
-    } catch {
-      const listEl = document.getElementById('file-list');
-      if (listEl) listEl.innerHTML = '<li class="file-item file-empty">Could not read directory.</li>';
+    if (data.state === 'folder_in_bin') {
+      window.UI.toast(actionErrorText('folder_in_bin'), 'info');
+      finish(true);
       return;
     }
 
-    allEntries = entries;
-    renderView();
+    const t = engineSummaryToast(data);
 
-    const files = entries.map(function (e) {
-      return {
-        name: e.name,
-        relative_path: e.relativePath,
-        is_directory: e.isDirectory,
-        size: e.size || 0,
-        modified_ms: Math.round(e.modified || 0),
-      };
-    });
-
-    try {
-      const resp = await window.API.syncFolderFiles(currentFolderId, files);
-      if (resp.ok && !opts?.silent) {
-        window.UI.toast('File list synced (' + files.length + ' item' + (files.length === 1 ? '' : 's') + ')');
+    if (data.state === 'done') {
+      if (t && (!auto || t.type !== 'success')) window.UI.toast(t.message, t.type);
+      if ((data.errors || []).some(function (e) { return e.code === 'upload_507'; })) {
+        window.UI.toast('Server storage is full. Empty the bin to free space.', 'error');
       }
-    } catch {
-      // Sync failures are non-fatal.
-    }
-  }
-
-  /**
-   * Upload file content for each entry to the backup endpoint for the current folder.
-   *
-   * @param {string} rootPath
-   * @param {Array} fileEntries
-   */
-  async function uploadFiles(rootPath, fileEntries, opts) {
-    if (fileEntries.length === 0) return;
-
-    const uploadBase = window.APIClient.BASE_URL + '/api/folders/' + currentFolderId + '/backup';
-    const isAuto = !!(opts && opts.auto);
-    const results = [];
-    const total = fileEntries.length;
-    let done = 0;
-    let failed = 0;
-
-    function updateProgress() {
-      const textEl = document.getElementById('backup-progress');
-      const fillEl = document.getElementById('backup-progress-fill');
-      const pct    = total > 0 ? Math.round((done / total) * 100) : 0;
-
-      if (fillEl) {
-        fillEl.style.width = pct + '%';
-        fillEl.className = 'backup-progress-fill' +
-          (done === total && failed > 0 ? ' has-errors' : done === total ? ' done' : '');
-      }
-
-      if (!textEl) return;
-      if (done < total) {
-        textEl.className = 'backup-progress in-progress';
-        textEl.textContent = done + ' / ' + total + ' files';
-      } else if (failed > 0) {
-        textEl.className = 'backup-progress has-errors';
-        textEl.textContent = done + ' / ' + total + ' — ' + failed + ' failed';
-      } else {
-        textEl.className = 'backup-progress done';
-        textEl.textContent = total + ' / ' + total + ' ✓';
-        setTimeout(function () {
-          const t = document.getElementById('backup-progress');
-          const f = document.getElementById('backup-progress-fill');
-          if (t) { t.textContent = ''; t.className = 'backup-progress'; }
-          if (f) { f.style.width = '0%'; f.className = 'backup-progress-fill'; }
-        }, 4000);
-      }
+      finish(false);
+      loadBackupStatuses();
+      return;
     }
 
-    updateProgress();
-
-    for (const entry of fileEntries) {
-      // #29 — Skip files the user has excluded
-      if (skippedFiles.has(entry.relativePath)) {
-        results.push({ error: null, skipped: true });
-        done++;
-        updateProgress();
-        continue;
-      }
-
-      uploadStatus.set(entry.relativePath, 'uploading');
-      renderView();
-
-      const restoredFromVersionId = pendingRestoreTag.get(entry.relativePath) || null;
-
-      let result;
-      try {
-        result = await electronAPI.uploadFile(
-          rootPath,
-          entry.relativePath,
-          uploadBase,
-          restoredFromVersionId
-        );
-        if (result.error) {
-          console.warn('[Files] backup upload failed for', entry.relativePath + ':', result.error);
-        }
-      } catch (err) {
-        console.warn('[Files] backup upload failed for', entry.relativePath + ':', err.message);
-        result = { error: err.message, skipped: false };
-      }
-
-      if (!result.error && !result.skipped) {
-        pendingRestoreTag.delete(entry.relativePath);
-      }
-      uploadStatus.set(entry.relativePath, result.error ? 'error' : 'done');
-      results.push({ error: result.error || null, skipped: !!result.skipped });
-      if (result.error) failed++;
-      done++;
-      updateProgress();
-      renderView();
-    }
-
-    const summary = buildBackupSummary(results);
-    if (summary) {
-      // Auto-runs are silent on "all unchanged" — only surface uploads/failures.
-      const onlyUnchanged = summary.type === 'success' && !/uploaded|failed/.test(summary.message);
-      if (!isAuto || !onlyUnchanged) {
-        window.UI.toast(summary.message, summary.type);
-      }
-    }
+    // unavailable / auth_unavailable / server_unavailable / not_linked
+    if (t) window.UI.toast(t.message, t.type);
+    finish(false);
   }
 
   // ---- View rendering -----------------------------------------------------
 
   function renderView() {
     renderBreadcrumb();
+    updateIncompleteBanner();
 
     const listEl = document.getElementById('file-list');
     if (!listEl) return;
 
-    // #28 — Error boundary
     try {
       _renderViewContent(listEl);
     } catch (err) {
       console.error('[Files] renderView error:', err);
-      listEl.innerHTML = '';
-      const errorLi = document.createElement('li');
-      errorLi.className = 'file-item file-empty';
-      const errorDiv = document.createElement('div');
-      errorDiv.className = 'file-list-error';
-      const icon = document.createElement('div');
-      icon.className = 'file-list-error-icon';
-      icon.textContent = '⚠️';
-      const msg = document.createElement('div');
-      msg.className = 'file-list-error-msg';
-      msg.textContent = 'Something went wrong rendering the file list';
-      const retryBtn = document.createElement('button');
-      retryBtn.textContent = 'Retry';
-      retryBtn.addEventListener('click', function () {
-        if (currentPath) refreshDirectory(currentPath, { silent: true });
-      });
-      errorDiv.appendChild(icon);
-      errorDiv.appendChild(msg);
-      errorDiv.appendChild(retryBtn);
-      errorLi.appendChild(errorDiv);
-      listEl.appendChild(errorLi);
+      listEl.textContent = '';
+      const li = make('li', undefined, { class: 'file-item file-empty' });
+      li.appendChild(make('span', 'Something went wrong rendering the file list', {
+        class: 'file-list-error-msg',
+      }));
+      const retry = make('button', 'Retry');
+      retry.addEventListener('click', function () { refreshDirectory(); });
+      li.appendChild(retry);
+      listEl.appendChild(li);
     }
+  }
+
+  function updateIncompleteBanner() {
+    const el = document.getElementById('incomplete-banner');
+    if (!el) return;
+    el.textContent = INCOMPLETE_TEXT;
+    el.classList.toggle('hidden', _listingComplete && _statusComplete);
   }
 
   function _renderViewContent(listEl) {
     const combined = allEntries.slice();
-    for (const [relPath, b] of cloudOnlyFiles) {
+    for (const [relPath, f] of cloudOnlyFiles) {
       if (!combined.some(function (e) { return e.relativePath === relPath; })) {
         const parts = relPath.split('/');
         combined.push({
           name: parts[parts.length - 1],
           relativePath: relPath,
           isDirectory: false,
-          size: b.size,
-          modified: null,
+          size: f.current ? f.current.size : 0,
+          modified: f.current ? f.current.mtime_ms : 0,
           isCloudOnly: true,
         });
       }
     }
 
-    if (combined.length === 0) {
-      listEl.innerHTML = `
-        <li class="file-item file-empty file-item-empty-wrap">
-          <div class="empty-state empty-state--compact">
-            <div class="empty-state-icon">📂</div>
-            <h3 class="empty-state-title">Empty folder</h3>
-            <p class="empty-state-body">No files here yet.</p>
-          </div>
-        </li>`;
-      return;
-    }
-
     const tree = buildTree(combined);
     const viewNode = resolveViewNode(tree);
-
-    // #21 — Apply search filter
     const filteredChildren = filterTree(viewNode.children, _searchQuery);
 
-    listEl.innerHTML = '';
+    listEl.textContent = '';
     if (Object.keys(viewNode.children).length === 0) {
-      const li = document.createElement('li');
-      li.className = 'file-item file-empty file-item-empty-wrap';
-      const wrap = document.createElement('div');
-      wrap.className = 'empty-state empty-state--compact';
-      wrap.innerHTML = '<div class="empty-state-icon">📂</div><h3 class="empty-state-title">Empty folder</h3><p class="empty-state-body">No files here yet.</p>';
-      li.appendChild(wrap);
-      listEl.appendChild(li);
+      listEl.appendChild(buildEmptyRow('Empty folder', 'No files here yet.'));
     } else if (_searchQuery && Object.keys(filteredChildren).length === 0) {
-      // Search with no results
-      const li = document.createElement('li');
-      li.className = 'file-item file-empty';
-      const msg = document.createElement('span');
-      msg.className = 'file-search-empty';
-      msg.textContent = 'No files match "' + _searchQuery + '"';
-      li.appendChild(msg);
+      const li = make('li', undefined, { class: 'file-item file-empty' });
+      li.appendChild(make('span', 'No files match "' + _searchQuery + '"', {
+        class: 'file-search-empty',
+      }));
       listEl.appendChild(li);
     } else {
       renderTree(listEl, filteredChildren);
     }
   }
 
+  function buildEmptyRow(title, body) {
+    const li = make('li', undefined, { class: 'file-item file-empty file-item-empty-wrap' });
+    const wrap = make('div', undefined, { class: 'empty-state empty-state--compact' });
+    wrap.appendChild(make('div', '📂', { class: 'empty-state-icon' }));
+    wrap.appendChild(make('h3', title, { class: 'empty-state-title' }));
+    wrap.appendChild(make('p', body, { class: 'empty-state-body' }));
+    li.appendChild(wrap);
+    return li;
+  }
+
   function renderBreadcrumb() {
     const el = document.getElementById('breadcrumb');
     if (!el) return;
-    el.innerHTML = '';
+    el.textContent = '';
 
     if (!currentPath) {
-      const h2 = document.createElement('h2');
-      h2.className = 'view-title';
-      h2.textContent = 'Local Folder';
-      el.appendChild(h2);
+      el.appendChild(make('h2', 'Local Folder', { class: 'view-title' }));
       return;
     }
 
     const rootName = currentPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Root';
 
-    const nav = document.createElement('nav');
-    nav.className = 'breadcrumb';
+    const nav = make('nav', undefined, { class: 'breadcrumb' });
     nav.setAttribute('aria-label', 'Folder navigation');
 
     if (viewStack.length > 0) {
-      const back = document.createElement('button');
-      back.className = 'breadcrumb-back';
-      back.setAttribute('aria-label', 'Go up one level');
-      back.textContent = '← Back';
+      const back = make('button', '← Back', {
+        class: 'breadcrumb-back', 'aria-label': 'Go up one level',
+      });
       back.addEventListener('click', function () { navigateTo(viewStack.length - 1); });
       nav.appendChild(back);
     }
 
-    const rootBtn = document.createElement('button');
-    rootBtn.className = 'breadcrumb-seg breadcrumb-root' + (viewStack.length === 0 ? ' active' : '');
-    rootBtn.setAttribute('title', currentPath);
-    rootBtn.innerHTML = '📁 ' + truncateName(rootName, 22);
+    const rootBtn = make('button', '📁 ' + rootName, {
+      class: 'breadcrumb-seg breadcrumb-root' + (viewStack.length === 0 ? ' active' : ''),
+      title: currentPath,
+    });
     rootBtn.addEventListener('click', function () { navigateTo(0); });
     nav.appendChild(rootBtn);
 
     viewStack.forEach(function (seg, i) {
-      const sep = document.createElement('span');
-      sep.className = 'breadcrumb-sep';
-      sep.setAttribute('aria-hidden', 'true');
-      sep.textContent = '›';
-      nav.appendChild(sep);
+      nav.appendChild(make('span', '›', { class: 'breadcrumb-sep', 'aria-hidden': 'true' }));
 
-      const segBtn = document.createElement('button');
-      const isLast = i === viewStack.length - 1;
-      segBtn.className = 'breadcrumb-seg' + (isLast ? ' active' : '');
-      segBtn.setAttribute('title', seg.relativePath);
-      segBtn.innerHTML = truncateName(seg.name, 22);
+      const segBtn = make('button', seg.name, {
+        class: 'breadcrumb-seg' + (i === viewStack.length - 1 ? ' active' : ''),
+        title: seg.name,
+      });
       const depth = i + 1;
       segBtn.addEventListener('click', function () { navigateTo(depth); });
       nav.appendChild(segBtn);
@@ -877,7 +897,7 @@ if (typeof module !== 'undefined') {
     return node;
   }
 
-  // ---- Tree building ------------------------------------------------------
+  // ---- Tree building and rendering ---------------------------------------
 
   function buildTree(entries) {
     const root = { children: {} };
@@ -899,10 +919,7 @@ if (typeof module !== 'undefined') {
     return root;
   }
 
-  // ---- Tree rendering -----------------------------------------------------
-
   function renderTree(ul, children) {
-    // #22 — sort using pure sortEntries function
     const keys = sortEntries(Object.keys(children), children, _sortField, _sortDir);
 
     for (const name of keys) {
@@ -911,193 +928,167 @@ if (typeof module !== 'undefined') {
       const isDir = entry ? entry.isDirectory : Object.keys(node.children).length > 0;
       const relPath = entry ? entry.relativePath : name;
 
-      const status = uploadStatus.get(relPath);
-      const isSkipped = !isDir && skippedFiles.has(relPath);
-      const li = document.createElement('li');
-      li.className = 'file-item' +
-        (isDir ? ' is-dir' : '') +
-        (!isDir && status === 'outdated' ? ' outdated-file' : '') +
-        (isSkipped ? ' skipped-file' : '');
-
       if (isDir) {
-        const isOpen = expandedPaths.has(relPath);
-
-        const toggle = document.createElement('button');
-        toggle.className = 'tree-toggle';
-        toggle.textContent = isOpen ? '▼' : '▶';
-        toggle.setAttribute('aria-label', isOpen ? 'Collapse' : 'Expand');
-
-        const icon = document.createElement('span');
-        icon.className = 'file-icon';
-        icon.textContent = '📁';
-
-        const nameEl = document.createElement('span');
-        nameEl.className = 'file-name folder-link';
-        nameEl.setAttribute('title', name + ' — click to open');
-        nameEl.innerHTML = truncateName(name, 40);
-        nameEl.addEventListener('click', function () {
-          if (entry) navigateInto(entry);
-        });
-
-        li.appendChild(toggle);
-        li.appendChild(icon);
-        li.appendChild(nameEl);
-
-        if (entry) {
-          const infoBtn = buildInfoButton(entry);
-          infoBtn.style.marginLeft = 'auto';
-          li.appendChild(infoBtn);
-        }
-
-        const childUl = document.createElement('ul');
-        childUl.className = 'tree-children' + (isOpen ? '' : ' hidden');
-        renderTree(childUl, node.children);
-
-        toggle.addEventListener('click', function () {
-          const open = !childUl.classList.contains('hidden');
-          childUl.classList.toggle('hidden', open);
-          toggle.textContent = open ? '▶' : '▼';
-          toggle.setAttribute('aria-label', open ? 'Expand' : 'Collapse');
-          if (open) expandedPaths.delete(relPath);
-          else expandedPaths.add(relPath);
-        });
-
-        ul.appendChild(li);
-        ul.appendChild(childUl);
-
+        ul.appendChild(buildDirectoryRow(name, entry, node, relPath));
       } else {
-        const isCloudOnly = entry && entry.isCloudOnly;
-        if (isCloudOnly) li.classList.add('cloud-only');
-
-        const icon = document.createElement('span');
-        icon.className = 'file-icon';
-        icon.textContent = fileTypeIcon(name);
-
-        const nameEl = document.createElement('span');
-        nameEl.className = 'file-name' + (isCloudOnly ? '' : ' file-link');
-        const canPreview = !isCloudOnly && entry && !!previewType(name);
-        const cloudCanPreview = isCloudOnly && entry && !!previewType(name);
-        const openHint = isCloudOnly
-          ? (cloudCanPreview ? name + ' — click to preview' : name + ' — cloud only')
-          : (canPreview ? name + ' — click to preview' : name + ' — click to open');
-        nameEl.setAttribute('title', openHint);
-        nameEl.innerHTML = truncateName(name, 40);
-        if (entry && (canPreview || cloudCanPreview)) {
-          nameEl.setAttribute('role', 'button');
-          nameEl.setAttribute('tabindex', '0');
-          function doOpen() { openPreviewModal(entry); }
-          nameEl.addEventListener('click', doOpen);
-          nameEl.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doOpen(); }
-          });
-        } else if (!isCloudOnly && entry) {
-          nameEl.setAttribute('role', 'button');
-          nameEl.setAttribute('tabindex', '0');
-          function doOpen() {
-            electronAPI.openFile(currentPath, entry.relativePath).then(function (result) {
-              if (result && result.error) window.UI.toast('Could not open file: ' + result.error, 'error');
-            }).catch(function () {
-              window.UI.toast('Could not open file', 'error');
-            });
-          }
-          nameEl.addEventListener('click', doOpen);
-          nameEl.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doOpen(); }
-          });
-        }
-
-        const meta = document.createElement('span');
-        meta.className = 'file-meta';
-        meta.textContent = entry ? formatSize(entry.size) : '';
-
-        li.appendChild(icon);
-        li.appendChild(nameEl);
-        li.appendChild(meta);
-
-        if (isCloudOnly) {
-          const dlBtn = document.createElement('button');
-          dlBtn.className = 'cloud-download-btn';
-          dlBtn.textContent = '☁';
-          dlBtn.setAttribute('title', 'Download from cloud');
-          dlBtn.addEventListener('click', function () { downloadCloudFile(relPath); });
-          li.appendChild(dlBtn);
-
-          const delBtn = document.createElement('button');
-          delBtn.className = 'cloud-delete-btn';
-          delBtn.textContent = '🗑';
-          delBtn.setAttribute('title', 'Delete from cloud');
-          delBtn.addEventListener('click', function () { deleteCloudBackup(relPath, { isCloudOnly: true }); });
-          li.appendChild(delBtn);
-        } else {
-          const statusEl = document.createElement('span');
-          if (status === 'uploading') {
-            statusEl.className = 'backup-status uploading';
-            statusEl.setAttribute('aria-label', 'Uploading…');
-          } else if (status === 'done') {
-            statusEl.className = 'backup-status done';
-            statusEl.textContent = '✓';
-            statusEl.setAttribute('aria-label', 'Backed up');
-          } else if (status === 'outdated') {
-            statusEl.className = 'backup-status outdated';
-            statusEl.textContent = '↑';
-            statusEl.setAttribute('aria-label', 'Local file has changed — backup outdated');
-          } else if (status === 'error') {
-            statusEl.className = 'backup-status error';
-            statusEl.textContent = '✗';
-            statusEl.setAttribute('aria-label', 'Backup failed');
-          } else {
-            statusEl.className = 'backup-status local-only';
-            statusEl.textContent = '○';
-            statusEl.setAttribute('aria-label', 'Not backed up');
-          }
-          const slot = document.createElement('button');
-          slot.className = 'icon-slot';
-          slot.setAttribute('type', 'button');
-          slot.setAttribute('tabindex', '-1');
-          slot.appendChild(statusEl);
-          li.appendChild(slot);
-
-          const archiveBtn = document.createElement('button');
-          archiveBtn.className = 'cloud-archive-btn';
-          archiveBtn.textContent = '☁';
-          archiveBtn.setAttribute('title', 'Archive to cloud and remove local copy');
-          archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
-          li.appendChild(archiveBtn);
-        }
-
-        li.appendChild(buildInfoButton(entry));
-
-        if (entry && previewType(entry.name)) {
-          const prevBtn = buildPreviewButton(entry);
-          li.appendChild(prevBtn);
-        }
-
-        // #29 — Right-click context menu for skip toggle (non-cloud-only files only)
-        if (!isCloudOnly && entry) {
-          li.addEventListener('contextmenu', function (e) {
-            e.preventDefault();
-            showFileContextMenu(e.clientX, e.clientY, entry, li);
-          });
-        }
-
-        ul.appendChild(li);
+        ul.appendChild(buildFileRow(name, entry, relPath));
       }
     }
   }
 
-  // ---- #29 — Context menu -------------------------------------------------
+  function buildDirectoryRow(name, entry, node, relPath) {
+    const isOpen = expandedPaths.has(relPath);
+    const li = make('li', undefined, { class: 'file-item is-dir' });
 
-  function showFileContextMenu(x, y, entry, li) {
-    // Remove any existing context menu
+    const toggle = make('button', isOpen ? '▼' : '▶', {
+      class: 'tree-toggle', 'aria-label': isOpen ? 'Collapse' : 'Expand',
+    });
+    li.appendChild(toggle);
+    li.appendChild(make('span', '📁', { class: 'file-icon' }));
+
+    const nameEl = make('span', name, { class: 'file-name folder-link', title: name + ' — click to open' });
+    nameEl.addEventListener('click', function () {
+      if (entry) navigateInto(entry);
+    });
+    li.appendChild(nameEl);
+
+    if (entry) {
+      const infoBtn = buildInfoButton(entry);
+      infoBtn.style.marginLeft = 'auto';
+      li.appendChild(infoBtn);
+    }
+
+    const childUl = make('ul', undefined, {
+      class: 'tree-children' + (isOpen ? '' : ' hidden'),
+    });
+    renderTree(childUl, node.children);
+
+    toggle.addEventListener('click', function () {
+      const open = !childUl.classList.contains('hidden');
+      childUl.classList.toggle('hidden', open);
+      toggle.textContent = open ? '▶' : '▼';
+      toggle.setAttribute('aria-label', open ? 'Expand' : 'Collapse');
+      if (open) expandedPaths.delete(relPath);
+      else expandedPaths.add(relPath);
+    });
+
+    const fragment = document.createDocumentFragment();
+    fragment.appendChild(li);
+    fragment.appendChild(childUl);
+    return fragment;
+  }
+
+  function buildFileRow(name, entry, relPath) {
+    const isCloudOnly = Boolean(entry && entry.isCloudOnly);
+    const isLink = Boolean(entry && entry.link === true);
+    const neverBackedUp = Boolean(entry && entry.neverBackedUp === true);
+    const status = uploadStatus.get(relPath);
+    const li = make('li', undefined, {
+      class: 'file-item'
+        + (isCloudOnly ? ' cloud-only' : '')
+        + (status === 'outdated' ? ' outdated-file' : ''),
+    });
+
+    li.appendChild(make('span', isLink ? '🔗' : fileTypeIcon(name), { class: 'file-icon' }));
+
+    const nameEl = make('span', name, {
+      class: 'file-name' + (!isCloudOnly && !isLink ? ' file-link' : ''),
+    });
+    const canPreview = Boolean(entry) && !isLink && Boolean(previewType(name));
+    const hint = isCloudOnly
+      ? (canPreview ? name + ' — click to preview' : name + ' — cloud only')
+      : isLink
+        ? name + ' — link'
+        : (canPreview ? name + ' — click to preview' : name + ' — click to open');
+    nameEl.setAttribute('title', hint);
+
+    if (entry && canPreview) {
+      nameEl.setAttribute('role', 'button');
+      nameEl.setAttribute('tabindex', '0');
+      const doOpen = function () { openPreviewModal(entry); };
+      nameEl.addEventListener('click', doOpen);
+      nameEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doOpen(); }
+      });
+    } else if (entry && !isCloudOnly && !isLink) {
+      nameEl.setAttribute('role', 'button');
+      nameEl.setAttribute('tabindex', '0');
+      const doOpen = function () { openLocalFile(entry); };
+      nameEl.addEventListener('click', doOpen);
+      nameEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doOpen(); }
+      });
+    }
+
+    li.appendChild(nameEl);
+    li.appendChild(make('span', entry ? formatSize(entry.size) : '', { class: 'file-meta' }));
+
+    if (isCloudOnly) {
+      const dlBtn = make('button', '☁', {
+        class: 'cloud-download-btn', title: 'Download from cloud',
+      });
+      dlBtn.addEventListener('click', function () { downloadCloudFile(relPath); });
+      li.appendChild(dlBtn);
+
+      const delBtn = make('button', '🗑', { class: 'cloud-delete-btn', title: 'Delete from cloud' });
+      delBtn.addEventListener('click', function () { deleteCloudBackup(relPath); });
+      li.appendChild(delBtn);
+    } else if (!isLink) {
+      const statusEl = make('span');
+      if (status === 'done') {
+        statusEl.className = 'backup-status done';
+        statusEl.textContent = '✓';
+        statusEl.setAttribute('aria-label', 'Backed up');
+      } else if (status === 'outdated') {
+        statusEl.className = 'backup-status outdated';
+        statusEl.textContent = '↑';
+        statusEl.setAttribute('aria-label', 'Local file has changed — backup outdated');
+      } else {
+        statusEl.className = 'backup-status local-only';
+        statusEl.textContent = '○';
+        statusEl.setAttribute('aria-label', 'Not backed up');
+      }
+      const slot = make('button', undefined, {
+        class: 'icon-slot', type: 'button', tabindex: '-1',
+      });
+      slot.appendChild(statusEl);
+      li.appendChild(slot);
+
+      if (!neverBackedUp) {
+        const archiveBtn = make('button', '☁', {
+          class: 'cloud-archive-btn', title: 'Archive to cloud and remove local copy',
+        });
+        archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
+        li.appendChild(archiveBtn);
+      }
+    }
+
+    li.appendChild(buildInfoButton(entry));
+
+    if (entry && !isLink && previewType(entry.name)) {
+      li.appendChild(buildPreviewButton(entry));
+    }
+
+    if (!isCloudOnly && !isLink && !neverBackedUp
+      && (status === 'done' || status === 'outdated')) {
+      li.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        showFileContextMenu(e.clientX, e.clientY, entry);
+      });
+    }
+
+    return li;
+  }
+
+  // ---- Context menu -------------------------------------------------------
+
+  function showFileContextMenu(x, y, entry) {
     const existing = document.getElementById('file-context-menu');
     if (existing) existing.remove();
 
-    const isSkipped = skippedFiles.has(entry.relativePath);
-    const menu = document.createElement('div');
-    menu.id = 'file-context-menu';
-    menu.className = 'context-menu';
+    const menu = make('div', undefined, { id: 'file-context-menu', class: 'context-menu' });
     menu.style.left = x + 'px';
-    menu.style.top  = y + 'px';
+    menu.style.top = y + 'px';
 
     function closeMenu() {
       menu.remove();
@@ -1105,44 +1096,20 @@ if (typeof module !== 'undefined') {
       document.removeEventListener('keydown', dismissKey, true);
     }
 
-    const item = document.createElement('button');
-    item.className = 'context-menu-item';
-    item.textContent = isSkipped ? 'Include in backups' : 'Skip this file in backups';
-    item.addEventListener('click', function () {
-      closeMenu();
-      if (isSkipped) {
-        skippedFiles.delete(entry.relativePath);
-      } else {
-        skippedFiles.add(entry.relativePath);
-      }
-      li.classList.toggle('skipped-file', !isSkipped);
+    const delItem = make('button', 'Delete cloud backup', {
+      class: 'context-menu-item context-menu-item--danger',
     });
+    delItem.addEventListener('click', function () {
+      closeMenu();
+      deleteCloudBackup(entry.relativePath);
+    });
+    menu.appendChild(delItem);
 
-    const hasBkup = uploadStatus.get(entry.relativePath) === 'done' ||
-      uploadStatus.get(entry.relativePath) === 'outdated' ||
-      backupRecords.has(entry.relativePath);
-    if (hasBkup) {
-      const delItem = document.createElement('button');
-      delItem.className = 'context-menu-item context-menu-item--danger';
-      delItem.textContent = 'Delete cloud backup';
-      delItem.addEventListener('click', function () {
-        closeMenu();
-        deleteCloudBackup(entry.relativePath, { isCloudOnly: false });
-      });
-      menu.appendChild(delItem);
-    }
-
-    menu.appendChild(item);
     document.body.appendChild(menu);
 
-    // Position correction if off-screen
     const rect = menu.getBoundingClientRect();
-    if (rect.right > window.innerWidth) {
-      menu.style.left = (x - rect.width) + 'px';
-    }
-    if (rect.bottom > window.innerHeight) {
-      menu.style.top = (y - rect.height) + 'px';
-    }
+    if (rect.right > window.innerWidth) menu.style.left = (x - rect.width) + 'px';
+    if (rect.bottom > window.innerHeight) menu.style.top = (y - rect.height) + 'px';
 
     function dismiss(e) {
       if (!menu.contains(e.target)) closeMenu();
@@ -1154,121 +1121,142 @@ if (typeof module !== 'undefined') {
     document.addEventListener('keydown', dismissKey, true);
   }
 
+  // ---- Open a local file --------------------------------------------------
+
+  async function openLocalFile(entry) {
+    let r;
+    try {
+      r = await electronAPI.openFile(currentFolderId, entry.relativePath);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+    if (r && r.ok) return;
+
+    const code = (r && r.error && r.error.code) || 'internal_error';
+    if (code === 'signed_out') { window.Auth.checkSession(); return; }
+
+    const texts = {
+      blocked_type: 'This app does not open this type of file. To open or run it, use your file manager.',
+      symlink_target: 'This app does not work with links. Use your file manager.',
+      local_missing: 'This file is no longer on this PC.',
+      local_not_file: 'This path cannot be restored safely.',
+      open_failed: 'Could not open the file.',
+    };
+    window.UI.toast(texts[code] || 'Something went wrong. Try again.', 'error');
+  }
+
   // ---- Cloud archive (local → cloud only) ---------------------------------
 
   async function moveToCloudOnly(entry) {
     closeMetadataModal();
-
-    // Upload first if not already current.
-    const status = uploadStatus.get(entry.relativePath);
-    if (status !== 'done') {
-      uploadStatus.set(entry.relativePath, 'uploading');
-      renderView();
-
-      const uploadBase = window.APIClient.BASE_URL + '/api/folders/' + currentFolderId + '/backup';
-      const result = await electronAPI.uploadFile(
-        currentPath, entry.relativePath, uploadBase
-      );
-
-      if (result.error) {
-        uploadStatus.delete(entry.relativePath);
-        renderView();
-        window.UI.toast('Upload failed: ' + result.error, 'error');
-        return;
-      }
-      uploadStatus.set(entry.relativePath, 'done');
-      renderView();
+    let r;
+    try {
+      r = await electronAPI.moveToCloudOnly(currentFolderId, entry.relativePath);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
     }
 
-    // Delete the local copy.
-    const delResult = await electronAPI.deleteFile(currentPath, entry.relativePath);
-    if (delResult.error) {
-      window.UI.toast('Could not remove local file: ' + delResult.error, 'error');
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'local_changed') {
+        window.UI.toast('The file changed while uploading. It was kept on this PC.', 'error');
+      } else if (code === 'signed_out') {
+        window.Auth.checkSession();
+      } else {
+        window.UI.toast(actionErrorText(code), 'error');
+      }
       return;
     }
 
-    // Promote to cloud-only in UI state.
-    const rec = backupRecords.get(entry.relativePath) ||
-      { relative_path: entry.relativePath, size: entry.size };
-    cloudOnlyFiles.set(entry.relativePath, rec);
-    allEntries = allEntries.filter(function (e) { return e.relativePath !== entry.relativePath; });
-    uploadStatus.delete(entry.relativePath);
-    renderView();
-
+    const listed = await refreshDirectory();
+    if (listed) loadBackupStatuses();
     window.UI.toast('Archived to cloud: ' + entry.name, 'success');
   }
 
   // ---- Cloud download -----------------------------------------------------
 
   async function downloadCloudFile(relativePath) {
-    if (!currentPath || !currentFolderId) return;
+    if (!currentFolderId) return;
+    let r;
     try {
-      const resp = await window.API.downloadFromFolder(currentFolderId, relativePath);
-      if (!resp.ok) {
-        window.UI.toast('Download failed: HTTP ' + resp.status, 'error');
-        return;
-      }
-      const buffer = await resp.arrayBuffer();
-      const result = await electronAPI.saveFile(currentPath, relativePath, buffer);
-      if (result.error) {
-        window.UI.toast('Could not save file: ' + result.error, 'error');
-        return;
-      }
-      cloudOnlyFiles.delete(relativePath);
-      uploadStatus.set(relativePath, 'done');
-      await refreshDirectory(currentPath, { silent: true });
-      window.UI.toast('Downloaded: ' + relativePath.split('/').pop(), 'success');
-    } catch (e) {
-      window.UI.toast('Download error: ' + e.message, 'error');
+      r = await electronAPI.restoreVersion({ folderId: currentFolderId, path: relativePath });
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
     }
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') window.Auth.checkSession();
+      else window.UI.toast(actionErrorText(code), 'error');
+      return;
+    }
+
+    const listed = await refreshDirectory();
+    if (listed) loadBackupStatuses();
+    window.UI.toast('Downloaded: ' + relativePath.split('/').pop(), 'success');
   }
 
   // ---- Delete cloud backup ------------------------------------------------
 
-  async function deleteCloudBackup(relativePath, { isCloudOnly } = {}) {
+  async function deleteCloudBackup(relativePath) {
     if (!currentFolderId) return;
-
+    // Bind to the folder the user started on: navigation during the await must not
+    // make the DELETE target a different folder with the same relative path.
+    const folderId = currentFolderId;
     const name = relativePath.split('/').pop();
-    const msg = isCloudOnly
-      ? 'Delete "' + name + '" from cloud? This cannot be undone.'
-      : 'Delete cloud backup of "' + name + '"? The local file will not be affected.';
 
-    if (!window.confirm(msg)) return;
-
+    let details;
     try {
-      const resp = await window.API.deleteFileBackup(currentFolderId, relativePath);
+      const resp = await window.API.getFile(folderId, relativePath);
       if (!resp.ok) {
-        const body = await resp.json().catch(function () { return {}; });
-        window.UI.toast('Delete failed: ' + (body.error || 'HTTP ' + resp.status), 'error');
+        if (resp.status === 410) {
+          let body = null;
+          try { body = await resp.json(); } catch { body = null; }
+          if (body && body.error === 'folder_in_bin') {
+            window.UI.toast(FOLDER_IN_BIN_TEXT, 'info');
+            return;
+          }
+        }
+        window.UI.toast('Could not load the file details.', 'error');
         return;
       }
-    } catch (e) {
-      window.UI.toast('Delete error: ' + e.message, 'error');
+      details = await resp.json();
+    } catch {
+      window.UI.toast('Could not load the file details.', 'error');
       return;
     }
 
-    cloudOnlyFiles.delete(relativePath);
-    backupRecords.delete(relativePath);
-    uploadStatus.delete(relativePath);
-    renderView();
-    window.UI.toast('Deleted cloud backup: ' + name, 'success');
+    if (currentFolderId !== folderId) return;
+
+    let msg = 'Move "' + name + '" and all its versions to the server bin? It is kept for 90 days.';
+    if (details.file && details.file.missing_since === null) {
+      msg += ' This file was on a computer at the last backup. The next backup will copy it '
+        + 'again unless you delete it there too.';
+    }
+    if (!window.confirm(msg)) return;
+
+    let resp;
+    try {
+      resp = await window.API.deleteFile(folderId, relativePath);
+    } catch {
+      window.UI.toast('Could not move the file to the bin.', 'error');
+      return;
+    }
+    if (!resp.ok) {
+      window.UI.toast('Could not move the file to the bin.', 'error');
+      return;
+    }
+    window.UI.toast('Moved "' + name + '" to the server bin.', 'success');
+    loadBackupStatuses();
   }
 
   // ---- Helpers ------------------------------------------------------------
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
   function buildInfoButton(entry) {
-    const btn = document.createElement('button');
-    btn.className = 'file-info-btn';
-    btn.setAttribute('type', 'button');
-    btn.setAttribute('aria-label', 'View details');
+    const btn = make('button', 'ⓘ', {
+      class: 'file-info-btn', type: 'button', 'aria-label': 'View details',
+    });
     btn.setAttribute('data-tooltip', 'Details');
-    btn.textContent = 'ⓘ';
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
       openMetadataModal(entry);
@@ -1277,12 +1265,10 @@ if (typeof module !== 'undefined') {
   }
 
   function buildPreviewButton(entry) {
-    const btn = document.createElement('button');
-    btn.className = 'file-preview-btn';
-    btn.setAttribute('type', 'button');
-    btn.setAttribute('aria-label', 'Preview ' + entry.name);
+    const btn = make('button', '🔍', {
+      class: 'file-preview-btn', type: 'button', 'aria-label': 'Preview ' + entry.name,
+    });
     btn.setAttribute('data-tooltip', 'Preview');
-    btn.textContent = '🔍';
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
       openPreviewModal(entry);
@@ -1290,201 +1276,57 @@ if (typeof module !== 'undefined') {
     return btn;
   }
 
-  function reloadVersionList(ul, entry) {
-    ul.innerHTML = '';
-    ul.appendChild(Object.assign(document.createElement('li'), {
-      textContent: 'Refreshing…',
-      className: 'backup-history-item',
-    }));
-    window.API.getFileVersions(currentFolderId, entry.relativePath).then(function (r) {
-      if (!r.ok) throw new Error();
-      return r.json();
-    }).then(function (d) {
-      ul.innerHTML = '';
-      populateVersionList(ul, d.versions || [], entry);
-    }).catch(function (err) {
-      console.warn('[Files] Failed to load versions:', err);
-      ul.innerHTML = '<li class="backup-history-item" style="color:var(--color-error)">Could not load versions.</li>';
-      window.UI.toast('Could not load versions', 'error');
-    });
-  }
-
-  function populateVersionList(ul, versions, entry) {
-    const versionById = new Map(versions.map(function (v) { return [v.id, v.version]; }));
-    versions.forEach(function (v) {
-      const li = document.createElement('li');
-      li.className = 'backup-history-item';
-
-      const verBadge = document.createElement('span');
-      verBadge.className = 'version-badge';
-      verBadge.textContent = 'v' + v.version;
-      li.appendChild(verBadge);
-
-      if (v.restored_from_version_id != null) {
-        const sourceVersion = versionById.get(v.restored_from_version_id);
-        const provenanceEl = document.createElement('span');
-        provenanceEl.className = 'version-provenance';
-        provenanceEl.textContent = sourceVersion != null
-          ? 'restored from v' + sourceVersion
-          : 'restored from earlier version';
-        provenanceEl.setAttribute('title', 'This version was created by restoring a previous version');
-        li.appendChild(provenanceEl);
-      }
-
-      const dateEl = document.createElement('span');
-      dateEl.className = 'backup-history-item-date';
-      dateEl.textContent = formatDate(new Date(v.backed_up_at).getTime());
-
-      const sizeEl = document.createElement('span');
-      sizeEl.textContent = formatSize(v.size || 0);
-
-      const restoreBtn = document.createElement('button');
-      restoreBtn.className = 'version-restore-btn';
-      restoreBtn.textContent = '↓ Restore';
-      restoreBtn.setAttribute('title', 'Restore this version locally and back it up immediately');
-      restoreBtn.addEventListener('click', function () {
-        restoreBtn.disabled = true;
-        restoreBtn.textContent = 'Checking…';
-
-        function doRestoreAndUpload() {
-          restoreBtn.textContent = 'Restoring…';
-          window.API.downloadFileVersion(currentFolderId, v.id).then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.arrayBuffer();
-          }).then(function (buffer) {
-            return window.electronAPI.saveFile(currentPath, entry.relativePath, buffer);
-          }).then(function (result) {
-            if (result && result.error) throw new Error(result.error);
-            restoreBtn.textContent = 'Backing up…';
-            const uploadBase = window.APIClient.BASE_URL + '/api/folders/' + currentFolderId + '/backup';
-            return window.electronAPI.uploadFile(currentPath, entry.relativePath, uploadBase, v.id);
-          }).then(function (uploadResult) {
-            if (uploadResult && uploadResult.error) throw new Error(uploadResult.error);
-            uploadStatus.set(entry.relativePath, 'done');
-            pendingRestoreTag.delete(entry.relativePath);
-            restoreBtn.textContent = '✓ Restored';
-            window.UI.toast('Restored ' + entry.name + ' to v' + v.version, 'success');
-            renderView();
-            reloadVersionList(ul, entry);
-          }).catch(function (e) {
-            restoreBtn.disabled = false;
-            restoreBtn.textContent = '↓ Restore';
-            window.UI.toast('Restore failed: ' + e.message, 'error');
-          });
-        }
-
-        // Check if local file already matches this version before restoring.
-        window.electronAPI.checksumFile(currentPath, entry.relativePath).then(function (res) {
-          if (!res.error && res.checksum && res.checksum.toLowerCase() === v.checksum_sha256.toLowerCase()) {
-            restoreBtn.disabled = false;
-            restoreBtn.textContent = '↓ Restore';
-            window.UI.toast('Local file already matches v' + v.version + ' — nothing to restore', 'info');
-          } else {
-            doRestoreAndUpload();
-          }
-        }).catch(function () {
-          // Can't stat local file (e.g. deleted) — proceed with restore anyway.
-          doRestoreAndUpload();
-        });
-      });
-
-      li.appendChild(dateEl);
-      li.appendChild(sizeEl);
-      li.appendChild(restoreBtn);
-      ul.appendChild(li);
-    });
-  }
+  // ---- Metadata modal -----------------------------------------------------
 
   function openMetadataModal(entry) {
     closeMetadataModal();
 
     const sep = '/';
     const absPath = currentPath + sep + entry.relativePath;
-    const parentDir = entry.relativePath.includes('/')
-      ? currentPath + sep + entry.relativePath.split('/').slice(0, -1).join('/')
-      : currentPath;
 
     const rows = [];
-    rows.push(['Type', entry.isDirectory ? 'Folder' : 'File']);
+    rows.push(['Type', entry.isDirectory ? 'Folder' : entry.link ? 'Link' : 'File']);
     rows.push(['Full path', absPath]);
-    if (!entry.isDirectory) {
-      rows.push(['Size', formatSize(entry.size)]);
-    }
+    if (!entry.isDirectory) rows.push(['Size', formatSize(entry.size)]);
     if (entry.modified) rows.push(['Modified', formatDate(entry.modified)]);
     if (entry.created && entry.created > 0) rows.push(['Created', formatDate(entry.created)]);
 
-    // Full (untruncated) values for copy-to-clipboard. Keyed by label.
-    const copyValues = { 'Full path': absPath };
-
     if (!entry.isDirectory) {
-      if (entry.isCloudOnly) {
-        rows.push(['Backup', 'Cloud only — not present locally']);
-      } else {
-        rows.push(['Backup', formatBackupStatusLabel(uploadStatus.get(entry.relativePath))]);
-      }
-      const rec = backupRecords.get(entry.relativePath);
-      if (rec) {
-        if (rec.last_backed_up_at) {
-          rows.push(['Last backed up', formatDate(new Date(rec.last_backed_up_at).getTime())]);
-        }
-        if (rec.checksum_sha256) {
-          const h = rec.checksum_sha256;
-          rows.push(['SHA-256', h.slice(0, 8) + '…' + h.slice(-8)]);
-          copyValues['SHA-256'] = h;
-        }
-      }
+      if (entry.isCloudOnly) rows.push(['Backup', 'Cloud only — not present locally']);
+      else if (entry.neverBackedUp) rows.push(['Backup', 'Not backed up']);
+      else rows.push(['Backup', formatBackupStatusLabel(uploadStatus.get(entry.relativePath))]);
     }
 
-    const icon = entry.isDirectory ? '📁' : '📄';
+    const copyValues = { 'Full path': absPath };
 
-    const overlay = document.createElement('div');
-    overlay.id = 'metadata-modal';
-    overlay.className = 'modal-overlay';
+    const overlay = make('div', undefined, { id: 'metadata-modal', class: 'modal-overlay' });
     overlay.addEventListener('click', function (e) {
       if (e.target === overlay) closeMetadataModal();
     });
 
-    const card = document.createElement('div');
-    card.className = 'modal-card';
-    card.setAttribute('role', 'dialog');
+    const card = make('div', undefined, { class: 'modal-card', role: 'dialog' });
     card.setAttribute('aria-modal', 'true');
 
-    const header = document.createElement('div');
-    header.className = 'modal-header';
-    header.innerHTML = '<span class="modal-title-icon">' + icon + '</span>';
+    const header = make('div', undefined, { class: 'modal-header' });
+    header.appendChild(make('span', entry.isDirectory ? '📁' : '📄', { class: 'modal-title-icon' }));
+    header.appendChild(make('h3', entry.name, { class: 'modal-title' }));
 
-    const titleEl = document.createElement('h3');
-    titleEl.className = 'modal-title';
-    titleEl.textContent = entry.name;
-    header.appendChild(titleEl);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'modal-close';
-    closeBtn.setAttribute('aria-label', 'Close');
-    closeBtn.textContent = '×';
+    const closeBtn = make('button', '×', { class: 'modal-close', 'aria-label': 'Close' });
     closeBtn.addEventListener('click', closeMetadataModal);
     header.appendChild(closeBtn);
 
-    const body = document.createElement('div');
-    body.className = 'modal-body';
-
+    const body = make('div', undefined, { class: 'modal-body' });
+    const list = make('dl', undefined, { class: 'meta-list' });
     const copyableLabels = new Set(['Full path', 'SHA-256']);
 
-    const list = document.createElement('dl');
-    list.className = 'meta-list';
-    for (const [label, value] of rows) {
-      const dt = document.createElement('dt');
-      dt.className = 'meta-label';
-      dt.textContent = label;
-      const dd = document.createElement('dd');
-      dd.className = 'meta-value';
-      dd.textContent = value;
+    function appendRow(label, value) {
+      list.appendChild(make('dt', label, { class: 'meta-label' }));
+      const dd = make('dd', value, { class: 'meta-value' });
       if (copyableLabels.has(label) && navigator.clipboard) {
-        const copyBtn = document.createElement('button');
-        copyBtn.className = 'meta-copy-btn';
-        copyBtn.textContent = 'Copy';
-        copyBtn.setAttribute('aria-label', 'Copy ' + label);
         const valueToCopy = copyValues[label] || value;
+        const copyBtn = make('button', 'Copy', {
+          class: 'meta-copy-btn', 'aria-label': 'Copy ' + label,
+        });
         copyBtn.addEventListener('click', function () {
           navigator.clipboard.writeText(valueToCopy).then(function () {
             copyBtn.textContent = 'Copied!';
@@ -1497,62 +1339,73 @@ if (typeof module !== 'undefined') {
         });
         dd.appendChild(copyBtn);
       }
-      list.appendChild(dt);
       list.appendChild(dd);
     }
+
+    for (const [label, value] of rows) appendRow(label, value);
     body.appendChild(list);
 
-    // Version history section (files only) — loads from API asynchronously
     if (!entry.isDirectory && currentFolderId) {
-      const histSection = document.createElement('div');
-      histSection.className = 'backup-history-section';
+      const section = make('div', undefined, { class: 'backup-history-section' });
+      section.appendChild(make('div', 'Version history', { class: 'backup-history-heading' }));
+      const statusEl = make('div', 'Loading…', { class: 'backup-history-empty' });
+      section.appendChild(statusEl);
+      body.appendChild(section);
 
-      const histHeading = document.createElement('div');
-      histHeading.className = 'backup-history-heading';
-      histHeading.textContent = 'Version history';
-      histSection.appendChild(histHeading);
+      const status = uploadStatus.get(entry.relativePath);
+      if (!entry.isCloudOnly && (entry.neverBackedUp || status === 'new')) {
+        statusEl.textContent = 'No versions yet';
+      } else {
+        window.API.getFile(currentFolderId, entry.relativePath).then(function (resp) {
+          return resp.json().then(function (data) { return { resp, data }; });
+        }).then(function (result) {
+          const resp = result.resp;
+          if (!resp.ok) {
+            if (resp.status === 410 && result.data && result.data.error === 'folder_in_bin') {
+              window.UI.toast(FOLDER_IN_BIN_TEXT, 'info');
+              statusEl.remove();
+              return;
+            }
+            statusEl.textContent = 'Could not load versions';
+            return;
+          }
+          const data = result.data || {};
+          statusEl.remove();
 
-      const loadingEl = document.createElement('div');
-      loadingEl.className = 'backup-history-empty';
-      loadingEl.textContent = 'Loading…';
-      histSection.appendChild(loadingEl);
+          const current = data.file && data.file.current;
+          if (current) {
+            if (current.created_at) appendRow('Last backed up', formatDate(current.created_at));
+            if (current.sha256) {
+              const h = current.sha256;
+              copyValues['SHA-256'] = h;
+              appendRow('SHA-256', h.slice(0, 8) + '…' + h.slice(-8));
+            }
+          }
 
-      body.appendChild(histSection);
-
-      window.API.getFileVersions(currentFolderId, entry.relativePath).then(function (resp) {
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        return resp.json();
-      }).then(function (data) {
-        loadingEl.remove();
-        const versions = data.versions || [];
-        if (versions.length === 0) {
-          const emptyEl = document.createElement('div');
-          emptyEl.className = 'backup-history-empty';
-          emptyEl.textContent = 'No versions yet';
-          histSection.appendChild(emptyEl);
-          return;
-        }
-        const ul = document.createElement('ul');
-        ul.className = 'backup-history-list';
-        populateVersionList(ul, versions, entry);
-        histSection.appendChild(ul);
-      }).catch(function () {
-        loadingEl.textContent = 'Could not load versions';
-      });
+          const versions = data.versions || [];
+          if (versions.length === 0) {
+            section.appendChild(make('div', 'No versions yet', { class: 'backup-history-empty' }));
+            return;
+          }
+          const ul = make('ul', undefined, { class: 'backup-history-list' });
+          populateVersionRows(ul, data, entry);
+          section.appendChild(ul);
+        }).catch(function () {
+          statusEl.textContent = 'Could not load versions';
+        });
+      }
     }
 
     card.appendChild(header);
     card.appendChild(body);
 
-    // Action buttons — only for files, not directories.
     if (!entry.isDirectory) {
-      const actions = document.createElement('div');
-      actions.className = 'modal-actions';
+      const actions = make('div', undefined, { class: 'modal-actions' });
 
-      if (previewType(entry.name)) {
-        const previewBtn = document.createElement('button');
-        previewBtn.className = 'modal-action-btn modal-action-preview';
-        previewBtn.textContent = '🔍  Preview';
+      if (!entry.link && previewType(entry.name)) {
+        const previewBtn = make('button', '🔍  Preview', {
+          class: 'modal-action-btn modal-action-preview',
+        });
         previewBtn.addEventListener('click', function () {
           closeMetadataModal();
           openPreviewModal(entry);
@@ -1561,19 +1414,19 @@ if (typeof module !== 'undefined') {
       }
 
       if (entry.isCloudOnly) {
-        const dlBtn = document.createElement('button');
-        dlBtn.className = 'modal-action-btn modal-action-download';
-        dlBtn.textContent = '↓  Download to Local';
+        const dlBtn = make('button', '↓  Download to Local', {
+          class: 'modal-action-btn modal-action-download',
+        });
         dlBtn.addEventListener('click', function () {
           closeMetadataModal();
           downloadCloudFile(entry.relativePath);
         });
         actions.appendChild(dlBtn);
-      } else {
-        const archiveBtn = document.createElement('button');
-        archiveBtn.className = 'modal-action-btn modal-action-archive';
-        archiveBtn.textContent = '☁  Move to Cloud Only';
-        archiveBtn.setAttribute('title', 'Upload if needed, then delete the local copy');
+      } else if (!entry.link && !entry.neverBackedUp) {
+        const archiveBtn = make('button', '☁  Move to Cloud Only', {
+          class: 'modal-action-btn modal-action-archive',
+          title: 'Upload if needed, then delete the local copy',
+        });
         archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
         actions.appendChild(archiveBtn);
       }
@@ -1588,11 +1441,11 @@ if (typeof module !== 'undefined') {
       if (e.key === 'Escape') { closeMetadataModal(); return; }
       if (e.key === 'Tab') {
         const focusable = Array.from(card.querySelectorAll(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
         )).filter(function (el) { return !el.disabled; });
         if (focusable.length === 0) { e.preventDefault(); return; }
         const first = focusable[0];
-        const last  = focusable[focusable.length - 1];
+        const last = focusable[focusable.length - 1];
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault(); last.focus();
         } else if (!e.shiftKey && document.activeElement === last) {
@@ -1601,9 +1454,7 @@ if (typeof module !== 'undefined') {
       }
     };
     document.addEventListener('keydown', overlay._keyHandler);
-    // Move focus into the modal
     requestAnimationFrame(function () { closeBtn.focus(); });
-
     requestAnimationFrame(function () { overlay.classList.add('modal-visible'); });
   }
 
@@ -1614,47 +1465,161 @@ if (typeof module !== 'undefined') {
     modal.remove();
   }
 
-  // ---- File preview modal -------------------------------------------------
+  // ---- Version history ----------------------------------------------------
+
+  function populateVersionRows(ul, data, entry) {
+    ul.textContent = '';
+    const versionById = new Map((data.versions || []).map(function (v) { return [v.id, v.version]; }));
+
+    (data.versions || []).forEach(function (v) {
+      const li = make('li', undefined, { class: 'backup-history-item' });
+
+      li.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+
+      if (v.restored_from_version_id != null) {
+        const sourceVersion = versionById.get(v.restored_from_version_id);
+        const provenance = make('span', sourceVersion != null
+          ? 'restored from v' + sourceVersion
+          : 'restored from earlier version', { class: 'version-provenance' });
+        provenance.setAttribute('title', 'This version was created by restoring a previous version');
+        li.appendChild(provenance);
+      }
+
+      li.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
+      li.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
+      if (v.device_name) {
+        li.appendChild(make('span', v.device_name, {
+          class: 'version-device', title: 'Device that made this backup',
+        }));
+      }
+
+      if (previewType(entry.name)) {
+        const previewBtn = make('button', 'Preview', { class: 'version-preview-btn' });
+        previewBtn.addEventListener('click', function () {
+          openPreviewModal(entry, { versionId: v.id, versionSize: v.size });
+        });
+        li.appendChild(previewBtn);
+      }
+
+      const restoreBtn = make('button', '↓ Restore', {
+        class: 'version-restore-btn',
+        title: 'Restore this version locally and back it up immediately',
+      });
+      restoreBtn.addEventListener('click', function () {
+        restoreVersion(v, entry, ul);
+      });
+      li.appendChild(restoreBtn);
+
+      const deleteBtn = make('button', 'Move to bin', { class: 'version-delete-btn' });
+      deleteBtn.addEventListener('click', function () {
+        deleteVersion(v, data, entry, ul);
+      });
+      li.appendChild(deleteBtn);
+
+      ul.appendChild(li);
+    });
+  }
+
+  async function reloadVersionList(ul, entry) {
+    ul.textContent = '';
+    ul.appendChild(make('li', 'Refreshing…', { class: 'backup-history-item' }));
+    try {
+      const resp = await window.API.getFile(currentFolderId, entry.relativePath);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      populateVersionRows(ul, data, entry);
+    } catch {
+      ul.textContent = '';
+      ul.appendChild(make('li', 'Could not load versions.', {
+        class: 'backup-history-item',
+      }));
+      window.UI.toast('Could not load versions', 'error');
+    }
+  }
+
+  async function restoreVersion(v, entry, ul) {
+    let r;
+    try {
+      r = await electronAPI.restoreVersion({
+        folderId: currentFolderId, path: entry.relativePath, versionId: v.id,
+      });
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') window.Auth.checkSession();
+      else window.UI.toast(actionErrorText(code), 'error');
+      return;
+    }
+
+    const result = r.data || {};
+    const type = result.status === 'already' ? 'info' : 'success';
+    window.UI.toast(restoreResultText(result, v.version), type);
+    uploadStatus.set(entry.relativePath, 'done');
+    renderView();
+    loadBackupStatuses();
+    reloadVersionList(ul, entry);
+  }
+
+  async function deleteVersion(v, data, entry, ul) {
+    const current = data.file && data.file.current;
+    const warn = Boolean(current) && v.id === current.id
+      && data.file.missing_since === null;
+    let msg = 'Move v' + v.version + ' to the server bin? It is kept for 90 days.';
+    if (warn) {
+      msg += " This version is the file's current version, and the file was on a computer at the "
+        + 'last backup. The next backup will copy it again unless you delete the file there too.';
+    }
+    if (!window.confirm(msg)) return;
+
+    let resp;
+    try {
+      resp = await window.API.deleteVersion(currentFolderId, v.id);
+    } catch {
+      window.UI.toast('Could not move the version to the bin.', 'error');
+      return;
+    }
+    if (!resp.ok) {
+      window.UI.toast('Could not move the version to the bin.', 'error');
+      return;
+    }
+
+    let body = {};
+    try { body = await resp.json(); } catch { body = {}; }
+    if (body && body.kind === 'file') {
+      window.UI.toast('That was the only version, so the whole file moved to the bin.', 'info');
+    } else {
+      window.UI.toast('Moved v' + v.version + ' to the server bin.', 'success');
+    }
+    loadBackupStatuses();
+    reloadVersionList(ul, entry);
+  }
+
+  // ---- Preview modal ------------------------------------------------------
 
   async function openPreviewModal(entry, opts) {
     const type = previewType(entry.name);
-    const previewFolderId = (opts && opts.folderId != null) ? opts.folderId : currentFolderId;
-    const previewRootPath = (opts && opts.rootPath != null) ? opts.rootPath : currentPath;
     if (!type) return;
 
-    const overlay = document.createElement('div');
-    overlay.id = 'preview-modal';
-    overlay.className = 'modal-overlay preview-overlay';
+    const overlay = make('div', undefined, { id: 'preview-modal', class: 'modal-overlay preview-overlay' });
     overlay.addEventListener('click', function (e) {
       if (e.target === overlay) closePreviewModal();
     });
 
-    const card = document.createElement('div');
-    card.className = 'modal-card preview-card';
-    card.setAttribute('role', 'dialog');
+    const card = make('div', undefined, { class: 'modal-card preview-card', role: 'dialog' });
     card.setAttribute('aria-modal', 'true');
     card.setAttribute('aria-label', 'Preview: ' + entry.name);
 
-    const header = document.createElement('div');
-    header.className = 'modal-header';
-    const titleEl = document.createElement('h3');
-    titleEl.className = 'modal-title';
-    titleEl.textContent = entry.name;
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'modal-close';
-    closeBtn.setAttribute('aria-label', 'Close preview');
-    closeBtn.textContent = '×';
+    const header = make('div', undefined, { class: 'modal-header' });
+    header.appendChild(make('h3', entry.name, { class: 'modal-title' }));
+    const closeBtn = make('button', '×', { class: 'modal-close', 'aria-label': 'Close preview' });
     closeBtn.addEventListener('click', closePreviewModal);
-    header.appendChild(titleEl);
     header.appendChild(closeBtn);
 
-    const body = document.createElement('div');
-    body.className = 'preview-body';
-
-    const loadingEl = document.createElement('div');
-    loadingEl.className = 'preview-loading';
-    loadingEl.textContent = 'Loading preview…';
-    body.appendChild(loadingEl);
+    const body = make('div', undefined, { class: 'preview-body' });
+    body.appendChild(make('div', 'Loading preview…', { class: 'preview-loading' }));
 
     card.appendChild(header);
     card.appendChild(body);
@@ -1667,8 +1632,8 @@ if (typeof module !== 'undefined') {
       if (e.key === 'Escape') { closePreviewModal(); return; }
       if (e.key !== 'Tab') return;
       const focusable = Array.from(card.querySelectorAll(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), ' +
-        'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), '
+        + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       )).filter(function (el) { return el.offsetParent !== null; });
       if (!focusable.length) { e.preventDefault(); return; }
       const first = focusable[0], last = focusable[focusable.length - 1];
@@ -1676,98 +1641,121 @@ if (typeof module !== 'undefined') {
         if (document.activeElement === first || !card.contains(document.activeElement)) {
           e.preventDefault(); last.focus();
         }
-      } else {
-        if (document.activeElement === last || !card.contains(document.activeElement)) {
-          e.preventDefault(); first.focus();
-        }
+      } else if (document.activeElement === last || !card.contains(document.activeElement)) {
+        e.preventDefault(); first.focus();
       }
     };
     document.addEventListener('keydown', overlay._keyHandler);
 
-    const PREVIEW_MAX = 50 * 1024 * 1024;
-    let buffer;
+    const versionId = opts && opts.versionId;
+    const fromServer = Boolean(entry.isCloudOnly) || versionId != null;
+    const knownSize = (opts && opts.versionSize) || entry.size || 0;
+
+    let r;
     try {
-      if (entry.isCloudOnly) {
-        const resp = await window.API.downloadFromFolder(previewFolderId, entry.relativePath);
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const contentLength = Number(resp.headers.get('content-length'));
-        if (contentLength && contentLength > PREVIEW_MAX) {
-          showPreviewError(body, 'File is too large to preview (' + formatSize(contentLength) + ')');
-          return;
-        }
-        buffer = await resp.arrayBuffer();
-        if (buffer.byteLength > PREVIEW_MAX) {
-          showPreviewError(body, 'File is too large to preview (' + formatSize(buffer.byteLength) + ')');
-          return;
-        }
+      if (fromServer) {
+        const arg = versionId != null
+          ? { folderId: currentFolderId, path: entry.relativePath, versionId }
+          : { folderId: currentFolderId, path: entry.relativePath };
+        r = await electronAPI.readServerPreview(arg);
       } else {
-        const result = await window.electronAPI.readFilePreview(previewRootPath, entry.relativePath);
-        if (result.error === 'too_large') {
-          showPreviewError(body, 'File is too large to preview (' + formatSize(result.size) + ')');
-          return;
-        }
-        if (result.error) throw new Error(result.error);
-        buffer = result.buffer;
+        r = await electronAPI.readFilePreview(currentFolderId, entry.relativePath);
       }
-    } catch (e) {
-      showPreviewError(body, 'Could not load preview: ' + e.message);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'too_large') {
+        const size = fromServer ? knownSize : (r.error.size || 0);
+        showPreviewError(body, 'File is too large to preview (' + formatSize(size) + ')');
+        return;
+      }
+      if (code === 'signed_out') {
+        closePreviewModal();
+        window.Auth.checkSession();
+        return;
+      }
+      showPreviewError(body, actionErrorText(code));
       return;
     }
 
-    body.innerHTML = '';
+    const buffer = (r.data && r.data.buffer) || new ArrayBuffer(0);
+    body.textContent = '';
 
     if (type === 'image') {
       const ext = entry.name.split('.').pop().toLowerCase();
       const mimeExt = ext === 'jpg' ? 'jpeg' : ext;
       const mime = ext === 'svg' ? 'image/svg+xml' : 'image/' + mimeExt;
-      const blobUrl = URL.createObjectURL(new Blob([buffer], { type: mime }));
-      const img = document.createElement('img');
-      img.className = 'preview-image';
-      img.alt = entry.name;
-      img.src = blobUrl;
-      img.onload = function () { URL.revokeObjectURL(blobUrl); };
+      const blobUrl = createBlobUrl(new Blob([buffer], { type: mime }));
+      const img = make('img', undefined, { class: 'preview-image', alt: entry.name });
+      if (blobUrl) img.src = blobUrl;
+      img.onload = function () { revokeBlobUrl(blobUrl); };
       img.onerror = function () {
-        body.innerHTML = '';
+        body.textContent = '';
         showPreviewError(body, 'Could not render image');
-        URL.revokeObjectURL(blobUrl);
+        revokeBlobUrl(blobUrl);
       };
       body.appendChild(img);
     } else if (type === 'pdf') {
-      const blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'application/pdf' }));
-      const embed = document.createElement('embed');
-      embed.className = 'preview-pdf';
-      embed.src = blobUrl;
-      embed.type = 'application/pdf';
-      // Revoke after a short delay — the browser needs the URL to remain valid while rendering.
-      setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 10_000);
+      const blobUrl = createBlobUrl(new Blob([buffer], { type: 'application/pdf' }));
+      const embed = make('embed', undefined, { class: 'preview-pdf', type: 'application/pdf' });
+      if (blobUrl) embed.src = blobUrl;
+      // Revoke after a short delay — the browser needs the URL while rendering.
+      if (blobUrl) setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 10_000);
       body.appendChild(embed);
     } else {
-      const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      const text = decodeText(buffer);
       const MAX_LINES = 500;
       const lines = text.split('\n');
       const truncated = lines.length > MAX_LINES;
       const display = truncated ? lines.slice(0, MAX_LINES).join('\n') : text;
 
-      const pre = document.createElement('pre');
-      pre.className = 'preview-text';
-      pre.textContent = display;
-      body.appendChild(pre);
-
+      body.appendChild(make('pre', display, { class: 'preview-text' }));
       if (truncated) {
-        const note = document.createElement('div');
-        note.className = 'preview-truncation-note';
-        note.textContent = 'Showing first ' + MAX_LINES + ' of ' + lines.length + ' lines.';
-        body.appendChild(note);
+        body.appendChild(make('div', 'Showing first ' + MAX_LINES + ' of ' + lines.length + ' lines.', {
+          class: 'preview-truncation-note',
+        }));
       }
     }
   }
 
+  function createBlobUrl(blob) {
+    try {
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        return URL.createObjectURL(blob);
+      }
+    } catch {
+      // A preview without a URL shows the error state below.
+    }
+    return '';
+  }
+
+  function revokeBlobUrl(url) {
+    if (!url) return;
+    try { URL.revokeObjectURL(url); } catch { /* Already gone. */ }
+  }
+
+  function decodeText(buffer) {
+    try {
+      if (typeof TextDecoder !== 'undefined') {
+        return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      }
+    } catch {
+      // Fall through to the small Buffer path.
+    }
+    try {
+      if (typeof Buffer !== 'undefined') return Buffer.from(buffer).toString('utf8');
+    } catch {
+      // No decoder is available; show an empty preview.
+    }
+    return '';
+  }
+
   function showPreviewError(body, message) {
-    body.innerHTML = '';
-    const el = document.createElement('div');
-    el.className = 'preview-error';
-    el.textContent = message;
-    body.appendChild(el);
+    body.textContent = '';
+    body.appendChild(make('div', message, { class: 'preview-error' }));
   }
 
   function closePreviewModal() {
@@ -1777,11 +1765,7 @@ if (typeof module !== 'undefined') {
     modal.remove();
   }
 
-  function truncateName(name, max) {
-    if (name.length <= max) return escapeHtml(name);
-    const half = Math.floor((max - 1) / 2);
-    return escapeHtml(name.slice(0, half)) + '…' + escapeHtml(name.slice(-half));
-  }
+  // ---- Expose -------------------------------------------------------------
 
   function formatSize(bytes) {
     if (bytes < 1024) return bytes + ' B';
@@ -1790,22 +1774,27 @@ if (typeof module !== 'undefined') {
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
   }
 
-  // ---- Expose -------------------------------------------------------------
-
   /**
-   * Preview a backed-up file by downloading it from the cloud.
-   * Used by the dashboard safe-delete flow which has no local path context.
+   * Preview a backed-up file through the main process.
+   * Used by callers that have no local path context.
    * @param {number} folderId
    * @param {string} relativePath
    * @param {string} filename
    */
   function previewCloudFile(folderId, relativePath, filename) {
     if (!previewType(filename)) return;
-    const entry = { name: filename, relativePath: relativePath, isDirectory: false, isCloudOnly: true };
-    openPreviewModal(entry, { folderId: folderId, rootPath: '' });
+    const entry = { name: filename, relativePath, isDirectory: false, isCloudOnly: true };
+    const previous = currentFolderId;
+    if (folderId != null) currentFolderId = folderId;
+    openPreviewModal(entry).finally(function () { currentFolderId = previous; });
   }
 
-  window.Files = { show, hide, previewCloudFile, previewType,
+  window.Files = {
+    show,
+    hide,
+    previewCloudFile,
+    previewType,
+    engineSummaryToast,
     getCurrent: function () { return { folderId: currentFolderId, folderPath: currentPath }; },
   };
 

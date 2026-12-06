@@ -111,7 +111,7 @@
     // ---- Cards ---------------------------------------------------------------
 
     function showConnectionError() {
-      showErrorCard('Connection Error', 'Could not reach the server. Make sure the backend is running.');
+      showErrorCard('Connection Error', 'Could not reach the server.');
     }
 
     function showAuthCheck() {
@@ -189,16 +189,18 @@
       showSignedOut('card logged-out', nodes);
     }
 
-    /** Home: the signed-in subject and the one view that is available. */
+    /** Home: the dashboard for the signed-in subject. */
     function showHome() {
       signedIn = true;
-      hidePanels();
       setHeaderUser(lastSubject);
+      // The signed-in card stays available as the account entry point, hidden
+      // behind the dashboard.
       renderCard('card', [
         make('h2', 'Signed in as ' + lastSubject),
-        make('p', 'Folder views are not available in this version of the app.'),
         action('Account', function () { window.Account.show(lastSubject); }),
       ]);
+      document.getElementById('session-status').classList.add('hidden');
+      window.Dashboard.show();
     }
 
     // ---- Session -------------------------------------------------------------
@@ -281,6 +283,10 @@
 
     document.getElementById('logo-btn').addEventListener('click', function () {
       if (signedIn) showHome();
+    });
+
+    document.getElementById('history-nav-btn').addEventListener('click', function () {
+      window.History.show();
     });
 
     // Avatar dropdown toggle with aria-expanded state

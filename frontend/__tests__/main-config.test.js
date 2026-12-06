@@ -4,7 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG } = require('../src/main/config');
+const { normalizeServerUrl, loadConfig, saveConfig, defaults, DEFAULT_CONFIG } = require('../src/main/config');
 const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
@@ -141,6 +141,35 @@ describe('loadConfig', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h', account }));
     expect(cfg.account).toBeNull();
     expect(cfg.serverUrl).toBe('https://h');
+  });
+});
+
+describe('defaults', () => {
+  test('is exported and returns the config defaults', () => {
+    expect(typeof defaults).toBe('function');
+    expect(defaults()).toEqual(DEFAULTS);
+  });
+
+  test('returns a fresh, mutable object on each call', () => {
+    const first = defaults();
+    const second = defaults();
+    expect(first).not.toBe(second);
+    first.autoBackup = false;
+    first.serverUrl = 'https://h';
+    expect(second.autoBackup).toBe(true);
+    expect(second.serverUrl).toBeNull();
+  });
+
+  test('each call has its own folders object', () => {
+    const first = defaults();
+    const second = defaults();
+    expect(first.folders).not.toBe(second.folders);
+    first.folders['7'] = { localPath: '/x' };
+    expect(second.folders).toEqual({});
+  });
+
+  test('the folders object has a null prototype', () => {
+    expect(Object.getPrototypeOf(defaults().folders)).toBeNull();
   });
 });
 

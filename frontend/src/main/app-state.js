@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { loadConfig, saveConfig, normalizeServerUrl, DEFAULT_CONFIG } = require('./config');
+const { loadConfig, saveConfig, normalizeServerUrl, defaults } = require('./config');
 const { AppError } = require('./errors');
 const { toId } = require('./engine-common');
 
@@ -21,7 +21,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
   } catch (err) {
     if (!err || err.code !== 'config_unreadable') throw err;
     broken = true;
-    config = { ...DEFAULT_CONFIG, folders: Object.create(null) };
+    config = defaults();
   }
   // Set once at start, so a config with links but no server still asks before a change.
   const hadLinksAtStart = Object.keys(config.folders).length > 0;

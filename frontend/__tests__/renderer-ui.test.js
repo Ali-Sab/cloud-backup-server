@@ -64,11 +64,25 @@ function load(state = {}) {
     }
     if (key === 'GET /backup/api/devices') return http(200, { devices: env.devices });
     if (method === 'DELETE' && /^\/backup\/api\/devices\/\d+$/.test(url)) return http(204);
+    if (key === 'GET /backup/api/folders') return http(200, { folders: [] });
     return http(404, { error: 'not found' });
   };
 
   const bridge = {};
   for (const name of METHODS) bridge[name] = jest.fn(async () => ok());
+  bridge.getFolderLinks = jest.fn(async () => ok({ links: {} }));
+  bridge.readDirectory = jest.fn(async () => ok({ entries: [], complete: true, errors: [] }));
+  bridge.localStatus = jest.fn(async () => ok({
+    rootOk: true, complete: true, statuses: [], cloudOnly: [], skippedPaths: [],
+  }));
+  bridge.backupFolder = jest.fn(async () => ok({
+    state: 'done', complete: true, uploaded: 0, linked: 0, unchanged: 0,
+    missing: 0, inBinReadded: 0, errors: [], skipped: [],
+  }));
+  bridge.restoreVersion = jest.fn(async () => ok({ status: 'restored', preserved: false }));
+  bridge.moveToCloudOnly = jest.fn(async () => ok({ status: 'moved' }));
+  bridge.readFilePreview = jest.fn(async () => ok({ buffer: new ArrayBuffer(0) }));
+  bridge.readServerPreview = jest.fn(async () => ok({ buffer: new ArrayBuffer(0) }));
   bridge.getAppState = jest.fn(async () => ok({ ...env.app }));
   bridge.setServerUrl = jest.fn(async (url) => {
     const changed = url !== env.app.serverUrl;
@@ -84,9 +98,10 @@ function load(state = {}) {
     env.authExpired = cb;
     return () => {};
   });
-  for (const name of ['onBackupProgress', 'onDirectoryChange', 'onDirectoryWatchFailed']) {
-    bridge[name] = jest.fn(() => () => {});
-  }
+  env.progress = [];
+  bridge.onBackupProgress = jest.fn((cb) => { env.progress.push(cb); return () => {}; });
+  bridge.onDirectoryChange = jest.fn((cb) => { env.dirChange = cb; return () => {}; });
+  bridge.onDirectoryWatchFailed = jest.fn((cb) => { env.watchFailed = cb; return () => {}; });
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
@@ -98,6 +113,9 @@ function load(state = {}) {
     window[name] = client[name];
   }
   window.API = require('../src/renderer/api').API;
+  require('../src/renderer/dashboard');
+  require('../src/renderer/files');
+  require('../src/renderer/history');
   require('../src/renderer/auth');
   require('../src/renderer/account');
   require('../src/renderer/settings');
@@ -163,14 +181,60 @@ function expectServerForm() {
 }
 
 function expectHome(subject = 'jane.doe') {
-  expect(cardText()).toContain('Signed in as ' + subject);
-  expect(cardText()).toContain('Folder views are not available in this version of the app.');
-  expect(button(card(), 'Account')).toBeTruthy();
-  expect(isHidden('session-status')).toBe(false);
+  expect(isHidden('session-status')).toBe(true);
+  expect(isHidden('dashboard')).toBe(false);
   expect(isHidden('header-user')).toBe(false);
+  expect(text($('#header-avatar'))).not.toBe('');
+  expect($('#header-avatar').getAttribute('data-subject')).toBe(subject);
   expect(isHidden('account')).toBe(true);
   expect(isHidden('settings')).toBe(true);
   expect($('#sign-in-btn')).toBeNull();
+}
+
+const folder = (id, name, extra) => ({
+  id, name, file_count: 0, total_bytes: 0, missing_count: 0, last_backup_at: null, ...extra,
+});
+
+const doneSummary = (extra) => ({
+  state: 'done', complete: true, uploaded: 0, linked: 0, unchanged: 0,
+  missing: 0, inBinReadded: 0, errors: [], skipped: [], ...extra,
+});
+
+const folderCard = (name) => [...document.querySelectorAll('#dashboard .folder-card')]
+  .find((c) => text(c).includes(name));
+
+const btnIn = (scope, label) => [...scope.querySelectorAll('button')]
+  .find((b) => text(b).includes(label));
+
+const rowFor = (name) => [...document.querySelectorAll('#file-list .file-item')]
+  .find((li) => {
+    const n = li.querySelector('.file-name');
+    return n && text(n).includes(name);
+  });
+
+const fileEntry = (name, extra) => ({
+  name, relativePath: name, isDirectory: false, size: 0, modified: 0, ...extra,
+});
+
+const entriesResponse = (entries, extra) => ok({ entries, complete: true, errors: [], ...extra });
+
+const statusesResponse = (statuses, cloudOnly = [], extra) => ok({
+  rootOk: true, complete: true, statuses, cloudOnly, skippedPaths: [], ...extra,
+});
+
+const emitProgress = (env, event) => { for (const cb of env.progress) cb(event); };
+
+async function signedInHome(folders, links, state) {
+  const env = load({ signedIn: true, account: 'jane.doe', ...state });
+  env.routes['GET /backup/api/folders'] = () => http(200, { folders });
+  if (links !== undefined) env.bridge.getFolderLinks.mockResolvedValue(ok({ links }));
+  await check();
+  return env;
+}
+
+async function openFiles(env, folderId = 1, folderPath = '/home/u/Docs') {
+  await window.Files.show(folderId, folderPath);
+  await settle();
 }
 
 describe('checkSession cards', () => {
@@ -282,7 +346,8 @@ describe('checkSession cards', () => {
     expectHome();
     expect(text($('#header-avatar'))).toBe('JD');
     expect($('#header-avatar').getAttribute('data-subject')).toBe('jane.doe');
-    expect(env.bridge.apiRequest.mock.calls.map(([r]) => r.path)).toEqual(['/backup/api/session']);
+    expect(env.bridge.apiRequest.mock.calls.map(([r]) => r.path))
+      .toEqual(['/backup/api/session', '/backup/api/folders']);
   });
 
   test.each([
@@ -313,6 +378,7 @@ describe('checkSession cards', () => {
     showAllPanels();
     await check();
     for (const message of messages) expect(cardText()).toContain(message);
+    expect(cardText()).not.toContain('Make sure the backend');
     expectErrorButtons();
   });
 
@@ -457,12 +523,16 @@ describe('server data is shown as text', () => {
     expectNoInjection();
   });
 
-  test('U3: home, the account panel and settings show server data as text', async () => {
+  test('U3: the dashboard, the account panel and settings show server data as text', async () => {
     const env = load({ signedIn: true, account: XSS, serverUrl: SERVER + '/"' + XSS });
     env.subject = XSS;
     env.devices = [device({ id: 2, device_name: XSS })];
+    env.routes['GET /backup/api/folders'] = () => http(200, {
+      folders: [folder(1, XSS, { file_count: 1, total_bytes: 1 })],
+    });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links: { 1: '/home/u/' + XSS } }));
     await check();
-    expect(cardText()).toContain('Signed in as ' + XSS);
+    expect(text($('#dashboard'))).toContain(XSS);
     expect($('#header-avatar').getAttribute('data-subject')).toBe(XSS);
     expectNoInjection();
 
@@ -795,7 +865,39 @@ describe('settings', () => {
 });
 
 describe('U7: the page files', () => {
-  const SCRIPTS = ['api-client.js', 'api.js', 'ui.js', 'auth.js', 'account.js', 'settings.js', 'app.js'];
+  const SCRIPTS = [
+    'api-client.js', 'api.js', 'ui.js', 'dashboard.js', 'files.js',
+    'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
+  ];
+  const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
+  const allSources = () => SCRIPTS.map(sourceOf).join('\n');
+
+  /** Values that need a runtime expression (a variable, a `+`, or `${`). */
+  function innerHtmlIssues(source) {
+    const issues = [];
+    const starts = /(?:innerHTML\s*=\s*|insertAdjacentHTML\s*\(\s*[^,]+,\s*)/g;
+    let match;
+    while ((match = starts.exec(source))) {
+      const rest = source.slice(starts.lastIndex);
+      const trimmed = rest.replace(/^\s+/, '');
+      const offset = rest.length - trimmed.length;
+      const quote = trimmed[0];
+      if (quote !== '`' && quote !== "'" && quote !== '"') {
+        issues.push(trimmed.split(/[;\n]/)[0]);
+        continue;
+      }
+      let i = 1;
+      for (; i < trimmed.length; i++) {
+        if (trimmed[i] === '\\') { i++; continue; }
+        if (trimmed[i] === quote) break;
+      }
+      const literal = trimmed.slice(0, i + 1);
+      const after = trimmed.slice(i + 1);
+      if (literal.includes('${') || /^\s*\+/.test(after)) issues.push(literal.slice(0, 60));
+      starts.lastIndex = starts.lastIndex + offset + i + 1;
+    }
+    return issues;
+  }
 
   test('the content security policy has exactly these directives', () => {
     const metas = [...HTML.matchAll(/http-equiv="Content-Security-Policy"\s+content="([^"]*)"/g)];
@@ -809,24 +911,900 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the listed scripts, in order', () => {
+  test('the page loads exactly the ten listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
   });
 
-  test('the history button is hidden, the avatar uses data-subject and all containers stay', () => {
+  test('the history button is visible, the avatar uses data-subject and all containers stay', () => {
     document.body.innerHTML = BODY;
-    expect(isHidden('history-nav-btn')).toBe(true);
+    expect(isHidden('history-nav-btn')).toBe(false);
     expect($('#header-avatar').hasAttribute('data-subject')).toBe(true);
     expect($('#header-avatar').hasAttribute('data-email')).toBe(false);
     for (const id of ['session-status', ...PANELS]) expect($('#' + id)).toBeTruthy();
   });
 
-  test('no loaded script, also ui.js and app.js, makes a request, and no unready view is loaded', () => {
-    const loaded = [...HTML.matchAll(/<script src="([^"]*)"/g)].map((m) => m[1]);
-    const sources = loaded.map((name) => fs.readFileSync(path.join(RENDERER, name), 'utf8')).join('\n');
-    expect(sources).not.toMatch(/fetch\(|XMLHttpRequest|localhost:8080/);
-    for (const name of ['dashboard.js', 'files.js', 'history.js']) expect(loaded).not.toContain(name);
+  test('no loaded script makes a request and no view calls the network itself', () => {
+    expect(allSources()).not.toMatch(/fetch\(|XMLHttpRequest|localhost:8080/);
+  });
+
+  test('PLAN-2/13: every innerHTML value is empty or a single literal without data', () => {
+    const issues = ['dashboard.js', 'files.js', 'history.js']
+      .flatMap((name) => innerHtmlIssues(sourceOf(name)).map((rhs) => name + ': ' + rhs));
+    expect(issues).toEqual([]);
+  });
+
+  test('every electronAPI name used by the renderer exists in preload.js', () => {
+    const preload = fs.readFileSync(path.join(RENDERER, '../preload.js'), 'utf8');
+    const exposed = new Set([...preload.matchAll(/^\s*([A-Za-z_$][\w$]*):\s*(?:invoke|on)\(/gm)]
+      .map((m) => m[1]));
+    const used = new Set();
+    for (const m of allSources().matchAll(/electronAPI\.([A-Za-z_$][\w$]*)/g)) used.add(m[1]);
+    expect([...used].filter((name) => !exposed.has(name))).toEqual([]);
+  });
+
+  test('no removed bridge name is called by the renderer', () => {
+    const sources = allSources();
+    for (const name of ['uploadFile', 'saveFile', 'checksumFile', 'getAllFilePaths', 'deleteFile']) {
+      expect(sources).not.toMatch(new RegExp('electronAPI\\.' + name + '\\b'));
+    }
+  });
+});
+
+describe('dashboard on the engine', () => {
+  test('D1: linked and unlinked cards show the path, the link text and actions', async () => {
+    await signedInHome(
+      [folder(1, 'Docs'), folder(2, 'Photos')],
+      { 1: '/home/u/Docs' },
+    );
+    const linked = folderCard('Docs');
+    const unlinked = folderCard('Photos');
+    expect(text(linked)).toContain('/home/u/Docs');
+    expect(text(unlinked)).toContain('Not linked on this PC');
+    expect(btnIn(unlinked, 'Link folder…')).toBeTruthy();
+    expect(btnIn(unlinked, 'Remove')).toBeTruthy();
+    expect(btnIn(unlinked, 'Backup')).toBeFalsy();
+    expect(btnIn(unlinked, 'Open')).toBeFalsy();
+  });
+
+  test('D2: the card shows the missing-count badge', async () => {
+    await signedInHome([folder(1, 'Docs', { missing_count: 2 })], { 1: '/home/u/Docs' });
+    expect(text(folderCard('Docs'))).toContain('2 missing on this PC');
+  });
+
+  test('D3: Backup calls backupFolder(id) and toasts the engine summary', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ uploaded: 2 })));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
+    expect(env.bridge.backupFolder).toHaveBeenCalledWith(1);
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Backup: 2 uploaded');
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('success');
+  });
+
+  test('D3b: two concurrent folder runs keep their own buttons\' progress', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Alpha'), folder(2, 'Beta')],
+      { 1: '/home/u/Alpha', 2: '/home/u/Beta' },
+    );
+    let resolveAlpha;
+    let resolveBeta;
+    env.bridge.backupFolder.mockImplementation((id) => new Promise((resolve) => {
+      if (id === 1) resolveAlpha = resolve;
+      else resolveBeta = resolve;
+    }));
+    const alphaBtn = btnIn(folderCard('Alpha'), 'Backup');
+    const betaBtn = btnIn(folderCard('Beta'), 'Backup');
+    alphaBtn.click();
+    betaBtn.click();
+    await settle();
+
+    emitProgress(env, { folderId: 1, phase: 'scanning' });
+    expect(text(alphaBtn)).toContain('Scanning…');
+    expect(text(betaBtn)).not.toContain('Scanning…');
+
+    emitProgress(env, { folderId: 2, phase: 'uploading', done: 1, total: 2 });
+    expect(text(alphaBtn)).toContain('Scanning…');
+    expect(text(betaBtn)).toContain('1 / 2');
+
+    resolveAlpha(ok(doneSummary()));
+    resolveBeta(ok(doneSummary()));
+    await settle();
+  });
+
+  test('D4: folder_deleted toasts and unlinks only when the link is unchanged', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links: { 1: '/home/u/Docs' } }));
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ state: 'folder_deleted' })));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
+    const toast = env.toast.mock.calls.find(
+      (c) => c[0] === 'This folder was deleted forever on the server.',
+    );
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('error');
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+
+    const changed = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    changed.bridge.getFolderLinks.mockResolvedValue(ok({ links: { 1: '/somewhere/else' } }));
+    changed.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ state: 'folder_deleted' })));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
+    expect(changed.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('D5: folder_in_bin replaces the card body and never unlinks automatically', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ state: 'folder_in_bin' })));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
+    const message = 'This folder is in the server bin. Restore it on the web page, '
+      + 'or stop backing it up here.';
+    expect(text(folderCard('Docs'))).toContain(message);
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+    const stop = btnIn(folderCard('Docs'), 'Stop backing up here');
+    expect(stop).toBeTruthy();
+    await click(btnIn(folderCard('Docs'), 'Stop backing up here'));
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+  });
+
+  test('D6: add folder links the picked basename, and a failed add links nothing', async () => {
+    const env = await signedInHome([], {});
+    env.bridge.selectDirectory.mockResolvedValue('/home/u/Photos');
+    env.routes['POST /backup/api/folders'] = () => http(200, { id: 9, name: 'Photos' });
+    await click(btnIn($('#dashboard'), 'Add Folder'));
+    expect(env.bridge.apiRequest.mock.calls.some(
+      ([r]) => r.method === 'POST' && r.path === '/backup/api/folders' && r.body.name === 'Photos',
+    )).toBe(true);
+    expect(env.bridge.linkFolder).toHaveBeenCalledWith(9, '/home/u/Photos');
+
+    const failed = await signedInHome([], {});
+    failed.bridge.selectDirectory.mockResolvedValue('/home/u/Photos');
+    failed.routes['POST /backup/api/folders'] = () => http(500, { error: 'x' });
+    await click(btnIn($('#dashboard'), 'Add Folder'));
+    expect(toasts(failed)).toContain('Could not add folder');
+    expect(failed.bridge.linkFolder).not.toHaveBeenCalled();
+  });
+
+  test('D7: remove modal unlinks, and the typed name gates the server delete', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    await click(btnIn(folderCard('Docs'), 'Remove'));
+    let modal = document.querySelector('.modal-overlay');
+    await click(btnIn(modal, 'Stop backing up on this PC'));
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+    expect(deletes(env)).toEqual([]);
+
+    await click(btnIn(folderCard('Docs'), 'Remove'));
+    modal = document.querySelector('.modal-overlay');
+    await click(btnIn(modal, 'Delete from server…'));
+    modal = document.querySelector('.modal-overlay');
+    const input = modal.querySelector('input');
+    expect(input).toBeTruthy();
+    input.value = 'Wrong';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+    await click(btnIn(modal, 'Delete from server'));
+    expect(deletes(env)).toEqual([]);
+
+    input.value = 'Docs';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+    env.routes['DELETE /backup/api/folders/1'] = () => http(204);
+    await click(btnIn(modal, 'Delete from server'));
+    expect(deletes(env)[0]).toMatchObject({
+      method: 'DELETE', path: '/backup/api/folders/1', body: { confirm_name: 'Docs' },
+    });
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+    expect(toasts(env)).toContain('Folder moved to the server bin.');
+  });
+
+  test('D8: the summary strip sums total_bytes and file_count and uses the newest backup', async () => {
+    await signedInHome([
+      folder(1, 'Alpha', {
+        total_bytes: 1000, file_count: 2, last_backup_at: Date.now() - 2 * 60 * 60 * 1000,
+      }),
+      folder(2, 'Beta', {
+        total_bytes: 2048, file_count: 3, last_backup_at: Date.now() - 60 * 1000,
+      }),
+    ], {});
+    const summary = text($('#dashboard-summary'));
+    expect(summary).toContain('3.0 KB');
+    expect(summary).toContain('5');
+    expect(summary).not.toContain('Never');
+    expect(summary).toMatch(/ago/);
+  });
+
+  test('D9: a folder name with markup is text and creates no element', async () => {
+    await signedInHome([folder(1, XSS)], {});
+    expect(text($('#dashboard'))).toContain(XSS);
+    expect($('#dashboard').querySelectorAll('img')).toHaveLength(0);
+  });
+
+  test('D10: the rebuilt inline rename keeps the card buttons working', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    const filesShow = jest.fn();
+    window.Files = {
+      show: filesShow,
+      hide: jest.fn(),
+      getCurrent: () => ({ folderId: 1, folderPath: '/home/u/Docs' }),
+      engineSummaryToast: () => null,
+    };
+    env.routes['PATCH /backup/api/folders/1'] = () => http(200, {});
+    const cardEl = folderCard('Docs');
+
+    await click(btnIn(cardEl, 'Rename'));
+    expect(cardEl.querySelector('.folder-rename-input')).toBeTruthy();
+    await click(btnIn(cardEl, 'Cancel'));
+    for (const label of ['Backup', 'Open', 'Rename', 'Remove']) {
+      expect(btnIn(cardEl, label)).toBeTruthy();
+    }
+
+    await click(btnIn(cardEl, 'Remove'));
+    const modal = document.querySelector('.modal-overlay');
+    await click(btnIn(modal, 'Cancel'));
+    expect(document.querySelector('.modal-overlay')).toBeNull();
+
+    await click(btnIn(cardEl, 'Rename'));
+    const input = cardEl.querySelector('.folder-rename-input');
+    input.value = 'NewDocs';
+    await click(btnIn(cardEl, 'Save'));
+    expect(text(cardEl)).toContain('NewDocs');
+    expect(btnIn(cardEl, 'Backup')).toBeTruthy();
+
+    // LOGIC-2: the save must really reach the server, not only the DOM.
+    const patches = env.bridge.apiRequest.mock.calls
+      .map(([r]) => r)
+      .filter((r) => r.method === 'PATCH' && r.path === '/backup/api/folders/1');
+    expect(patches).toHaveLength(1);
+    expect(patches[0].body).toEqual({ name: 'NewDocs' });
+
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ uploaded: 1 })));
+    await click(btnIn(cardEl, 'Backup'));
+    expect(env.bridge.backupFolder).toHaveBeenCalledWith(1);
+
+    await click(btnIn(cardEl, 'Open'));
+    expect(filesShow).toHaveBeenCalledWith(1, '/home/u/Docs');
+
+    // LOGIC-2: Remove after the rename must use the NEW name everywhere.
+    await click(btnIn(cardEl, 'Remove'));
+    const renameModal = document.querySelector('.modal-overlay');
+    expect(text(renameModal.querySelector('.modal-title'))).toBe('Remove "NewDocs"?');
+    await click(btnIn(renameModal, 'Delete from server…'));
+    const confirmModal = document.querySelector('.modal-overlay');
+    const confirmInput = confirmModal.querySelector('input');
+    expect(confirmInput).toBeTruthy();
+    confirmInput.value = 'NewDocs';
+    confirmInput.dispatchEvent(new Event('input', { bubbles: true }));
+    confirmInput.dispatchEvent(new Event('change', { bubbles: true }));
+    confirmInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+    env.routes['DELETE /backup/api/folders/1'] = () => http(204);
+    await click(btnIn(confirmModal, 'Delete from server'));
+    expect(deletes(env)).toContainEqual({
+      method: 'DELETE', path: '/backup/api/folders/1', body: { confirm_name: 'NewDocs' },
+    });
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('file browser on the engine', () => {
+  test('F1: a failed listing shows the error, skips statuses, and Retry loads them', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(fail('unavailable'));
+    await openFiles(env);
+    expect(text($('#file-list'))).toContain('Folder is not available.');
+    expect(env.bridge.localStatus).not.toHaveBeenCalled();
+
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    await click(button($('#file-list'), 'Retry'));
+    expect(env.bridge.localStatus).toHaveBeenCalled();
+  });
+
+  test('F1b: localStatus folder_deleted toasts, shows the dashboard and never unlinks', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    env.bridge.localStatus.mockResolvedValue(fail('folder_deleted'));
+    await openFiles(env);
+    const toast = env.toast.mock.calls.find(
+      (c) => c[0] === 'This folder was deleted forever on the server.',
+    );
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('error');
+    expect(isHidden('file-browser')).toBe(true);
+    expect(isHidden('dashboard')).toBe(false);
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('F2: statuses and cloud-only rows render, sizes come from f.current', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('a.txt'), fileEntry('b.txt'), fileEntry('c.txt'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      [{ path: 'a.txt', status: 'done' }, { path: 'b.txt', status: 'outdated' }],
+      [{ path: 'gone/doc.pdf', missing_since: 1, current: { size: 12345, mtime_ms: 12 } }],
+    ));
+    env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => http(200, {
+      file: {
+        current: {
+          id: 11, version: 2, sha256: 'a'.repeat(64), size: 1,
+          created_at: 1, restored_from_version_id: null, device_name: 'PC',
+        },
+        missing_since: null,
+      },
+      versions: [],
+    });
+    await openFiles(env);
+    const list = $('#file-list');
+    expect(list.querySelector('.backup-status[aria-label="Backed up"]')).toBeTruthy();
+    expect(list.querySelector(
+      '.backup-status[aria-label="Local file has changed — backup outdated"]',
+    )).toBeTruthy();
+    expect(list.querySelector('.backup-status[aria-label="Not backed up"]')).toBeTruthy();
+    expect(text(list)).toContain('doc.pdf');
+    expect(text(list)).toContain('12.1 KB');
+
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    const icon = $('#metadata-modal .modal-title-icon');
+    expect(icon).toBeTruthy();
+    expect(icon.tagName).toBe('SPAN');
+    expect(text(icon)).toBe('📄');
+  });
+
+  test('F3: Backup Now calls backupFolder(currentFolderId)', async () => {
+    const env = load({});
+    await openFiles(env);
+    await click($('#backup-now-btn'));
+    expect(env.bridge.backupFolder).toHaveBeenCalledWith(1);
+  });
+
+  test('F3b: statuses reload after done only, not after folder_in_bin or unavailable', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    await openFiles(env);
+    const initial = env.bridge.localStatus.mock.calls.length;
+
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary()));
+    await click($('#backup-now-btn'));
+    await settle();
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(initial);
+
+    await openFiles(env);
+    const afterDone = env.bridge.localStatus.mock.calls.length;
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ state: 'folder_in_bin' })));
+    await click($('#backup-now-btn'));
+    await settle();
+    expect(env.bridge.localStatus.mock.calls.length).toBe(afterDone);
+
+    await openFiles(env);
+    const afterBin = env.bridge.localStatus.mock.calls.length;
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({ state: 'unavailable' })));
+    await click($('#backup-now-btn'));
+    await settle();
+    expect(env.bridge.localStatus.mock.calls.length).toBe(afterBin);
+  });
+
+  test('F3c: an upload_507 error adds the storage-full toast', async () => {
+    const env = load({});
+    await openFiles(env);
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({
+      errors: [{ path: 'a', code: 'upload_507' }],
+    })));
+    await click($('#backup-now-btn'));
+    const toast = env.toast.mock.calls.find(
+      (c) => c[0] === 'Server storage is full. Empty the bin to free space.',
+    );
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('error');
+  });
+
+  test('F4: neverBackedUp and link rows have no unsafe actions', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('new.txt', { neverBackedUp: true }),
+      fileEntry('link', { link: true }),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    const newRow = rowFor('new.txt');
+    expect(newRow.querySelector('.cloud-archive-btn')).toBeNull();
+    newRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+    await settle();
+    const menu = document.getElementById('file-context-menu');
+    expect(menu ? text(menu) : '').not.toContain('Delete cloud backup');
+
+    const linkRow = rowFor('link');
+    expect(text(linkRow)).toContain('🔗');
+    expect(linkRow.querySelector('.cloud-archive-btn')).toBeNull();
+    expect(linkRow.querySelector('.file-preview-btn')).toBeNull();
+    await click(linkRow.querySelector('.file-name'));
+    expect(env.bridge.openFile).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['blocked_type',
+      'This app does not open this type of file. To open or run it, use your file manager.'],
+    ['symlink_target', 'This app does not work with links. Use your file manager.'],
+    ['local_missing', 'This file is no longer on this PC.'],
+    ['open_failed', 'Could not open the file.'],
+  ])('F4b: open %s shows its exact text', async (code, message) => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('run.bin')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    env.bridge.openFile.mockResolvedValue(fail(code));
+    await openFiles(env);
+    await click(rowFor('run.bin').querySelector('.file-name'));
+    expect(toasts(env)).toContain(message);
+  });
+
+  test('F5: moveToCloudOnly gets (folderId, path); local_changed keeps the file', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('doc.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'doc.txt', status: 'done' }]));
+    env.bridge.moveToCloudOnly.mockResolvedValue(fail('local_changed'));
+    await openFiles(env);
+    await click(rowFor('doc.txt').querySelector('.cloud-archive-btn'));
+    expect(env.bridge.moveToCloudOnly).toHaveBeenCalledWith(1, 'doc.txt');
+    expect(toasts(env)).toContain('The file changed while uploading. It was kept on this PC.');
+  });
+
+  test('F6: a cloud-only download restores the current version with no versionId', async () => {
+    const env = load({});
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [
+      { path: 'gone/doc.pdf', missing_since: 1, current: { size: 1234, mtime_ms: 12 } },
+    ]));
+    await openFiles(env);
+    await click(rowFor('doc.pdf').querySelector('.cloud-download-btn'));
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+    const arg = env.bridge.restoreVersion.mock.calls[0][0];
+    expect(arg).toEqual({ folderId: 1, path: 'gone/doc.pdf' });
+    expect(arg.versionId).toBeUndefined();
+    expect(toasts(env)).toContain('Downloaded: doc.pdf');
+  });
+
+  describe('F7: deletes and confirms', () => {
+    const version = (id, number, extra) => ({
+      id, version: number, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+      created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC', ...extra,
+    });
+    const details = (missingSince = null) => ({
+      file: {
+        current: {
+          id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+          created_at: 1, restored_from_version_id: null, device_name: 'PC',
+        },
+        missing_since: missingSince,
+      },
+      versions: [version(11, 2), version(10, 1, { size: 1024 })],
+    });
+    const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
+
+    async function openMenu(env) {
+      const row = rowFor('a.txt');
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+      await settle();
+      return document.getElementById('file-context-menu');
+    }
+
+    async function setup(missingSince) {
+      const env = load({});
+      env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+      env.routes['GET ' + FILE_URL] = () => http(200, details(missingSince));
+      await openFiles(env);
+      return env;
+    }
+
+    async function openVersions(env) {
+      await click(rowFor('a.txt').querySelector('.file-info-btn'));
+      await settle();
+      return $('#metadata-modal');
+    }
+
+    const versionRow = (modal, number) => {
+      const badge = [...modal.querySelectorAll('.version-badge')].find((b) => text(b) === 'v' + number);
+      return badge && badge.closest('li');
+    };
+
+    test('the delete-file confirm warns when the file was on a computer', async () => {
+      const env = await setup(null);
+      window.confirm.mockReturnValueOnce(false);
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move "a.txt" and all its versions to the server bin? It is kept for 90 days. '
+        + 'This file was on a computer at the last backup. The next backup will copy it again '
+        + 'unless you delete it there too.',
+      );
+      expect(deletes(env)).toEqual([]);
+      env.routes['DELETE ' + FILE_URL] = () => http(200, {});
+      const menuAgain = await openMenu(env);
+      await click(btnIn(menuAgain, 'Delete cloud backup'));
+      expect(deletes(env)).toContainEqual({ method: 'DELETE', path: FILE_URL });
+      expect(toasts(env)).toContain('Moved "a.txt" to the server bin.');
+    });
+
+    test('the delete-file confirm has no warning when missing_since is set', async () => {
+      const env = await setup(1700000000000);
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move "a.txt" and all its versions to the server bin? It is kept for 90 days.',
+      );
+    });
+
+    test('the version confirm warns for the current version and reports kind file', async () => {
+      const env = await setup(null);
+      const modal = await openVersions(env);
+      const row = versionRow(modal, 2);
+      env.routes['DELETE /backup/api/folders/1/versions/11'] = () => http(200, { kind: 'file' });
+      await click(btnIn(row, 'Move to bin'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move v2 to the server bin? It is kept for 90 days. '
+        + 'This version is the file\'s current version, and the file was on a computer at the '
+        + 'last backup. The next backup will copy it again unless you delete the file there too.',
+      );
+      expect(deletes(env)).toContainEqual({ method: 'DELETE', path: '/backup/api/folders/1/versions/11' });
+      expect(toasts(env)).toContain('That was the only version, so the whole file moved to the bin.');
+    });
+
+    test('a non-current version has no warning and reports its own toast', async () => {
+      const env = await setup(null);
+      const modal = await openVersions(env);
+      const row = versionRow(modal, 1);
+      env.routes['DELETE /backup/api/folders/1/versions/10'] = () => http(200, { kind: 'version' });
+      await click(btnIn(row, 'Move to bin'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move v1 to the server bin? It is kept for 90 days.',
+      );
+      expect(toasts(env)).toContain('Moved v1 to the server bin.');
+    });
+
+    test('a 410 on the getFile prefetch shows the bin toast and sends no DELETE', async () => {
+      const env = await setup(null);
+      env.routes['GET ' + FILE_URL] = () => http(410, { error: 'folder_in_bin' });
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      const toast = env.toast.mock.calls.find(
+        (c) => c[0] === 'This folder is in the server bin. Restore it on the web page, '
+          + 'or stop backing it up here.',
+      );
+      expect(toast).toBeTruthy();
+      expect(toast[1]).toBe('info');
+      expect(deletes(env)).toEqual([]);
+    });
+  });
+
+  test('SEC-1: a delete started in one folder never deletes in another', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    const gate = deferred();
+    env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => gate.promise;
+    await openFiles(env, 1, '/a');
+
+    const row = rowFor('a.txt');
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+    await settle();
+    const menu = document.getElementById('file-context-menu');
+    btnIn(menu, 'Delete cloud backup').click();
+    await settle(); // The getFile request is still pending.
+
+    // The user moves to another folder before the details arrive.
+    await window.Files.show(2, '/b');
+    await settle();
+
+    gate.resolve(http(200, {
+      file: {
+        current: {
+          id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+          created_at: 1, restored_from_version_id: null, device_name: 'PC',
+        },
+        missing_since: 1700000000000,
+      },
+      versions: [],
+    }));
+    await settle();
+
+    // The confirm must not delete a file the user never saw in folder B.
+    const folderBDeletes = deletes(env).filter((r) => r.path.indexOf('/folders/2/') !== -1);
+    expect(folderBDeletes).toEqual([]);
+    expect(deletes(env).some((r) => r.path.startsWith('/backup/api/folders/2'))).toBe(false);
+  });
+
+  test('F8: a restore toasts the result and reloads statuses', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => http(200, {
+      file: {
+        current: {
+          id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+          created_at: 1, restored_from_version_id: null, device_name: 'PC',
+        },
+        missing_since: null,
+      },
+      versions: [{
+        id: 11, version: 2, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+        created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+      }],
+    });
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    await settle();
+    const badge = [...$('#metadata-modal').querySelectorAll('.version-badge')]
+      .find((b) => text(b) === 'v2');
+    const row = badge.closest('li');
+    const before = env.bridge.localStatus.mock.calls.length;
+    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: false }));
+    await click(btnIn(row, 'Restore'));
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({
+      folderId: 1, path: 'a.txt', versionId: 11,
+    });
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('success');
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  test('F9: a local preview uses readFilePreview and creates no frame', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('note.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+    await click(rowFor('note.txt').querySelector('.file-preview-btn'));
+    expect(env.bridge.readFilePreview).toHaveBeenCalledWith(1, 'note.txt');
+    const modal = $('#preview-modal');
+    expect(modal).toBeTruthy();
+    expect(modal.querySelectorAll('iframe, embed')).toHaveLength(0);
+  });
+
+  test('F9: a PDF preview embeds only application/pdf', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('report.pdf')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+    await click(rowFor('report.pdf').querySelector('.file-preview-btn'));
+    const modal = $('#preview-modal');
+    const embed = modal.querySelector('embed');
+    expect(embed).toBeTruthy();
+    expect(embed.getAttribute('type')).toBe('application/pdf');
+    expect(modal.querySelector('iframe')).toBeNull();
+  });
+
+  test('F9: a version preview uses readServerPreview and v.size on too_large', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => http(200, {
+      file: {
+        current: {
+          id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+          created_at: 1, restored_from_version_id: null, device_name: 'PC',
+        },
+        missing_since: null,
+      },
+      versions: [{
+        id: 11, version: 2, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+        created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+      }],
+    });
+    env.bridge.readServerPreview.mockResolvedValue({ ok: false, error: { code: 'too_large' } });
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    await settle();
+    const badge = [...$('#metadata-modal').querySelectorAll('.version-badge')]
+      .find((b) => text(b) === 'v2');
+    await click(btnIn(badge.closest('li'), 'Preview'));
+    expect(env.bridge.readServerPreview).toHaveBeenCalledWith({
+      folderId: 1, path: 'a.txt', versionId: 11,
+    });
+    expect(text($('#preview-modal'))).toContain('File is too large to preview (2.0 KB)');
+  });
+
+  test('F9: a cloud-only preview uses f.current.size on too_large', async () => {
+    const env = load({});
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [
+      { path: 'gone/doc.pdf', missing_since: 1, current: { size: 12345, mtime_ms: 12 } },
+    ]));
+    env.bridge.readServerPreview.mockResolvedValue({ ok: false, error: { code: 'too_large' } });
+    await openFiles(env);
+    await click(rowFor('doc.pdf').querySelector('.file-name'));
+    expect(text($('#preview-modal'))).toContain('File is too large to preview (12.1 KB)');
+  });
+
+  test('F10: the incomplete banner toggles hidden, not just its text', async () => {
+    // A listing that could not be read completely.
+    const listing = load({});
+    listing.bridge.readDirectory.mockResolvedValue(ok({
+      entries: [], complete: false, errors: [{ path: 'x', code: 'read_failed' }],
+    }));
+    await openFiles(listing);
+    expect(isHidden('incomplete-banner')).toBe(false);
+    expect(text($('#incomplete-banner')))
+      .toBe('Some items could not be read. The list may be incomplete.');
+
+    // A complete listing whose status call could not read everything.
+    const statuses = load({});
+    statuses.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    statuses.bridge.localStatus.mockResolvedValue(ok({
+      rootOk: true, complete: false, statuses: [], cloudOnly: [], skippedPaths: [],
+    }));
+    await openFiles(statuses);
+    expect(isHidden('incomplete-banner')).toBe(false);
+
+    // Everything complete: the banner must be hidden.
+    const full = load({});
+    full.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    full.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(full);
+    expect(isHidden('incomplete-banner')).toBe(true);
+  });
+
+  test('F11: the breadcrumb shows full segment names in text and title', async () => {
+    const env = load({});
+    const longName = 'a-really-long-folder-name-here';
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      { name: longName, relativePath: longName, isDirectory: true, size: 0, modified: 0 },
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+    await click(rowFor(longName).querySelector('.file-name'));
+    const seg = [...document.querySelectorAll('#breadcrumb .breadcrumb-seg')]
+      .find((s) => text(s) === longName);
+    expect(seg).toBeTruthy();
+    expect(seg.getAttribute('title')).toBe(longName);
+  });
+});
+
+describe('history on before_id paging', () => {
+  const item = (i, extra) => ({
+    path: 'docs/file-' + i + '.txt',
+    folder_name: 'Docs',
+    created_at: 1700000000000,
+    size: 10,
+    version: 2,
+    version_id: 1000 - i,
+    device_name: 'PC',
+    restored_from_version_id: null,
+    ...extra,
+  });
+
+  async function openHistory() {
+    await window.History.show();
+    await settle();
+  }
+
+  test('H1: rows use path/created_at/device_name and page two passes before_id', async () => {
+    const env = load({});
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [{ id: 3, name: 'Docs' }] });
+    // LOGIC-4: a fixed, distinctive ms value proves the time cell reads created_at.
+    const createdAt = 1609459200000; // 2021-01-01T00:00:00Z
+    const items = Array.from({ length: 50 }, (_, i) => (i === 0
+      ? item(i, { created_at: createdAt, restored_from_version_id: 999 })
+      : item(i)));
+    env.routes['GET /backup/api/history?limit=50'] = () => http(200, { items });
+    await openHistory();
+
+    const list = $('#history-list');
+    expect(text(list)).toContain('file-0.txt');
+    expect(text(list)).toContain('PC');
+    expect(text(list)).toContain('v2');
+    const first = [...list.querySelectorAll('.history-item')][0];
+    const badge = first.querySelector('.history-item-version');
+    expect(badge.getAttribute('title'))
+      .toBe('This version was created by restoring a previous version');
+
+    const time = first.querySelector('.history-item-time');
+    expect(time).toBeTruthy();
+    expect(time.textContent).not.toBe('');
+    expect(time.textContent).not.toContain('Invalid Date');
+    expect(time.getAttribute('title')).toBe(new Date(createdAt).toLocaleString());
+    expect(time.getAttribute('title')).not.toBe('Invalid Date');
+
+    await click($('#history-load-more-btn'));
+    const paths = env.bridge.apiRequest.mock.calls.map(([r]) => r.path);
+    expect(paths).toContain('/backup/api/history?before_id=951&limit=50');
+  });
+
+  test('H1: a filter change resets paging and sends folder_id', async () => {
+    const env = load({});
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [{ id: 3, name: 'Docs' }] });
+    env.routes['GET /backup/api/history?limit=50'] = () => http(200, {
+      items: Array.from({ length: 50 }, (_, i) => item(i)),
+    });
+    await openHistory();
+    await click($('#history-load-more-btn'));
+    const filter = $('#history-folder-filter');
+    filter.value = '3';
+    filter.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    const paths = env.bridge.apiRequest.mock.calls.map(([r]) => r.path);
+    const last = paths[paths.length - 1];
+    expect(last).toBe('/backup/api/history?folder_id=3&limit=50');
+    expect(last).not.toContain('before_id=');
+  });
+
+  test('H1b: the skeletons and the empty state still render', async () => {
+    const env = load({});
+    env.routes['GET /backup/api/history?limit=50'] = () => http(200, { items: [] });
+    window.History.show();
+    expect(document.querySelectorAll('#history-list .skeleton-row')).toHaveLength(8);
+    await settle();
+    expect(text($('#history-list'))).toContain('No backup activity yet');
+  });
+});
+
+describe('account and settings return to the open file view', () => {
+  async function openFilesThenAccount() {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    const show = jest.fn();
+    const realShow = window.Files.show;
+    window.Files.show = show.mockImplementation((id, path) => realShow(id, path));
+    await window.Files.show(1, '/home/u/Docs');
+    await settle();
+    show.mockClear();
+    window.Account.show('jane.doe');
+    await settle();
+    return { env, show };
+  }
+
+  test('A1: Account Back returns to Files.show(current)', async () => {
+    const { show } = await openFilesThenAccount();
+    await click(buttons(account()).find((b) => text(b).includes('Back')));
+    expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
+  });
+
+  test('A1: Account Back goes to the dashboard when no file view is open', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    const show = jest.fn();
+    const realShow = window.Dashboard.show;
+    window.Dashboard.show = show.mockImplementation(() => realShow());
+    window.Account.show('jane.doe');
+    await settle();
+    await click(buttons(account()).find((b) => text(b).includes('Back')));
+    expect(show).toHaveBeenCalled();
+  });
+
+  test('S1: Settings Close returns to Files.show(current)', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    const show = jest.fn();
+    const realShow = window.Files.show;
+    window.Files.show = show.mockImplementation((id, path) => realShow(id, path));
+    await window.Files.show(1, '/home/u/Docs');
+    await settle();
+    show.mockClear();
+    window.Settings.show();
+    await settle();
+    await click(buttons($('#settings')).find((b) => text(b).includes('Back')));
+    expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
+  });
+
+  test('S1: Settings Close goes to the dashboard when no file view is open', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    const show = jest.fn();
+    const realShow = window.Dashboard.show;
+    window.Dashboard.show = show.mockImplementation(() => realShow());
+    window.Settings.show();
+    await settle();
+    await click(buttons($('#settings')).find((b) => text(b).includes('Back')));
+    expect(show).toHaveBeenCalled();
+  });
+});
+
+describe('the history button and error text', () => {
+  test('the history button is visible and opens the History view', async () => {
+    await signedIn();
+    expect(isHidden('history-nav-btn')).toBe(false);
+    await click($('#history-nav-btn'));
+    expect(isHidden('history')).toBe(false);
+  });
+
+  test('the connection error card has the exact text', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    env.routes['GET /backup/api/session'] = () => fail('network');
+    await check();
+    expect(text(card().querySelector('p'))).toBe('Could not reach the server.');
   });
 });

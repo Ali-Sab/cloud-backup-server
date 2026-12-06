@@ -1,10 +1,11 @@
 /**
- * Multi-folder dashboard — shows all watched folders with stats.
+ * Multi-folder dashboard — shows all folders with stats.
  *
  * Depends on:
- *   window.electronAPI  (selectDirectory)
- *   window.API          (getFolders, addFolder, removeFolder)
- *   window.Files        (show)
+ *   window.electronAPI  (selectDirectory, getFolderLinks, linkFolder,
+ *                        unlinkFolder, backupFolder, onBackupProgress)
+ *   window.API          (getFolders, addFolder, renameFolder, deleteFolder)
+ *   window.Files        (show, engineSummaryToast)
  *   window.UI           (toast)
  *
  * Exposes: window.Dashboard = { show, hide }
@@ -15,44 +16,69 @@
 /**
  * Compute folder health status from the last backup timestamp.
  * Pure function — no DOM or IPC dependencies.
- * @param {string|null} lastBackedUpAt  ISO date string or null
- * @returns {'green'|'amber'|'red'}
+ * @param {number|null} lastBackupAt  Unix ms (folders.last_backup_at)
+ * @returns {'green'|'amber'|'red'}  red when null; green within 24 h; else amber
  */
-function folderHealthStatus(lastBackedUpAt) {
-  if (!lastBackedUpAt) return 'red';
-  const ageMs = Date.now() - new Date(lastBackedUpAt).getTime();
+function folderHealthStatus(lastBackupAt) {
+  if (!lastBackupAt) return 'red';
+  const ageMs = Date.now() - lastBackupAt;
   if (ageMs < 24 * 60 * 60 * 1000) return 'green';
   return 'amber';
 }
 
 /**
  * Compute backup freshness as a 5–100 percentage for the progress bar.
- * Returns 0 for null input (never backed up), 5 (minimum visible fill) for > 7 days old,
- * and up to 100 for a backup within the last minute.
+ * Returns 0 for null input (never backed up), 5 (minimum visible fill) for
+ * 7 days or older, and up to 100 for a backup within the last minute.
  * Pure function — no DOM or IPC dependencies.
- * @param {string|null} lastBackedUpAt ISO date string or null
+ * @param {number|null} lastBackupAt  Unix ms
  * @returns {number}
  */
-function folderFreshnessPercent(lastBackedUpAt) {
-  if (!lastBackedUpAt) return 0;
+function folderFreshnessPercent(lastBackupAt) {
+  if (!lastBackupAt) return 0;
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-  const ageMs = Date.now() - new Date(lastBackedUpAt).getTime();
+  const ageMs = Date.now() - lastBackupAt;
   if (ageMs >= sevenDaysMs) return 5;
   return Math.round(100 - (ageMs / sevenDaysMs) * 95);
 }
 
+/** Merge the server folder list with the local links.
+ *  @param {Array<Object>} folders  server folders ({id, name, file_count, total_bytes,
+ *                                  missing_count, last_backup_at, ...})
+ *  @param {Object|null}  links     {links: {[folderId]: localPath}} data of getFolderLinks,
+ *                                  or its .links object
+ *  @returns {Array<Object>}  NEW array of shallow copies; each copy has
+ *  path = (typeof links[String(f.id)] === 'string' ? links[String(f.id)] : null).
+ *  Never mutates the inputs. Link keys without a matching folder are dropped. */
+function mergeFolderLinks(folders, links) {
+  const list = Array.isArray(folders) ? folders : [];
+  let map = {};
+  if (links && typeof links === 'object') {
+    map = (links.links && typeof links.links === 'object') ? links.links : links;
+  }
+  return list.map(function (folder) {
+    const copy = Object.assign({}, folder);
+    const value = map[String(folder.id)];
+    copy.path = typeof value === 'string' ? value : null;
+    return copy;
+  });
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { folderHealthStatus, folderFreshnessPercent };
+  module.exports = { folderHealthStatus, folderFreshnessPercent, mergeFolderLinks };
 }
 
 (function () {
 
-  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  if (typeof document === 'undefined' || typeof window === 'undefined' || window._testMode) return;
 
   const electronAPI = window.electronAPI;
 
   // Keyboard shortcut handler — stored so it can be removed on hide().
   let _keyHandler = null;
+
+  // Buttons of the folder backups that are running now, by folder id.
+  const activeBackups = new Map();
 
   // ---- Public interface ---------------------------------------------------
 
@@ -93,36 +119,47 @@ if (typeof module !== 'undefined') {
 
   // ---- Scaffold -----------------------------------------------------------
 
+  function make(tag, text, attrs) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
+    return node;
+  }
+
   function renderScaffold(el) {
     el.className = 'app-view dashboard';
-    el.innerHTML = `
-      <div class="card">
-        <div class="view-header dashboard-header">
-          <h2 class="view-title">My Folders</h2>
-          <button id="add-folder-btn" title="Add folder (A)">+ Add Folder</button>
-        </div>
-        <div id="dashboard-summary" class="dashboard-summary hidden"></div>
-        <div id="folder-list" class="folder-list">
-          ${buildSkeletonCards(3)}
-        </div>
-      </div>
-    `;
-    document.getElementById('add-folder-btn').addEventListener('click', handleAddFolder);
+    el.textContent = '';
+
+    const card = make('div', undefined, { class: 'card' });
+
+    const header = make('div', undefined, { class: 'view-header dashboard-header' });
+    header.appendChild(make('h2', 'My Folders', { class: 'view-title' }));
+    const addBtn = make('button', '+ Add Folder', { id: 'add-folder-btn', title: 'Add folder (A)' });
+    addBtn.addEventListener('click', handleAddFolder);
+    header.appendChild(addBtn);
+
+    const summary = make('div', undefined, { id: 'dashboard-summary', class: 'dashboard-summary hidden' });
+    const list = make('div', undefined, { id: 'folder-list', class: 'folder-list' });
+    list.appendChild(buildSkeletonCards(3));
+
+    card.appendChild(header);
+    card.appendChild(summary);
+    card.appendChild(list);
+    el.appendChild(card);
   }
 
   function buildSkeletonCards(count) {
-    let html = '';
+    const fragment = document.createDocumentFragment();
     for (let i = 0; i < count; i++) {
-      html += `
-        <div class="skeleton-card">
-          <div class="skeleton skeleton-card-icon"></div>
-          <div class="skeleton-card-body">
-            <div class="skeleton skeleton-card-name"></div>
-            <div class="skeleton skeleton-card-sub"></div>
-          </div>
-        </div>`;
+      const card = make('div', undefined, { class: 'skeleton-card' });
+      card.appendChild(make('div', undefined, { class: 'skeleton skeleton-card-icon' }));
+      const body = make('div', undefined, { class: 'skeleton-card-body' });
+      body.appendChild(make('div', undefined, { class: 'skeleton skeleton-card-name' }));
+      body.appendChild(make('div', undefined, { class: 'skeleton skeleton-card-sub' }));
+      card.appendChild(body);
+      fragment.appendChild(card);
     }
-    return html;
+    return fragment;
   }
 
   // ---- Data loading -------------------------------------------------------
@@ -135,7 +172,12 @@ if (typeof module !== 'undefined') {
         return;
       }
       const data = await resp.json();
-      renderFolderList(data.folders || []);
+      const links = await window.electronAPI.getFolderLinks();
+      if (!links || !links.ok) {
+        renderFolderListError();
+        return;
+      }
+      renderFolderList(mergeFolderLinks(data.folders || [], links.data.links));
     } catch {
       renderFolderListError();
     }
@@ -144,17 +186,13 @@ if (typeof module !== 'undefined') {
   function renderFolderListError() {
     const container = document.getElementById('folder-list');
     if (!container) return;
-    container.innerHTML = '';
-    const div = document.createElement('div');
-    div.className = 'empty-state folder-list-empty';
-    div.innerHTML = `
-      <div class="empty-state-icon">⚠️</div>
-      <h3 class="empty-state-title">Could not load folders</h3>
-      <p class="empty-state-body">Check your connection and try again.</p>
-    `;
-    const btn = document.createElement('button');
-    btn.className = 'empty-state-btn';
-    btn.textContent = 'Retry';
+    container.textContent = '';
+
+    const div = make('div', undefined, { class: 'empty-state folder-list-empty' });
+    div.appendChild(make('div', '⚠️', { class: 'empty-state-icon' }));
+    div.appendChild(make('h3', 'Could not load folders', { class: 'empty-state-title' }));
+    div.appendChild(make('p', 'Check your connection and try again.', { class: 'empty-state-body' }));
+    const btn = make('button', 'Retry', { class: 'empty-state-btn' });
     btn.addEventListener('click', loadAndRenderFolders);
     div.appendChild(btn);
     container.appendChild(div);
@@ -168,13 +206,11 @@ if (typeof module !== 'undefined') {
 
     renderSummaryStrip(folders);
 
+    container.textContent = '';
     if (folders.length === 0) {
-      container.innerHTML = '';
       container.appendChild(buildEmptyState());
       return;
     }
-
-    container.innerHTML = '';
     for (const folder of folders) {
       container.appendChild(buildFolderCard(folder));
     }
@@ -183,67 +219,58 @@ if (typeof module !== 'undefined') {
   function renderSummaryStrip(folders) {
     const el = document.getElementById('dashboard-summary');
     if (!el) return;
+    el.textContent = '';
     if (folders.length === 0) { el.classList.add('hidden'); return; }
 
     const totalFiles = folders.reduce(function (s, f) { return s + (f.file_count || 0); }, 0);
-    const totalBytes = folders.reduce(function (s, f) { return s + (f.total_size_bytes || 0); }, 0);
-    const lastTimes  = folders.map(function (f) { return f.last_backed_up_at; }).filter(Boolean);
-    const lastIso    = lastTimes.length
+    const totalBytes = folders.reduce(function (s, f) { return s + (f.total_bytes || 0); }, 0);
+    const lastTimes = folders.map(function (f) { return f.last_backup_at; }).filter(Boolean);
+    const lastMs = lastTimes.length
       ? lastTimes.reduce(function (a, b) { return a > b ? a : b; })
       : null;
 
     el.classList.remove('hidden');
 
-    // Build the three simple stats
-    el.innerHTML = `
-      <div class="summary-stat">
-        <div class="summary-stat-value">${folders.length}</div>
-        <div class="summary-stat-label">Folder${folders.length === 1 ? '' : 's'}</div>
-      </div>
-      <div class="summary-stat">
-        <div class="summary-stat-value">${totalFiles}</div>
-        <div class="summary-stat-label">File${totalFiles === 1 ? '' : 's'}</div>
-      </div>
-      <div class="summary-stat">
-        <div class="summary-stat-value">${formatSize(totalBytes)}</div>
-        <div class="summary-stat-label">Total size</div>
-      </div>
-      <div class="summary-stat" id="summary-last-backup-stat">
-        <div class="summary-stat-value summary-stat-value--sm" id="summary-last-backup-val"></div>
-        <div class="summary-stat-label">Last backup</div>
-      </div>
-    `;
-
-    // #26 — Build the rel-time toggle button for Last backup
-    const valEl = document.getElementById('summary-last-backup-val');
-    if (!lastIso) {
-      valEl.textContent = 'Never';
-    } else {
-      const btn = buildRelTimeButton(lastIso);
-      valEl.appendChild(btn);
+    function stat(value, label) {
+      const box = make('div', undefined, { class: 'summary-stat' });
+      box.appendChild(make('div', String(value), { class: 'summary-stat-value' }));
+      box.appendChild(make('div', label, { class: 'summary-stat-label' }));
+      el.appendChild(box);
     }
+
+    stat(folders.length, 'Folder' + (folders.length === 1 ? '' : 's'));
+    stat(totalFiles, 'File' + (totalFiles === 1 ? '' : 's'));
+    stat(formatSize(totalBytes), 'Total size');
+
+    const lastBox = make('div', undefined, { class: 'summary-stat', id: 'summary-last-backup-stat' });
+    const lastVal = make('div', undefined, {
+      class: 'summary-stat-value summary-stat-value--sm', id: 'summary-last-backup-val',
+    });
+    if (lastMs) lastVal.appendChild(buildRelTimeButton(lastMs));
+    else lastVal.textContent = 'Never';
+    lastBox.appendChild(lastVal);
+    lastBox.appendChild(make('div', 'Last backup', { class: 'summary-stat-label' }));
+    el.appendChild(lastBox);
   }
 
   function buildEmptyState() {
-    const div = document.createElement('div');
-    div.className = 'empty-state folder-list-empty';
-    div.innerHTML = `
-      <div class="empty-state-icon">☁️</div>
-      <h3 class="empty-state-title">No folders backed up yet</h3>
-      <p class="empty-state-body">Add a folder to start protecting your files in the cloud.</p>
-    `;
-    const btn = document.createElement('button');
-    btn.className = 'empty-state-btn';
-    btn.textContent = '+ Add Your First Folder';
+    const div = make('div', undefined, { class: 'empty-state folder-list-empty' });
+    div.appendChild(make('div', '☁️', { class: 'empty-state-icon' }));
+    div.appendChild(make('h3', 'No folders backed up yet', { class: 'empty-state-title' }));
+    div.appendChild(make('p', 'Add a folder to start protecting your files in the cloud.', {
+      class: 'empty-state-body',
+    }));
+    const btn = make('button', '+ Add Your First Folder', { class: 'empty-state-btn' });
     btn.addEventListener('click', handleAddFolder);
     div.appendChild(btn);
     return div;
   }
 
   function buildFolderCard(folder) {
-    const name     = folder.name || lastSegment(folder.path);
-    const health   = folderHealthStatus(folder.last_backed_up_at);
-    const freshPct = folderFreshnessPercent(folder.last_backed_up_at);
+    const name = folder.name || lastSegment(folder.path || '');
+    const linked = typeof folder.path === 'string';
+    const health = folderHealthStatus(folder.last_backup_at);
+    const freshPct = folderFreshnessPercent(folder.last_backup_at);
 
     const healthTitle = health === 'green'
       ? 'Backed up recently'
@@ -251,156 +278,271 @@ if (typeof module !== 'undefined') {
         ? 'Backup is more than 24 hours old'
         : 'Never backed up';
 
-    const card = document.createElement('div');
-    card.className = 'folder-card';
+    const card = make('div', undefined, { class: 'folder-card' });
     card.dataset.folderId = folder.id;
 
-    card.innerHTML = `
-      <div class="folder-card-row">
-        <div class="folder-card-body">
-          <span class="folder-card-icon">📁</span>
-          <div class="folder-card-info">
-            <div class="folder-card-name-row">
-              <div class="folder-card-name" title="${escapeAttr(folder.path)}">${escapeHtml(name)}</div>
-              <span class="folder-health-dot health-${health}" title="${healthTitle}"></span>
-            </div>
-            <div class="folder-card-path">${escapeHtml(folder.path)}</div>
-            <div class="folder-card-stats" id="folder-stats-${folder.id}"></div>
-          </div>
-        </div>
-        <div class="folder-card-actions">
-          <button class="backup-folder-btn" title="Back up this folder now">↑ Backup</button>
-          <button class="open-folder-btn">Open</button>
-          <button class="rename-folder-btn">Rename</button>
-          <button class="remove-folder-btn">Remove</button>
-        </div>
-      </div>
-      <div class="folder-freshness-bar" title="Backup freshness: ${freshPct}%">
-        <div class="folder-freshness-fill health-${health}"></div>
-      </div>
-    `;
+    const row = make('div', undefined, { class: 'folder-card-row' });
+    const body = make('div', undefined, { class: 'folder-card-body' });
 
-    card.querySelector('.folder-freshness-fill').style.width = freshPct + '%';
+    body.appendChild(make('span', '📁', { class: 'folder-card-icon' }));
 
-    // #26 — Populate stats with rel-time toggle for last backup
-    (function () {
-      const statsEl = card.querySelector('.folder-card-stats');
-      if (!statsEl) return;
-      const count = folder.file_count || 0;
-      const prefix = formatSize(folder.total_size_bytes || 0) +
-        ' · ' + count + ' file' + (count === 1 ? '' : 's') + ' · ';
-      statsEl.textContent = prefix;
-      if (folder.last_backed_up_at) {
-        const span = document.createElement('span');
-        span.textContent = 'Last backup ';
-        statsEl.appendChild(span);
-        statsEl.appendChild(buildRelTimeButton(folder.last_backed_up_at));
-      } else {
-        statsEl.textContent += 'Never backed up';
-      }
-    }());
+    const info = make('div', undefined, { class: 'folder-card-info' });
+    const nameRow = make('div', undefined, { class: 'folder-card-name-row' });
+    const nameDiv = make('div', name, { class: 'folder-card-name', title: linked ? folder.path : name });
+    nameRow.appendChild(nameDiv);
+    nameRow.appendChild(make('span', undefined, { class: 'folder-health-dot health-' + health, title: healthTitle }));
+    info.appendChild(nameRow);
 
-    card.querySelector('.open-folder-btn').addEventListener('click', function () {
-      hide();
-      window.Files.show(folder.id, folder.path);
+    info.appendChild(make('div', linked ? folder.path : 'Not linked on this PC', {
+      class: 'folder-card-path',
+    }));
+
+    const statsEl = make('div', undefined, { class: 'folder-card-stats', id: 'folder-stats-' + folder.id });
+    const count = folder.file_count || 0;
+    statsEl.appendChild(document.createTextNode(
+      formatSize(folder.total_bytes || 0) + ' · ' + count + ' file' + (count === 1 ? '' : 's') + ' · ',
+    ));
+    if (folder.last_backup_at) {
+      statsEl.appendChild(document.createTextNode('Last backup '));
+      statsEl.appendChild(buildRelTimeButton(folder.last_backup_at));
+    } else {
+      statsEl.appendChild(document.createTextNode('Never backed up'));
+    }
+    info.appendChild(statsEl);
+
+    if (folder.missing_count > 0) {
+      info.appendChild(make('span', folder.missing_count + ' missing on this PC', {
+        class: 'folder-missing-badge',
+      }));
+    }
+
+    body.appendChild(info);
+    row.appendChild(body);
+
+    const actions = make('div', undefined, { class: 'folder-card-actions' });
+    if (linked) {
+      const backupBtn = make('button', '↑ Backup', {
+        class: 'backup-folder-btn', title: 'Back up this folder now',
+      });
+      backupBtn.addEventListener('click', function () { handleBackupFolder(folder, card); });
+      actions.appendChild(backupBtn);
+
+      const openBtn = make('button', 'Open', { class: 'open-folder-btn' });
+      openBtn.addEventListener('click', function () {
+        hide();
+        window.Files.show(folder.id, folder.path);
+      });
+      actions.appendChild(openBtn);
+    }
+
+    if (linked) {
+      const renameBtn = make('button', 'Rename', { class: 'rename-folder-btn' });
+      renameBtn.addEventListener('click', function () { handleRenameFolder(folder, card); });
+      actions.appendChild(renameBtn);
+    } else {
+      const linkBtn = make('button', 'Link folder…', { class: 'link-folder-btn' });
+      linkBtn.addEventListener('click', function () { handleLinkFolder(folder); });
+      actions.appendChild(linkBtn);
+    }
+
+    const removeBtn = make('button', 'Remove', { class: 'remove-folder-btn' });
+    // Read the visible name at click time: an inline rename updates nameDiv.textContent,
+    // so the modal title, typed-name rule and confirm_name use the live name.
+    removeBtn.addEventListener('click', function () { handleRemoveFolder(folder.id, nameDiv.textContent); });
+    actions.appendChild(removeBtn);
+
+    row.appendChild(actions);
+    card.appendChild(row);
+
+    const bar = make('div', undefined, {
+      class: 'folder-freshness-bar', title: 'Backup freshness: ' + freshPct + '%',
     });
-
-    card.querySelector('.rename-folder-btn').addEventListener('click', function () {
-      handleRenameFolder(folder, card);
-    });
-
-    card.querySelector('.remove-folder-btn').addEventListener('click', function () {
-      handleRemoveFolder(folder.id, name, folder.path);
-    });
-
-    card.querySelector('.backup-folder-btn').addEventListener('click', function () {
-      handleBackupFolder(folder, card);
-    });
+    const fill = make('div', undefined, { class: 'folder-freshness-fill health-' + health });
+    fill.style.width = freshPct + '%';
+    bar.appendChild(fill);
+    card.appendChild(bar);
 
     return card;
   }
 
   // ---- Backup-from-dashboard ----------------------------------------------
-  // Performs a one-shot backup of the entire folder tree without opening it.
-  // Shares the upload IPC used by the file browser.
+
+  // One progress listener for all cards. The engine queues per folder, so two
+  // cards can run at the same time.
+  if (typeof electronAPI.onBackupProgress === 'function') {
+    electronAPI.onBackupProgress(function (event) {
+      if (!event) return;
+      const btn = activeBackups.get(event.folderId);
+      if (!btn) return;
+      if (event.phase === 'scanning') {
+        btn.textContent = 'Scanning…';
+      } else if (event.phase === 'hashing' || event.phase === 'uploading') {
+        btn.textContent = event.done + ' / ' + event.total;
+      }
+    });
+  }
 
   async function handleBackupFolder(folder, card) {
     const btn = card.querySelector('.backup-folder-btn');
     const originalText = btn ? btn.textContent : '';
-    if (btn) { btn.disabled = true; btn.textContent = 'Reading…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Backing up…'; }
+    activeBackups.set(folder.id, btn);
 
-    let entries;
+    let r;
     try {
-      entries = await window.electronAPI.readDirectory(folder.path);
+      r = await electronAPI.backupFolder(folder.id);
     } catch {
-      window.UI.toast('Could not read folder', 'error');
-      if (btn) { btn.disabled = false; btn.textContent = originalText; }
-      return;
+      r = { ok: false, error: { code: 'internal_error' } };
     }
 
-    const fileEntries = entries.filter(function (e) { return !e.isDirectory; });
-    if (fileEntries.length === 0) {
-      window.UI.toast('No files to back up in "' + (folder.name || lastSegment(folder.path)) + '"');
-      if (btn) { btn.disabled = false; btn.textContent = originalText; }
-      return;
-    }
-
-    const uploadBase = window.APIClient.BASE_URL + '/api/folders/' + folder.id + '/backup';
-    let uploaded = 0, skipped = 0, failed = 0;
-    if (btn) btn.textContent = '0 / ' + fileEntries.length;
-
-    for (let i = 0; i < fileEntries.length; i++) {
-      const entry = fileEntries[i];
-      let result;
-      try {
-        result = await window.electronAPI.uploadFile(folder.path, entry.relativePath, uploadBase);
-      } catch (err) {
-        result = { error: err.message };
+    if (!r || !r.ok) {
+      if (r && r.error && r.error.code === 'signed_out') {
+        window.Auth.checkSession();
+      } else {
+        window.UI.toast('Could not back up the folder.', 'error');
       }
-      if (result.error) failed++;
-      else if (result.skipped) skipped++;
-      else uploaded++;
-      if (btn) btn.textContent = (i + 1) + ' / ' + fileEntries.length;
+      finishBackup(folder.id, btn, originalText);
+      return;
     }
 
-    const parts = [];
-    if (uploaded) parts.push(uploaded + ' uploaded');
-    if (skipped)  parts.push(skipped  + ' unchanged');
-    if (failed)   parts.push(failed   + ' failed');
-    window.UI.toast('Backup of "' + (folder.name || lastSegment(folder.path)) + '": ' + parts.join(', '),
-      failed > 0 ? 'error' : 'success');
+    const data = r.data || {};
+    const t = window.Files.engineSummaryToast(data);
+    if (t) window.UI.toast(t.message, t.type);
 
+    if (data.state === 'signed_out') {
+      activeBackups.delete(folder.id);
+      window.Auth.checkSession();
+      return;
+    }
+
+    if (data.state === 'folder_deleted') {
+      await handleDeletedFolder(folder, card, btn, originalText);
+      return;
+    }
+
+    if (data.state === 'folder_in_bin') {
+      renderFolderInBinCard(card, folder);
+      activeBackups.delete(folder.id);
+      // The Backup button stays disabled until the folder is handled.
+      return;
+    }
+
+    if ((data.errors || []).some(function (e) { return e.code === 'upload_507'; })) {
+      window.UI.toast('Server storage is full. Empty the bin to free space.', 'error');
+    }
+
+    finishBackup(folder.id, btn, originalText);
+
+    if (data.state === 'done') loadAndRenderFolders();
+  }
+
+  function finishBackup(id, btn, originalText) {
+    activeBackups.delete(id);
     if (btn) { btn.disabled = false; btn.textContent = originalText; }
+  }
 
-    // Refresh stats to reflect the new last-backup time.
+  async function handleDeletedFolder(folder, card, btn, originalText) {
+    // Unlink only when the local link has not changed since this card was drawn.
+    let unchanged = false;
+    try {
+      const links = await electronAPI.getFolderLinks();
+      unchanged = Boolean(links && links.ok && links.data && links.data.links
+        && links.data.links[String(folder.id)] === folder.path);
+    } catch {
+      unchanged = false;
+    }
+    if (unchanged) {
+      try {
+        await electronAPI.unlinkFolder(folder.id);
+      } catch {
+        // The list reload below still reports the server state.
+      }
+    }
+    activeBackups.delete(folder.id);
+    if (btn) { btn.disabled = false; btn.textContent = originalText; }
     loadAndRenderFolders();
+  }
+
+  function renderFolderInBinCard(card, folder) {
+    card.textContent = '';
+    card.appendChild(make('div', folder.name || lastSegment(folder.path || ''), {
+      class: 'folder-card-name',
+    }));
+    card.appendChild(make('p',
+      'This folder is in the server bin. Restore it on the web page, or stop backing it up here.',
+      { class: 'folder-card-message' }));
+    const stop = make('button', 'Stop backing up here', { class: 'stop-backup-btn' });
+    stop.addEventListener('click', async function () {
+      try {
+        await electronAPI.unlinkFolder(folder.id);
+      } catch {
+        // Reloading still reflects the stored link state.
+      }
+      loadAndRenderFolders();
+    });
+    card.appendChild(stop);
   }
 
   // ---- Actions ------------------------------------------------------------
 
-  async function handleAddFolder() {
-    let dirPath;
+  /** The picked directory path, or null. Handles the envelope and a plain string. */
+  async function pickDirectory() {
+    let picked;
     try {
-      dirPath = await electronAPI.selectDirectory();
+      picked = await electronAPI.selectDirectory();
     } catch {
       window.UI.toast('Could not open folder picker', 'error');
-      return;
+      return null;
     }
-    if (!dirPath) return;
-
-    try {
-      const resp = await window.API.addFolder(dirPath);
-      if (!resp.ok) {
-        window.UI.toast('Could not add folder', 'error');
-        return;
-      }
-      await loadAndRenderFolders();
-    } catch {
-      window.UI.toast('Could not reach server', 'error');
+    if (typeof picked === 'string') return picked || null;
+    if (!picked || !picked.ok) {
+      window.UI.toast('Could not open folder picker', 'error');
+      return null;
     }
+    const path = picked.data && picked.data.path;
+    return typeof path === 'string' && path ? path : null;
   }
 
-  // ---- #24 — Inline rename -------------------------------------------------
+  async function handleAddFolder() {
+    const picked = await pickDirectory();
+    if (!picked) return;
+
+    const name = picked.replace(/\\/g, '/').split('/').filter(Boolean).pop() || picked;
+
+    let resp;
+    try {
+      resp = await window.API.addFolder(name);
+    } catch {
+      window.UI.toast('Could not add folder', 'error');
+      return;
+    }
+    if (!resp.ok) {
+      window.UI.toast('Could not add folder', 'error');
+      return;
+    }
+    const folder = await resp.json();
+    try {
+      const r = await electronAPI.linkFolder(folder.id, picked);
+      if (!r || !r.ok) window.UI.toast('Could not link the folder on this PC.', 'error');
+    } catch {
+      window.UI.toast('Could not link the folder on this PC.', 'error');
+    }
+    loadAndRenderFolders();
+  }
+
+  async function handleLinkFolder(folder) {
+    const picked = await pickDirectory();
+    if (!picked) return;
+    try {
+      const r = await electronAPI.linkFolder(folder.id, picked);
+      if (!r || !r.ok) window.UI.toast('Could not link the folder on this PC.', 'error');
+    } catch {
+      window.UI.toast('Could not link the folder on this PC.', 'error');
+    }
+    loadAndRenderFolders();
+  }
+
+  // ---- Inline rename -------------------------------------------------------
 
   async function handleRenameFolder(folder, card) {
     const nameRow = card.querySelector('.folder-card-name-row');
@@ -410,45 +552,26 @@ if (typeof module !== 'undefined') {
 
     const currentName = nameDiv.textContent;
 
-    // Replace name div with an input
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'folder-rename-input';
+    const input = make('input', undefined, { type: 'text', class: 'folder-rename-input' });
     input.value = currentName;
     nameDiv.replaceWith(input);
     input.focus();
     input.select();
 
-    // Replace action buttons with Save/Cancel
-    const originalButtons = actionsDiv.innerHTML;
-    actionsDiv.innerHTML = '';
+    // Hide the card's own buttons while the input is open. They stay attached.
+    const originals = Array.from(actionsDiv.querySelectorAll('button'));
+    for (const btn of originals) btn.classList.add('hidden');
 
-    const saveBtn = document.createElement('button');
-    saveBtn.textContent = 'Save';
-    saveBtn.className = 'open-folder-btn';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.className = 'remove-folder-btn';
-
+    const saveBtn = make('button', 'Save', { class: 'open-folder-btn' });
+    const cancelBtn = make('button', 'Cancel', { class: 'remove-folder-btn' });
     actionsDiv.appendChild(saveBtn);
     actionsDiv.appendChild(cancelBtn);
 
     function restore() {
       input.replaceWith(nameDiv);
-      actionsDiv.innerHTML = originalButtons;
-      actionsDiv.querySelector('.open-folder-btn').addEventListener('click', function () {
-        hide();
-        window.Files.show(folder.id, folder.path);
-      }, { once: true });
-      actionsDiv.querySelector('.rename-folder-btn').addEventListener('click', function () {
-        handleRenameFolder(folder, card);
-      }, { once: true });
-      actionsDiv.querySelector('.remove-folder-btn').addEventListener('click', function () {
-        handleRemoveFolder(folder.id, nameDiv.textContent, folder.path);
-      }, { once: true });
-      const bb = actionsDiv.querySelector('.backup-folder-btn');
-      if (bb) bb.addEventListener('click', function () { handleBackupFolder(folder, card); }, { once: true });
+      saveBtn.remove();
+      cancelBtn.remove();
+      for (const btn of originals) btn.classList.remove('hidden');
     }
 
     cancelBtn.addEventListener('click', restore, { once: true });
@@ -466,21 +589,10 @@ if (typeof module !== 'undefined') {
         }
         nameDiv.textContent = newName;
         folder.name = newName;
-        input.replaceWith(nameDiv);
-        actionsDiv.innerHTML = originalButtons;
-        actionsDiv.querySelector('.open-folder-btn').addEventListener('click', function () {
-          hide();
-          window.Files.show(folder.id, folder.path);
-        }, { once: true });
-        actionsDiv.querySelector('.rename-folder-btn').addEventListener('click', function () {
-          handleRenameFolder(folder, card);
-        }, { once: true });
-        actionsDiv.querySelector('.remove-folder-btn').addEventListener('click', function () {
-          handleRemoveFolder(folder.id, nameDiv.textContent, folder.path);
-        }, { once: true });
+        restore();
         window.UI.toast('Folder renamed', 'success');
       } catch {
-        window.UI.toast('Could not reach server', 'error');
+        window.UI.toast('Could not rename folder', 'error');
         saveBtn.disabled = false;
       }
     }
@@ -492,31 +604,21 @@ if (typeof module !== 'undefined') {
     });
   }
 
-  // ---- Folder removal — multi-step safe-delete flow -------------------------
+  // ---- Folder removal ------------------------------------------------------
 
   function makeModal(titleText, labelId) {
-    const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay modal-overlay--confirm';
+    const overlay = make('div', undefined, { class: 'modal-overlay modal-overlay--confirm' });
 
-    const card = document.createElement('div');
-    card.className = 'modal-card';
-    card.setAttribute('role', 'dialog');
+    const card = make('div', undefined, { class: 'modal-card', role: 'dialog' });
     card.setAttribute('aria-modal', 'true');
     card.setAttribute('aria-labelledby', labelId);
 
-    const header = document.createElement('div');
-    header.className = 'modal-header';
-    const titleEl = document.createElement('h3');
-    titleEl.className = 'modal-title';
-    titleEl.id = labelId;
-    titleEl.textContent = titleText;
+    const header = make('div', undefined, { class: 'modal-header' });
+    const titleEl = make('h3', titleText, { class: 'modal-title', id: labelId });
     header.appendChild(titleEl);
 
-    const body = document.createElement('div');
-    body.className = 'modal-body';
-
-    const actions = document.createElement('div');
-    actions.className = 'modal-actions';
+    const body = make('div', undefined, { class: 'modal-body' });
+    const actions = make('div', undefined, { class: 'modal-actions' });
 
     card.appendChild(header);
     card.appendChild(body);
@@ -530,10 +632,10 @@ if (typeof module !== 'undefined') {
     }
 
     overlay._keyHandler = function (e) {
-      if (e.key === 'Escape') { close(); }
+      if (e.key === 'Escape') close();
       if (e.key === 'Tab') {
         const focusable = Array.from(card.querySelectorAll(
-          'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+          'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
         ));
         if (focusable.length === 0) { e.preventDefault(); return; }
         const first = focusable[0], last = focusable[focusable.length - 1];
@@ -548,252 +650,92 @@ if (typeof module !== 'undefined') {
     return { overlay, card, body, actions, close };
   }
 
-  // Step 1 — offer to download first.
-  function showDownloadPromptModal(id, name, folderPath, onSkip, onDownloadAndRemove) {
-    const { body, actions, close } = makeModal('Remove "' + name + '"?', 'rm-step1-title');
+  function handleRemoveFolder(id, name) {
+    const first = makeModal('Remove "' + name + '"?', 'rm-step1-title');
+    first.body.appendChild(make('p', 'Files stay on the server.'));
 
-    const msg = document.createElement('p');
-    msg.textContent = 'Before removing this folder, you can download all cloud-backed files back to your local drive.';
-    body.appendChild(msg);
+    const stopBtn = make('button', 'Stop backing up on this PC', {
+      class: 'modal-action-btn modal-action-danger',
+    });
+    const deleteBtn = make('button', 'Delete from server…', { class: 'modal-action-btn' });
+    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn' });
 
-    const note = document.createElement('p');
-    note.className = 'remove-modal-note';
-    note.textContent = 'Skipping will permanently erase all cloud backups for this folder.';
-    body.appendChild(note);
+    first.actions.appendChild(stopBtn);
+    first.actions.appendChild(deleteBtn);
+    first.actions.appendChild(cancelBtn);
 
-    const dlBtn = document.createElement('button');
-    dlBtn.className = 'modal-action-btn modal-action-download';
-    dlBtn.textContent = '↓  Download All & Remove';
-
-    const skipBtn = document.createElement('button');
-    skipBtn.className = 'modal-action-btn modal-action-danger';
-    skipBtn.textContent = 'Skip — Show What I\'ll Lose';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'modal-action-btn';
-    cancelBtn.textContent = 'Cancel';
-
-    actions.appendChild(dlBtn);
-    actions.appendChild(skipBtn);
-    actions.appendChild(cancelBtn);
-
-    cancelBtn.addEventListener('click', close);
+    cancelBtn.addEventListener('click', first.close);
     cancelBtn.focus();
-
-    dlBtn.addEventListener('click', function () {
-      close();
-      onDownloadAndRemove();
-    });
-    skipBtn.addEventListener('click', function () {
-      close();
-      onSkip();
-    });
-  }
-
-  // Step 2 — show what will be lost, let user preview files, then confirm deletion.
-  async function showFileLossModal(id, name, folderPath, onConfirm, onBack) {
-    const { overlay, body, actions, close } = makeModal('Checking for cloud-only files…', 'rm-step2-title');
-
-    const loadingEl = document.createElement('p');
-    loadingEl.className = 'remove-modal-loading';
-    loadingEl.textContent = 'Loading backed-up files…';
-    body.appendChild(loadingEl);
-
-    const backBtn = document.createElement('button');
-    backBtn.className = 'modal-action-btn';
-    backBtn.textContent = '← Go Back';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'modal-action-btn';
-    cancelBtn.textContent = 'Cancel';
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'modal-action-btn modal-action-danger';
-    deleteBtn.textContent = 'Permanently Delete Everything';
-    deleteBtn.disabled = true;
-
-    actions.appendChild(backBtn);
-    actions.appendChild(cancelBtn);
-    actions.appendChild(deleteBtn);
-
-    cancelBtn.addEventListener('click', close);
-    backBtn.addEventListener('click', function () { close(); onBack(); });
-    deleteBtn.addEventListener('click', function () { close(); onConfirm(); });
-    cancelBtn.focus();
-
-    // Fetch backups and scan the actual local filesystem in parallel.
-    let backups = [], localPaths = new Set();
-    try {
-      const [backupResp, localFiles] = await Promise.all([
-        window.API.getFolderBackups(id),
-        window.electronAPI.getAllFilePaths(folderPath),
-      ]);
-      if (backupResp.ok) backups = (await backupResp.json()).backups || [];
-      for (const p of (localFiles || [])) localPaths.add(p);
-    } catch {}
-
-    // Only files that have no local copy will be gone forever.
-    const cloudOnly = backups.filter(function (b) {
-      return !localPaths.has(b.relative_path || b.path);
-    });
-
-    body.innerHTML = '';
-    const titleEl = overlay.querySelector('#rm-step2-title');
-
-    if (cloudOnly.length === 0) {
-      if (titleEl) titleEl.textContent = 'Remove "' + name + '"';
-      const msg = document.createElement('p');
-      msg.textContent = backups.length > 0
-        ? 'All backed-up files exist on your local drive — nothing in the cloud will be lost.'
-        : 'No cloud backups exist for this folder.';
-      body.appendChild(msg);
-
-      // No files at risk — swap the scary actions for a plain confirmation.
-      actions.innerHTML = '';
-      const plainRemoveBtn = document.createElement('button');
-      plainRemoveBtn.className = 'modal-action-btn';
-      plainRemoveBtn.textContent = 'Remove Folder';
-      plainRemoveBtn.addEventListener('click', function () { close(); onConfirm(); });
-      const plainCancelBtn = document.createElement('button');
-      plainCancelBtn.className = 'modal-action-btn';
-      plainCancelBtn.textContent = 'Cancel';
-      plainCancelBtn.addEventListener('click', close);
-      actions.appendChild(plainRemoveBtn);
-      actions.appendChild(plainCancelBtn);
-      plainRemoveBtn.focus();
-      return;
-    }
-
-    if (titleEl) titleEl.textContent = 'Files That Will Be Lost Forever';
-    const summary = document.createElement('p');
-    summary.className = 'remove-modal-summary';
-    summary.textContent = cloudOnly.length + ' file' + (cloudOnly.length === 1 ? '' : 's') +
-      ' exist only in the cloud and will be permanently deleted.';
-    body.appendChild(summary);
-
-    const list = document.createElement('ul');
-    list.className = 'remove-file-list';
-
-    for (const b of cloudOnly) {
-      const relPath = b.relative_path || b.path || '';
-      const li = document.createElement('li');
-      li.className = 'remove-file-item';
-
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'remove-file-name';
-      nameSpan.textContent = relPath;
-      li.appendChild(nameSpan);
-
-      const filename = relPath.split('/').pop();
-      const canPreview = window.Files && window.Files.previewType && window.Files.previewType(filename);
-      if (canPreview) {
-        const previewBtn = document.createElement('button');
-        previewBtn.className = 'remove-file-preview-btn';
-        previewBtn.textContent = '🔍 Preview';
-        previewBtn.setAttribute('aria-label', 'Preview ' + filename);
-        previewBtn.addEventListener('click', function () {
-          if (window.Files && window.Files.previewCloudFile) {
-            window.Files.previewCloudFile(id, relPath, filename);
-          }
-        });
-        li.appendChild(previewBtn);
-      }
-
-      list.appendChild(li);
-    }
-    body.appendChild(list);
-
-    const confirm = document.createElement('label');
-    confirm.className = 'remove-confirm-checkbox-label';
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.id = 'rm-confirm-checkbox';
-    checkbox.addEventListener('change', function () {
-      deleteBtn.disabled = !checkbox.checked;
-      if (!deleteBtn.disabled) deleteBtn.focus();
-    });
-    confirm.appendChild(checkbox);
-    confirm.appendChild(document.createTextNode(' I understand these files cannot be recovered'));
-    body.appendChild(confirm);
-  }
-
-  // Download-and-remove flow: download all backups then delete.
-  async function downloadAllAndRemove(id, name, folderPath) {
-    let backups = [];
-    try {
-      const resp = await window.API.getFolderBackups(id);
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const data = await resp.json();
-      backups = data.backups || [];
-    } catch (e) {
-      window.UI.toast('Could not fetch backup list: ' + e.message, 'error');
-      return;
-    }
-
-    if (backups.length === 0) {
-      await doRemoveFolder(id, name);
-      return;
-    }
-
-    window.UI.toast('Downloading ' + backups.length + ' file' + (backups.length === 1 ? '' : 's') + '…', 'success');
-    let failed = 0;
-    for (const b of backups) {
-      const relPath = b.relative_path || b.path;
+    stopBtn.addEventListener('click', async function () {
+      first.close();
       try {
-        const resp = await window.API.downloadFromFolder(id, relPath);
-        if (!resp.ok) { failed++; continue; }
-        const buffer = await resp.arrayBuffer();
-        const result = await window.electronAPI.saveFile(folderPath, relPath, buffer);
-        if (result.error) failed++;
-      } catch { failed++; }
-    }
+        const r = await electronAPI.unlinkFolder(id);
+        if (!r || !r.ok) window.UI.toast('Could not unlink the folder.', 'error');
+      } catch {
+        window.UI.toast('Could not unlink the folder.', 'error');
+      }
+      loadAndRenderFolders();
+    });
+    deleteBtn.addEventListener('click', function () {
+      first.close();
+      showDeleteFolderModal(id, name);
+    });
 
-    if (failed > 0) {
-      window.UI.toast(failed + ' file' + (failed === 1 ? '' : 's') + ' could not be downloaded. Aborting removal.', 'error');
-      return;
-    }
-
-    window.UI.toast('All files downloaded. Removing folder…', 'success');
-    await doRemoveFolder(id, name);
   }
 
-  async function doRemoveFolder(id, name) {
-    try {
-      const resp = await window.API.removeFolder(id);
-      if (!resp.ok) {
-        window.UI.toast('Could not remove folder', 'error');
+  function showDeleteFolderModal(id, name) {
+    const modal = makeModal('Delete "' + name + '"?', 'rm-step2-title');
+    modal.body.appendChild(make('p',
+      'The folder and all its files go to the server bin for 90 days. '
+      + 'Other computers that back it up will pause.'));
+
+    const input = make('input', undefined, {
+      type: 'text', class: 'folder-delete-input', placeholder: 'Type the folder name',
+    });
+    modal.body.appendChild(input);
+
+    const deleteBtn = make('button', 'Delete from server', {
+      class: 'modal-action-btn modal-action-danger',
+    });
+    deleteBtn.disabled = true;
+    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn' });
+
+    function matches() {
+      const ok = input.value.trim() === name;
+      deleteBtn.disabled = !ok;
+      return ok;
+    }
+    input.addEventListener('input', matches);
+    input.addEventListener('change', matches);
+    input.addEventListener('keyup', matches);
+
+    cancelBtn.addEventListener('click', modal.close);
+    deleteBtn.addEventListener('click', async function () {
+      if (!matches()) return;
+      let resp;
+      try {
+        resp = await window.API.deleteFolder(id, name);
+      } catch {
+        window.UI.toast('Could not delete the folder.', 'error');
         return;
       }
-      const card = document.querySelector('.folder-card[data-folder-id="' + id + '"]');
-      if (card) card.remove();
-      const container = document.getElementById('folder-list');
-      if (container && container.querySelectorAll('.folder-card').length === 0) {
-        container.innerHTML = '';
-        container.appendChild(buildEmptyState());
-        renderSummaryStrip([]);
+      if (!resp.ok) {
+        window.UI.toast('Could not delete the folder.', 'error');
+        return;
       }
-      window.UI.toast('Folder removed', 'success');
-    } catch {
-      window.UI.toast('Could not reach server', 'error');
-    }
-  }
+      modal.close();
+      try {
+        await electronAPI.unlinkFolder(id);
+      } catch {
+        // The list reload below still reports the server state.
+      }
+      window.UI.toast('Folder moved to the server bin.', 'success');
+      loadAndRenderFolders();
+    });
 
-  async function handleRemoveFolder(id, name, folderPath) {
-    showDownloadPromptModal(
-      id, name, folderPath,
-      // onSkip — show file loss warning
-      function () {
-        showFileLossModal(
-          id, name, folderPath,
-          // onConfirm
-          function () { doRemoveFolder(id, name); },
-          // onBack — return to step 1
-          function () { handleRemoveFolder(id, name, folderPath); }
-        );
-      },
-      // onDownloadAndRemove
-      function () { downloadAllAndRemove(id, name, folderPath); }
-    );
+    modal.actions.appendChild(deleteBtn);
+    modal.actions.appendChild(cancelBtn);
+    input.focus();
   }
 
   // ---- Helpers ------------------------------------------------------------
@@ -802,33 +744,18 @@ if (typeof module !== 'undefined') {
     return path.replace(/\\/g, '/').split('/').filter(Boolean).pop() || path;
   }
 
-  function formatStats(folder) {
-    const parts = [];
-    parts.push(formatSize(folder.total_size_bytes || 0));
-    const count = folder.file_count || 0;
-    parts.push(count + ' file' + (count === 1 ? '' : 's'));
-    if (folder.last_backed_up_at) {
-      parts.push('Last backup ' + relativeTime(folder.last_backed_up_at));
-    } else {
-      parts.push('Never backed up');
-    }
-    return parts.join(' · ');
-  }
-
   /**
-   * #26 — Build a <button class="rel-time-btn"> that toggles between
-   * relative time display and the absolute ISO date on click.
-   * @param {string} isoString
+   * Build a <button class="rel-time-btn"> that toggles between relative time
+   * display and the absolute date on click.
+   * @param {number} ms  Unix milliseconds
    * @returns {HTMLButtonElement}
    */
-  function buildRelTimeButton(isoString) {
-    const btn = document.createElement('button');
-    btn.className = 'rel-time-btn';
-    btn.setAttribute('type', 'button');
-    btn.setAttribute('title', 'Click to toggle absolute date');
+  function buildRelTimeButton(ms) {
+    const btn = make('button', undefined, { class: 'rel-time-btn', type: 'button' });
+    btn.title = 'Click to toggle absolute date';
 
-    const relLabel = relativeTime(isoString);
-    const absLabel = new Date(isoString).toLocaleString(undefined, {
+    const relLabel = relativeTime(ms);
+    const absLabel = new Date(ms).toLocaleString(undefined, {
       year: 'numeric', month: 'short', day: 'numeric',
       hour: '2-digit', minute: '2-digit',
     });
@@ -852,9 +779,8 @@ if (typeof module !== 'undefined') {
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
   }
 
-  function relativeTime(isoString) {
-    const ms = Date.now() - new Date(isoString).getTime();
-    const secs = Math.floor(ms / 1000);
+  function relativeTime(ms) {
+    const secs = Math.floor((Date.now() - ms) / 1000);
     if (secs < 60) return 'just now';
     const mins = Math.floor(secs / 60);
     if (mins < 60) return mins + 'm ago';
@@ -862,22 +788,6 @@ if (typeof module !== 'undefined') {
     if (hours < 24) return hours + 'h ago';
     const days = Math.floor(hours / 24);
     return days + 'd ago';
-  }
-
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  function escapeAttr(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   // ---- Expose -------------------------------------------------------------

@@ -99,4 +99,4 @@ function saveConfig(filePath, cfg) {
   writeFileAtomic(filePath, JSON.stringify(cfg, null, 2));
 }
 
-module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG, ACCOUNT_ID };
+module.exports = { normalizeServerUrl, loadConfig, saveConfig, DEFAULT_CONFIG, defaults, ACCOUNT_ID };

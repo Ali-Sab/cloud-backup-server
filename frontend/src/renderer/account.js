@@ -16,6 +16,8 @@
   const LOAD_FAILED = 'Could not load devices.';
   const REVOKE_FAILED = 'Could not revoke the device.';
 
+  let _returnToFiles = false;
+
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -96,6 +98,7 @@
   }
 
   async function show(subject) {
+    _returnToFiles = !document.getElementById('file-browser').classList.contains('hidden');
     for (const id of HIDE_FOR_ACCOUNT) document.getElementById(id).classList.add('hidden');
     const root = document.getElementById('account');
     root.textContent = '';
@@ -126,7 +129,12 @@
 
   function hide() {
     document.getElementById('account').classList.add('hidden');
-    window.Auth.showHome();
+    const cur = window.Files.getCurrent();
+    if (_returnToFiles && cur.folderId != null) {
+      window.Files.show(cur.folderId, cur.folderPath);
+    } else {
+      window.Dashboard.show();
+    }
   }
 
   window.Account = { show, hide };

@@ -1,8 +1,8 @@
 # Architecture
 
 The server is one Go program, `cmd/server`. It keeps metadata in a SQLite file and file content in a
-folder of blob files. The desktop app can sign in, manage devices and change settings. Folder backup
-views and the web page come in later updates.
+folder of blob files. The desktop app can sign in, manage devices and change settings, back up folders
+and browse their files. The web page comes in a later update.
 
 ---
 
@@ -157,6 +157,13 @@ content share one blob file.
   types. Other names are blocked.
 - The folder view lists links. The app does not follow a link to open, preview, back up, restore or
   move a file. A link in a parent folder inside the root also blocks these operations.
+- One folder backup runs at a time for each folder. A repeated click reuses the run that is already
+  in progress. A run scans the folder, hashes the files, sends the entries to the server and uploads
+  the changed files. Only a complete run may label files as missing on the server.
+- A restore first uploads local content that no version on the server holds. It then checks the hash
+  of the download and checks the local file again before the rename. Paths through links are refused.
+- `Stop backing up on this PC` unlinks the folder on this computer only. `Delete from server` moves
+  the folder and its files to the server bin.
 
 ---
 
@@ -232,7 +239,7 @@ The server uses two confidential clients of account-manager:
      - It restarts the 90-day count of every bin item.
      - Then follow **Rule** before step 6.
   6. `docker compose up -d backend`.
-  7. Sign in again on each computer. Run "Back up all now" (needs the desktop app update). A folder made after the snapshot shows "deleted on server". This includes a folder linked while the server ran on an empty database. Link it again. Stored content that matches is used again. History after the snapshot is lost.
+  7. Sign in again on each computer. Run "Back up all now" (needs the desktop app update). A folder made after the snapshot shows "deleted forever on the server". This includes a folder linked while the server ran on an empty database. Link it again. Stored content that matches is used again. History after the snapshot is lost.
   8. Run `verify`.
   9. Delete `data/recovery-needed` if it exists. Delete the damaged copies when you do not need them. They hold sign-in tokens.
 - **State after a restore:** items binned or deleted after the snapshot can come back. Items that were purged later can come back without content. `verify` shows them as `missing`. For those marked `(in bin)`, delete them forever. For a live one, back up again from a computer that has the file. Or delete it.

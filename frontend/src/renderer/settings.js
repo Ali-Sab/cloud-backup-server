@@ -23,6 +23,8 @@
     autoBackup:    'settings_auto_backup',
   };
 
+  let _returnToFiles = false;
+
   function getPref(key, defaultVal) {
     try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
   }
@@ -184,6 +186,7 @@
   // ---- Public interface ------------------------------------------------------
 
   async function show() {
+    _returnToFiles = !document.getElementById('file-browser').classList.contains('hidden');
     ['session-status', 'dashboard', 'file-browser', 'history', 'account'].forEach(function (id) {
       document.getElementById(id).classList.add('hidden');
     });
@@ -195,7 +198,12 @@
 
   function hide() {
     document.getElementById('settings').classList.add('hidden');
-    window.Auth.showHome();
+    const cur = window.Files.getCurrent();
+    if (_returnToFiles && cur.folderId != null) {
+      window.Files.show(cur.folderId, cur.folderPath);
+    } else {
+      window.Dashboard.show();
+    }
   }
 
   window.Settings = { show, hide };

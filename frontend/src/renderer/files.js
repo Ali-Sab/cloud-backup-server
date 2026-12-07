@@ -1582,8 +1582,12 @@ if (typeof module !== 'undefined') {
 
     (data.versions || []).forEach(function (v) {
       const li = make('li', undefined, { class: 'backup-history-item' });
+      const meta = make('span', undefined, { class: 'version-meta' });
+      const actions = make('span', undefined, { class: 'version-actions' });
+      li.appendChild(meta);
+      li.appendChild(actions);
 
-      li.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+      meta.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
 
       if (v.restored_from_version_id != null) {
         const sourceVersion = versionById.get(v.restored_from_version_id);
@@ -1591,23 +1595,23 @@ if (typeof module !== 'undefined') {
           ? 'restored from v' + sourceVersion
           : 'restored from earlier version', { class: 'version-provenance' });
         provenance.setAttribute('title', 'This version was created by restoring a previous version');
-        li.appendChild(provenance);
+        meta.appendChild(provenance);
       }
 
-      li.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
-      li.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
+      meta.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
+      meta.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
       if (v.device_name) {
-        li.appendChild(make('span', v.device_name, {
+        meta.appendChild(make('span', v.device_name, {
           class: 'version-device', title: 'Device that made this backup',
         }));
       }
 
       if (previewType(entry.name)) {
-        const previewBtn = make('button', 'Preview', { class: 'version-preview-btn' });
+        const previewBtn = make('button', 'Preview', { class: 'version-preview-btn', type: 'button' });
         previewBtn.addEventListener('click', function () {
           openPreviewModal(entry, { versionId: v.id, versionSize: v.size });
         });
-        li.appendChild(previewBtn);
+        actions.appendChild(previewBtn);
       }
 
       const currentVersion = data.file && data.file.current;
@@ -1620,23 +1624,23 @@ if (typeof module !== 'undefined') {
         compareBtn.addEventListener('click', function () {
           openCompareModal(entry, data, v);
         });
-        li.appendChild(compareBtn);
+        actions.appendChild(compareBtn);
       }
 
       const restoreBtn = make('button', '↓ Restore', {
-        class: 'version-restore-btn',
+        class: 'version-restore-btn', type: 'button',
         title: 'Restore this version locally and back it up immediately',
       });
       restoreBtn.addEventListener('click', function () {
         restoreVersion(v, entry, ul);
       });
-      li.appendChild(restoreBtn);
+      actions.appendChild(restoreBtn);
 
-      const deleteBtn = make('button', 'Move to bin', { class: 'version-delete-btn' });
+      const deleteBtn = make('button', 'Move to bin', { class: 'version-delete-btn', type: 'button' });
       deleteBtn.addEventListener('click', function () {
         deleteVersion(v, data, entry, ul);
       });
-      li.appendChild(deleteBtn);
+      actions.appendChild(deleteBtn);
 
       ul.appendChild(li);
     });

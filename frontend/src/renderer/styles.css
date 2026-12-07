@@ -1328,19 +1328,41 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
 }
 .backup-history-item {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: center;
   font-size: 0.82rem;
   color: var(--color-text);
-  gap: 12px;
+  gap: 6px 12px;
   flex-wrap: wrap;
-  row-gap: 4px;
 }
-.backup-history-item-date { color: var(--color-muted); flex: 1 1 auto; min-width: max-content; }
+.version-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: 0;
+}
+.backup-history-item-date { color: var(--color-muted); flex: 0 0 auto; white-space: nowrap; }
+.backup-history-item-size { flex: 0 0 auto; }
+.version-device {
+  color: var(--color-muted);
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .backup-history-empty {
   font-size: 0.82rem;
   color: var(--color-muted);
@@ -1362,19 +1384,31 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   font-style: italic;
   flex-shrink: 0;
 }
-.version-restore-btn,
-.version-compare-btn {
+.version-actions button {
   flex-shrink: 0;
   padding: 3px 10px;
   font-size: 0.76rem;
+  font-weight: 500;
   border-radius: 4px;
   border: 1px solid var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
   cursor: pointer;
 }
-.version-restore-btn:hover:not(:disabled),
-.version-compare-btn:hover:not(:disabled) { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+.version-actions button:hover:not(:disabled) {
+  background: var(--color-primary);
+  color: #fff;
+  border-color: var(--color-primary);
+}
+.version-actions .version-delete-btn {
+  color: var(--color-error);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+.version-actions .version-delete-btn:hover:not(:disabled) {
+  background: var(--color-error);
+  color: #fff;
+  border-color: var(--color-error);
+}
 
 /* ---- #28 — Error boundary in file browser ---- */
 .file-list-error {

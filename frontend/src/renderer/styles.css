@@ -1041,8 +1041,9 @@ input.input-error:focus {
   width: 100%;
   max-width: 460px;
   max-height: 80vh;
-  overflow-y: auto;
-  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   transform: translateY(10px);
   transition: transform 0.15s ease;
@@ -1057,6 +1058,7 @@ input.input-error:focus {
   gap: 10px;
   padding: 20px 24px 16px;
   border-bottom: 1px solid var(--color-border);
+  flex: 0 0 auto;
 }
 .modal-title-icon { font-size: 1.25rem; flex-shrink: 0; }
 .modal-title {
@@ -1082,7 +1084,11 @@ input.input-error:focus {
 }
 .modal-close:hover { color: var(--color-text); background: var(--color-bg); }
 
-.modal-body { padding: 20px 24px; }
+.modal-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  min-height: 0;
+}
 
 .meta-list {
   display: grid;
@@ -1108,6 +1114,7 @@ input.input-error:focus {
   padding: 0 24px 20px;
   border-top: 1px solid var(--color-border);
   padding-top: 16px;
+  flex: 0 0 auto;
 }
 
 .modal-action-btn {

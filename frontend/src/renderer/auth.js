@@ -66,8 +66,11 @@
       return node;
     }
 
-    function action(label, onClick, id) {
-      const btn = make('button', label, id ? { id: id } : null);
+    function action(label, onClick, id, className) {
+      const attrs = {};
+      if (id) attrs.id = id;
+      if (className) attrs.class = className;
+      const btn = make('button', label, Object.keys(attrs).length ? attrs : null);
       btn.addEventListener('click', onClick);
       return btn;
     }
@@ -122,9 +125,9 @@
       const nodes = [];
       if (title) nodes.push(make('h2', title));
       nodes.push(make('p', message));
-      nodes.push(action('Retry', function () { checkSession(); }));
-      nodes.push(action('Change server', function () { showServerForm(); }));
-      nodes.push(action('Sign out', signOut));
+      nodes.push(action('Retry', function () { checkSession(); }, null, 'btn-primary'));
+      nodes.push(action('Change server', function () { showServerForm(); }, null, 'btn-secondary'));
+      nodes.push(action('Sign out', signOut, null, 'btn-secondary'));
       showSignedOut('card error', nodes);
     }
 
@@ -145,7 +148,7 @@
 
       const nodes = [make('h2', 'Server'), label, input];
       if (errorText) nodes.push(make('p', errorText, { role: 'alert' }));
-      nodes.push(action('Save', function () { saveServer(input.value.trim()); }));
+      nodes.push(action('Save', function () { saveServer(input.value.trim()); }, null, 'btn-primary'));
       showSignedOut('card logged-out', nodes);
     }
 
@@ -166,7 +169,7 @@
     function showWaiting() {
       showSignedOut('card', [
         make('p', 'Continue in your browser…'),
-        action('Cancel', cancelSignIn, 'cancel-sign-in-btn'),
+        action('Cancel', cancelSignIn, 'cancel-sign-in-btn', 'btn-secondary'),
       ]);
     }
 
@@ -184,8 +187,8 @@
           + 'You must sign in again after each restart.'));
       }
       if (errorText) nodes.push(make('p', errorText, { role: 'alert' }));
-      nodes.push(action('Sign in with account manager', startSignIn, 'sign-in-btn'));
-      nodes.push(action('Change server', function () { showServerForm(); }, 'change-server-btn'));
+      nodes.push(action('Sign in with account manager', startSignIn, 'sign-in-btn', 'btn-primary'));
+      nodes.push(action('Change server', function () { showServerForm(); }, 'change-server-btn', 'btn-secondary'));
       showSignedOut('card logged-out', nodes);
     }
 
@@ -197,7 +200,7 @@
       // behind the dashboard.
       renderCard('card', [
         make('h2', 'Signed in as ' + lastSubject),
-        action('Account', function () { window.Account.show(lastSubject); }),
+        action('Account', function () { window.Account.show(lastSubject); }, null, 'btn-secondary'),
       ]);
       document.getElementById('session-status').classList.add('hidden');
       window.Dashboard.show();

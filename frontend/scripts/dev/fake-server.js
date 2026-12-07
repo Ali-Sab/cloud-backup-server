@@ -205,9 +205,16 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
     }
     if (p === 'devices' && m === 'GET') {
       return json(res, 200, {
-        devices: [{
-          id: SESSION_ID, device_name: deviceName, created_at: now, last_used_at: Date.now(), current: true,
-        }],
+        devices: [
+          {
+            id: SESSION_ID, device_name: deviceName, created_at: now,
+            last_used_at: Date.now(), current: true,
+          },
+          {
+            id: SESSION_ID + 1, device_name: 'old-laptop', created_at: now - 86_400_000,
+            last_used_at: now - 86_400_000, current: false,
+          },
+        ],
       });
     }
     if (p === 'folders' && m === 'GET') {

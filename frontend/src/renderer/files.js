@@ -1026,16 +1026,16 @@ if (typeof module !== 'undefined') {
     li.appendChild(nameEl);
 
     if (entry) {
+      const actions = make('span', undefined, { class: 'file-actions' });
       // An ignored name (such as .git) is never backed up, so it gets no status slot.
       if (entry.link !== true && entry.neverBackedUp !== true) {
         const done = uploadStatus.get(relPath) === 'done';
-        li.appendChild(buildStatusSlot(done ? 'done' : 'new', {
+        actions.appendChild(buildStatusSlot(done ? 'done' : 'new', {
           label: done ? 'Folder backed up' : 'Folder not backed up yet',
         }));
       }
-      const infoBtn = buildInfoButton(entry);
-      infoBtn.style.marginLeft = 'auto';
-      li.appendChild(infoBtn);
+      actions.appendChild(buildInfoButton(entry));
+      li.appendChild(actions);
     }
 
     const childUl = make('ul', undefined, {
@@ -1071,6 +1071,7 @@ if (typeof module !== 'undefined') {
         + (skipped ? ' skipped-file' : ''),
     });
 
+    li.appendChild(make('span', undefined, { class: 'file-indent' }));
     li.appendChild(make('span', isLink ? '🔗' : fileTypeIcon(name), { class: 'file-icon' }));
 
     const nameEl = make('span', name, {
@@ -1105,33 +1106,36 @@ if (typeof module !== 'undefined') {
     li.appendChild(nameEl);
     li.appendChild(make('span', entry ? formatSize(entry.size) : '', { class: 'file-meta' }));
 
+    const actions = make('span', undefined, { class: 'file-actions' });
+
     if (isCloudOnly) {
       const dlBtn = make('button', '☁', {
         class: 'cloud-download-btn', title: 'Download from cloud',
       });
       dlBtn.addEventListener('click', function () { downloadCloudFile(relPath); });
-      li.appendChild(dlBtn);
+      actions.appendChild(dlBtn);
 
       const delBtn = make('button', '🗑', { class: 'cloud-delete-btn', title: 'Delete from cloud' });
       delBtn.addEventListener('click', function () { deleteCloudBackup(relPath); });
-      li.appendChild(delBtn);
+      actions.appendChild(delBtn);
     } else if (!isLink) {
-      li.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
+      actions.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
 
       if (!neverBackedUp) {
         const archiveBtn = make('button', '☁', {
           class: 'cloud-archive-btn', title: 'Archive to cloud and remove local copy',
         });
         archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
-        li.appendChild(archiveBtn);
+        actions.appendChild(archiveBtn);
       }
     }
 
-    li.appendChild(buildInfoButton(entry));
+    actions.appendChild(buildInfoButton(entry));
 
     if (entry && !isLink && previewType(entry.name)) {
-      li.appendChild(buildPreviewButton(entry));
+      actions.appendChild(buildPreviewButton(entry));
     }
+    li.appendChild(actions);
 
     const hasMenu = entry && (isCloudOnly ? skipped : (!isLink && !neverBackedUp));
     if (hasMenu) {
@@ -1165,7 +1169,8 @@ if (typeof module !== 'undefined') {
     const status = uploadStatus.get(relPath);
 
     if (!entry.isCloudOnly || skipped) {
-      const skipItem = make('button', skipped ? 'Include in backups' : 'Skip this file in backups');
+      const skipItem = make('button', skipped ? 'Include in backups' : 'Skip this file in backups',
+        { class: 'context-menu-item' });
       skipItem.addEventListener('click', function () {
         closeMenu();
         toggleSkip(relPath, !skipped);

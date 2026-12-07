@@ -561,8 +561,8 @@ if (typeof module !== 'undefined') {
     const originals = Array.from(actionsDiv.querySelectorAll('button'));
     for (const btn of originals) btn.classList.add('hidden');
 
-    const saveBtn = make('button', 'Save', { class: 'open-folder-btn' });
-    const cancelBtn = make('button', 'Cancel', { class: 'remove-folder-btn' });
+    const saveBtn = make('button', 'Save', { class: 'btn-primary folder-save-btn' });
+    const cancelBtn = make('button', 'Cancel', { class: 'btn-secondary folder-cancel-btn' });
     actionsDiv.appendChild(saveBtn);
     actionsDiv.appendChild(cancelBtn);
 

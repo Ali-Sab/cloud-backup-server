@@ -263,14 +263,19 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
         if (readStream) readStream.resume();
       });
 
+      let wroteAny = false;
       readStream = fs.createReadStream(absPath, { highWaterMark: UPLOAD_CHUNK_BYTES });
       readStream.on('data', (chunk) => {
         if (settled) return;
+        wroteAny = true;
         clock();
         if (!req.write(chunk)) readStream.pause();
       });
       readStream.on('end', () => {
         if (settled) return;
+        // Electron starts its chunked body stream only on the first write. Without this write,
+        // a 0-byte body is never sent and the request hangs until the timeout.
+        if (!wroteAny) req.write(Buffer.alloc(0));
         reqEnded = true;
         req.end();
         clock();

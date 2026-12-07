@@ -80,6 +80,33 @@ describe('upload', () => {
     expect(req.writeAfterEnd).toBe(false);
   });
 
+  test('T1: a 0-byte file writes exactly one empty chunk before end', async () => {
+    // Electron starts its chunked body only on the first write, so an unwritten empty body never ends.
+    const t = setup({ onEnd: (req) => req.respond(200, { version_id: 1 }) });
+    const src = write(t.dir, 'empty', '');
+    const result = await t.transport.upload(API, src, { 'X-File-Size': '0' });
+    expect(result).toEqual({ status: 200, body: { version_id: 1 }, retryAfterMs: null });
+    const [req] = t.net.requests;
+    expect(req.writes).toHaveLength(1);
+    expect(req.writes[0]).toHaveLength(0);
+    expect(req.chunkedAtWrite[0]).toBe(true);
+    expect(req.body()).toHaveLength(0);
+    expect(req.ended).toBe(true);
+    expect(req.writeAfterEnd).toBe(false);
+    expect(req.headers['content-length']).toBeUndefined();
+  });
+
+  test('T1: a non-empty file gets no extra empty chunk', async () => {
+    const t = setup({ onEnd: (req) => req.respond(200, { version_id: 1 }) });
+    const src = write(t.dir, 'src', 'abc');
+    await t.transport.upload(API, src, {});
+    const [req] = t.net.requests;
+    expect(req.writes).toHaveLength(1);
+    expect(req.writes.filter((w) => w.length === 0)).toHaveLength(0);
+    expect(req.body().toString()).toBe('abc');
+    expect(req.ended).toBe(true);
+  });
+
   test('T2: after write returns false, nothing more is written until drain', async () => {
     const t = setup({ onWrite: () => false, onEnd: ok });
     const data = crypto.randomBytes(300 * 1024);

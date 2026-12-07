@@ -154,7 +154,7 @@ class BackupEngine {
     });
   }
 
-  /** @returns {Promise<{status:'restored'|'already', preserved:boolean}>} */
+  /** @returns {Promise<{status:'restored'|'already', preserved:boolean, uploaded:boolean}>} */
   restore({ folderId, path: relPath, versionId }) {
     const id = toId(folderId);
     const hasVersion = versionId !== null && versionId !== undefined;

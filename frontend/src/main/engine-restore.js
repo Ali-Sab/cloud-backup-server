@@ -84,6 +84,26 @@ async function download(engine, id, relPath, target, dest, notFound, link = null
   throw new EngineError('download_failed', { status: res.status });
 }
 
+// Uploads the restored content. Failures are swallowed: the local restore already succeeded,
+// and the marker left behind makes the next backup send it again.
+async function uploadRestored(engine, id, relPath, link) {
+  try {
+    await engine._backupFileUnlocked(id, relPath, link);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+// Marks the restore as pending, then uploads. The marker is saved to disk before the upload
+// because _backupFileUnlocked re-reads the index from disk (_indexFor → loadIndex), so an
+// unsaved marker never reaches uploadHeaders.
+async function uploadWithPendingMarker(engine, id, index, relPath, target, link) {
+  index.pendingRestore[relPath] = { versionId: target.id, sha256: target.sha256 };
+  engine._save(id, index);
+  return uploadRestored(engine, id, relPath, link);
+}
+
 async function restoreUnlocked(engine, id, relPath, versionId) {
   const link = engine._linkOrThrow(id);
   if (!isUploadablePath(relPath)) throw new EngineError('invalid_local_name');
@@ -96,6 +116,8 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
   engine._checkLink(id, link);
   const target = pickTarget(details, versionId);
   if (!target) throw new EngineError('version_not_found');
+  // The current version is the restored content by definition, so it needs no upload.
+  const isCurrent = target.id === details.file.current.id;
 
   let before = null;
   let preserved = false;
@@ -103,7 +125,13 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
   if (local) {
     if (local.kind !== 'file') throw new EngineError('local_not_file');
     before = await engine._hashLocal(abs);
-    if (before.sha256 === target.sha256) return { status: 'already', preserved: false };
+    if (before.sha256 === target.sha256 && isCurrent) {
+      // The current version is the restored content, so no upload runs. Clear any stale marker.
+      const index = engine._indexFor(id, link);
+      delete index.pendingRestore[relPath];
+      engine._save(id, index);
+      return { status: 'already', preserved: false, uploaded: true };
+    }
     // Local content that no version has is uploaded first, so the restore does not lose it.
     const listed = details.versions.some((v) => isVersionShape(v) && v.sha256 === before.sha256);
     if (!listed) {
@@ -116,6 +144,12 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
       // The upload sent the content that the restore replaces. If it changed, stop before any change.
       if (sent.sha256 !== before.sha256) throw new EngineError('local_changed');
       preserved = true;
+    }
+    if (before.sha256 === target.sha256) {
+      // Older target whose content is already local: nothing to write, but it must become current.
+      const index = engine._indexFor(id, link);
+      const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
+      return { status: 'already', preserved, uploaded };
     }
   }
 
@@ -157,10 +191,15 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
       // Without an entry, the next backup hashes the file again.
       delete index.entries[relPath];
     }
-    // Saved to disk, so the pending restore survives a restart.
-    index.pendingRestore[relPath] = { versionId: target.id, sha256: target.sha256 };
-    engine._save(id, index);
-    return { status: 'restored', preserved };
+    if (isCurrent && !preserved) {
+      // The restored content is already the server's current version. No upload, and clear
+      // any stale marker so an earlier failed restore does not survive.
+      delete index.pendingRestore[relPath];
+      engine._save(id, index);
+      return { status: 'restored', preserved, uploaded: true };
+    }
+    const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
+    return { status: 'restored', preserved, uploaded };
   } finally {
     // Always remove our own temp file, also if a parent is now a link, so that no copy stays behind.
     if (!renamed) await engine.fs.promises.unlink(tmp).catch(() => {});

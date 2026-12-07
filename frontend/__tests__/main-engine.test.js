@@ -695,7 +695,7 @@ describe('backupFolder', () => {
     await expect(h.engine.backupFolder(String(folderId))).resolves.toMatchObject({ state: 'done', uploaded: 1 });
     expect(server.of('finish')[0].url).toBe('/backup/api/folders/1700000000001/scans/1700000000002/finish');
     await expect(h.engine.restore({ folderId, path: 'a.txt', versionId: String(old.id) }))
-      .resolves.toEqual({ status: 'restored', preserved: false });
+      .resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
     expect(server.of('content')[0].query.get('version_id')).toBe('1700000000003');
     expect(read(h.root, 'a.txt')).toBe('old');
   });
@@ -1370,11 +1370,15 @@ describe('ignored names in single-file operations', () => {
 
   test.each(NAMES)('F4: a restore over a differing %j still uploads the local content first', async (rel) => {
     const h = harnessWith({ [rel]: 'local only' });
-    h.server.addVersion(rel, 'server');
+    const v = h.server.addVersion(rel, 'server');
     await expect(h.engine.restore({ folderId: ID, path: rel }))
-      .resolves.toEqual({ status: 'restored', preserved: true });
-    expect(h.server.routes()).toEqual(['details', 'upload', 'content']);
-    expect(h.server.of('upload')[0].bytes.toString()).toBe('local only');
+      .resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
+    // The preserve made a new current version, so the restored content is uploaded too.
+    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
+    const puts = h.server.of('upload');
+    expect(puts[0].bytes.toString()).toBe('local only');
+    expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBe(String(v.id));
+    expect(puts[1].bytes.toString()).toBe('server');
     expect(read(h.root, rel)).toBe('server');
   });
 });
@@ -1393,11 +1397,20 @@ function restoreHarness(local, options) {
   return h;
 }
 
+/** Leaves a stale pending-restore marker in the saved index, as an earlier failed upload would. */
+function seedPendingRestore(h, rel = 'a.txt') {
+  const index = emptyIndex();
+  index.serverUrl = SERVER_URL;
+  index.root = h.root;
+  index.pendingRestore[rel] = { versionId: h.v1.id, sha256: h.v1.sha256 };
+  saveIndex(h.indexPath(), index);
+}
+
 describe('restore', () => {
   test('R1: local content that the server lacks is uploaded before the download', async () => {
     const h = restoreHarness('unsynced');
-    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: true });
-    expect(h.server.routes()).toEqual(['details', 'upload', 'content']);
+    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
+    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
     expect(h.server.of('upload')[0].bytes.toString()).toBe('unsynced');
     expect(h.server.of('upload')[0].query.has('scan_id')).toBe(false);
     const [details] = h.server.of('details');
@@ -1414,7 +1427,7 @@ describe('restore', () => {
 
   test('R2: local content that matches an older version is not uploaded', async () => {
     const h = restoreHarness('one');
-    await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'restored', preserved: false });
+    await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
     expect(h.server.of('upload')).toHaveLength(0);
     expect(read(h.root, 'a.txt')).toBe('two');
   });
@@ -1428,8 +1441,12 @@ describe('restore', () => {
 
   test('R3: local content that equals the target needs no download', async () => {
     const h = restoreHarness('one');
-    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'already', preserved: false });
-    expect(h.server.routes()).toEqual(['details']);
+    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'already', preserved: false, uploaded: true });
+    // An older target is uploaded now, so the server's current version becomes the restored content.
+    expect(h.server.routes()).toEqual(['details', 'upload']);
+    const [put] = h.server.of('upload');
+    expect(put.bytes.toString()).toBe('one');
+    expect(header(put.headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
   });
 
   test.each([
@@ -1513,7 +1530,7 @@ describe('restore', () => {
       change(h, file);
       return next();
     });
-    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: false });
+    await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
     expect(read(h.root, 'a.txt')).toBe('one');
     expect(listTree(h.root)).toEqual(['a.txt']);
   });
@@ -1582,7 +1599,7 @@ describe('restore', () => {
   test('R8: creates missing directories and sets the mtime of the version', async () => {
     const h = restoreHarness();
     const v = h.server.addVersion('deep/er/est/f.txt', 'deep', { mtime_ms: 1500000000000 });
-    await expect(h.restore(v.id, 'deep/er/est/f.txt')).resolves.toEqual({ status: 'restored', preserved: false });
+    await expect(h.restore(v.id, 'deep/er/est/f.txt')).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
     expect(read(h.root, 'deep/er/est/f.txt')).toBe('deep');
     expect(fs.statSync(path.join(h.root, 'deep/er/est/f.txt'), { bigint: true }).mtimeMs).toBe(1500000000000n);
     expect(listTree(h.root)).toEqual(['deep', 'deep/er', 'deep/er/est', 'deep/er/est/f.txt']);
@@ -1591,7 +1608,27 @@ describe('restore', () => {
     expect(index.entries['deep/er/est/f.txt']).toEqual({
       size: 4, mtimeMs: 1500000000000, ino: real.ino.toString(), sha256: sha256('deep'),
     });
-    expect(index.pendingRestore['deep/er/est/f.txt']).toEqual({ versionId: v.id, sha256: sha256('deep') });
+    // The target was already the server's current version, so nothing is pending.
+    expect(index.pendingRestore['deep/er/est/f.txt']).toBeUndefined();
+  });
+
+  test('R8: an already-current restore clears a stale pending marker', async () => {
+    const h = restoreHarness('two');
+    seedPendingRestore(h);
+    await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'already', preserved: false, uploaded: true });
+    expect(h.server.of('upload')).toHaveLength(0);
+    // The current version is the restored content, so an earlier failed restore must not make
+    // the next backup send this file again.
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('R8: a restore of the current version clears a stale pending marker', async () => {
+    const h = restoreHarness('one');
+    seedPendingRestore(h);
+    await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(read(h.root, 'a.txt')).toBe('two');
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
   });
 
   (onWindows ? test.skip : test)('R8: keeps the mode of the replaced local file', async () => {
@@ -1673,10 +1710,73 @@ describe('restore', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// upload after restore
+// ---------------------------------------------------------------------------
+
+describe('upload of the restored content', () => {
+  test('R14: an older target is uploaded with the restored version marker', async () => {
+    const h = restoreHarness('two');
+    await expect(h.restore(h.v1.id))
+      .resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
+    expect(h.server.routes()).toEqual(['details', 'content', 'upload']);
+    const [put] = h.server.of('upload');
+    expect(put.bytes.toString()).toBe('one');
+    expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('one'));
+    // The header exists only if the marker was saved before the upload: uploadHeaders reloads the index.
+    expect(header(put.headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
+    // The successful upload cleared the marker.
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('R14: a failed restore upload returns uploaded:false and keeps pendingRestore for the next backup', async () => {
+    const h = restoreHarness('two');
+    h.server.on('upload', (call, next) => (call.n === 1 ? reply(500, { error: 'server_error' }) : next()));
+
+    await expect(h.restore(h.v1.id))
+      .resolves.toEqual({ status: 'restored', preserved: false, uploaded: false });
+    expect(h.readIndex().pendingRestore['a.txt']).toEqual({ versionId: h.v1.id, sha256: sha256('one') });
+
+    await expect(h.newEngine().backupFolder(ID)).resolves.toMatchObject({ state: 'done' });
+    const puts = h.server.of('upload');
+    expect(puts).toHaveLength(2);
+    expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
+    expect(header(puts[1].headers, 'X-Checksum-SHA256')).toBe(sha256('one'));
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('R14: a current target that already matches makes no upload and sets no pending restore', async () => {
+    const h = restoreHarness('two');
+    await expect(h.restore(null))
+      .resolves.toEqual({ status: 'already', preserved: false, uploaded: true });
+    expect(h.server.routes()).toEqual(['details']);
+    expect(loadIndex(h.indexPath()).pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('R14: a current target with unversioned local content preserves, then uploads the restored content', async () => {
+    const h = restoreHarness('unsynced');
+    await expect(h.restore(null))
+      .resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
+    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
+    const puts = h.server.of('upload');
+    expect(puts).toHaveLength(2);
+    expect(puts[0].bytes.toString()).toBe('unsynced');
+    expect(header(puts[0].headers, 'X-Restored-From-Version-Id')).toBeUndefined();
+    expect(puts[1].bytes.toString()).toBe('two');
+    expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBe(String(h.v2.id));
+    expect(read(h.root, 'a.txt')).toBe('two');
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+  });
+});
+
 describe('restore, then backup', () => {
+  // The restore's own upload is made to fail, so the marker waits for the next backup.
+  // A successful restore upload consumes the marker itself (covered above).
   async function restored() {
     const h = restoreHarness('two');
+    h.server.on('upload', (call, next) => (call.n === 1 ? reply(500, { error: 'server_error' }) : next()));
     await h.restore(h.v1.id);
+    delete h.server.hooks.upload;
     return h;
   }
   const sentIds = (h) => h.server.of('entries')
@@ -1695,7 +1795,8 @@ describe('restore, then backup', () => {
     h.server.statusFor.set('a.txt', { status: 'upload' });
     await h.newEngine().backupFolder(ID);
     await h.newEngine().backupFolder(ID);
-    const puts = h.server.of('upload');
+    // Skip the failed restore upload that the helper made.
+    const puts = h.server.of('upload').slice(1);
     expect(header(puts[0].headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
     expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBeUndefined();
     expect(sentIds(h)).toEqual([h.v1.id, undefined]);
@@ -1732,7 +1833,8 @@ describe('restore, then backup', () => {
     const h = await restored();
     await h.newEngine().backupFile(ID, 'a.txt');
     await h.newEngine().backupFile(ID, 'a.txt');
-    const puts = h.server.of('upload');
+    // Skip the failed restore upload that the helper made.
+    const puts = h.server.of('upload').slice(1);
     expect(header(puts[0].headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
     expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBeUndefined();
   });

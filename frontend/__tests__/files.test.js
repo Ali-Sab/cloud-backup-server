@@ -113,6 +113,16 @@ describe('restoreResultText', () => {
     expect(restoreResultText({ status: 'already' }, 3)).toBe('Local file already matches v3');
   });
 
+  test('a current-target already result has no pending suffix', () => {
+    expect(restoreResultText({ status: 'already', uploaded: true }, 3))
+      .toBe('Local file already matches v3');
+  });
+
+  test('an already result whose upload failed says it is not backed up yet', () => {
+    expect(restoreResultText({ status: 'already', uploaded: false }, 3))
+      .toBe('Local file already matches v3. It is not backed up yet — the next backup will retry.');
+  });
+
   test('a restored result that preserved the old file says where it went', () => {
     expect(restoreResultText({ status: 'restored', preserved: true }, 3))
       .toBe('Restored v3. The previous local file was saved to the server first.');
@@ -120,6 +130,17 @@ describe('restoreResultText', () => {
 
   test('a plain restored result names the version', () => {
     expect(restoreResultText({ status: 'restored', preserved: false }, 3)).toBe('Restored v3');
+  });
+
+  test('a restored result whose upload failed says it is not backed up yet', () => {
+    expect(restoreResultText({ status: 'restored', preserved: false, uploaded: false }, 3))
+      .toBe('Restored v3. It is not backed up yet — the next backup will retry.');
+  });
+
+  test('a preserved result whose upload failed keeps both sentences in order', () => {
+    expect(restoreResultText({ status: 'restored', preserved: true, uploaded: false }, 3))
+      .toBe('Restored v3. The previous local file was saved to the server first.'
+        + ' It is not backed up yet — the next backup will retry.');
   });
 });
 

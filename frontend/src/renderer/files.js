@@ -167,17 +167,25 @@ function engineSummaryToast(summary) {
   };
 }
 
+const PENDING_RESTORE_TEXT = 'It is not backed up yet — the next backup will retry.';
+
 /** The toast for a successful restoreVersion result.
- *  @param {{status:'restored'|'already', preserved:boolean}} result
+ *  @param {{status:'restored'|'already', preserved:boolean, uploaded?:boolean}} result
  *  @param {number} version  the version number (v<n>) the user clicked
  *  @returns {string} */
 function restoreResultText(result, version) {
   const r = result || {};
-  if (r.status === 'already') return 'Local file already matches v' + version;
-  if (r.preserved) {
-    return 'Restored v' + version + '. The previous local file was saved to the server first.';
+  let text;
+  if (r.status === 'already') {
+    text = 'Local file already matches v' + version;
+  } else if (r.preserved) {
+    text = 'Restored v' + version + '. The previous local file was saved to the server first.';
+  } else {
+    text = 'Restored v' + version;
   }
-  return 'Restored v' + version;
+  if (r.uploaded !== false) return text;
+  // The preserved sentence already ends with a period; the others need one added.
+  return text + (text.endsWith('.') ? ' ' : '. ') + PENDING_RESTORE_TEXT;
 }
 
 /** Fixed toast text for an engine error code from a single-file action
@@ -346,8 +354,9 @@ if (typeof module !== 'undefined') {
   // A backup run is in flight for the open folder.
   let _backupInFlight = false;
 
-  // Auto-backup debounce timer — fires N ms after the last filesystem change.
-  let _autoBackupTimer = null;
+  // Auto-backup debounce timers, keyed by folderId — a pending retry for one
+  // folder must not be cleared by a schedule or cancel for another folder.
+  const _autoBackupTimers = new Map();
   const AUTO_BACKUP_DEBOUNCE_MS = 5000;
 
   function autoBackupEnabled() {
@@ -355,19 +364,32 @@ if (typeof module !== 'undefined') {
     catch { return true; }
   }
 
-  function scheduleAutoBackup() {
+  function cancelAutoBackup(folderIdOverride) {
+    const folderId = folderIdOverride != null ? folderIdOverride : currentFolderId;
+    if (folderId == null) return;
+    const timer = _autoBackupTimers.get(folderId);
+    if (timer) {
+      clearTimeout(timer);
+      _autoBackupTimers.delete(folderId);
+    }
+  }
+
+  function scheduleAutoBackup(folderIdOverride) {
     if (!autoBackupEnabled()) return;
-    if (_autoBackupTimer) clearTimeout(_autoBackupTimer);
-    _autoBackupTimer = setTimeout(function () {
-      _autoBackupTimer = null;
+    // Bind the retry to this folder: the timer must not back up whatever folder is open later.
+    const folderId = folderIdOverride != null ? folderIdOverride : currentFolderId;
+    if (!folderId) return;
+    cancelAutoBackup(folderId);
+    _autoBackupTimers.set(folderId, setTimeout(function () {
+      _autoBackupTimers.delete(folderId);
       const btn = document.getElementById('backup-now-btn');
-      if (btn && !btn.disabled && currentFolderId) {
-        backupNow({ auto: true }).catch(function (err) {
+      if (btn && !btn.disabled) {
+        backupNow({ auto: true, folderId }).catch(function (err) {
           console.warn('[Files] Auto-backup failed:', err);
           window.UI.toast('Auto-backup failed', 'error');
         });
       }
-    }, AUTO_BACKUP_DEBOUNCE_MS);
+    }, AUTO_BACKUP_DEBOUNCE_MS));
   }
 
   // Register the live-watch listeners once at module startup.
@@ -409,6 +431,8 @@ if (typeof module !== 'undefined') {
   // ---- Public interface ---------------------------------------------------
 
   async function show(folderId, folderPath) {
+    // A pending retry for this folder must not survive a fresh view of it.
+    cancelAutoBackup(folderId);
     currentFolderId = folderId;
     currentPath = folderPath;
     viewStack = [];
@@ -458,6 +482,7 @@ if (typeof module !== 'undefined') {
   }
 
   function hide() {
+    cancelAutoBackup();
     if (_keyHandler) {
       document.removeEventListener('keydown', _keyHandler);
       _keyHandler = null;
@@ -699,20 +724,25 @@ if (typeof module !== 'undefined') {
   // ---- Backup -------------------------------------------------------------
 
   async function backupNow(opts) {
-    if (!currentFolderId) return;
+    // An auto-backup timer passes the folder it was scheduled for; a manual run uses the open one.
+    const folderId = (opts && opts.folderId) || currentFolderId;
+    if (!folderId) return;
 
-    const btn = document.getElementById('backup-now-btn');
+    // An auto-backup for a folder that is no longer open must not touch the open folder's UI.
+    const visible = folderId === currentFolderId;
+    const btn = visible ? document.getElementById('backup-now-btn') : null;
     if (btn) { btn.disabled = true; btn.textContent = 'Backing up…'; }
-    _backupInFlight = true;
+    if (visible) _backupInFlight = true;
 
     let r;
     try {
-      r = await electronAPI.backupFolder(currentFolderId);
+      r = await electronAPI.backupFolder(folderId);
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
     }
 
     function finish(disabled) {
+      if (folderId !== currentFolderId) return;
       _backupInFlight = false;
       if (btn) { btn.disabled = Boolean(disabled); btn.textContent = 'Backup Now'; }
     }
@@ -736,8 +766,10 @@ if (typeof module !== 'undefined') {
     if (data.state === 'folder_deleted') {
       window.UI.toast(actionErrorText('folder_deleted'), 'error');
       finish(false);
-      hide();
-      window.Dashboard.show();
+      if (folderId === currentFolderId) {
+        hide();
+        window.Dashboard.show();
+      }
       return;
     }
     if (data.state === 'folder_in_bin') {
@@ -1617,10 +1649,12 @@ if (typeof module !== 'undefined') {
   }
 
   async function restoreVersion(v, entry, ul) {
+    // Capture the folder before the await: a folder switch during a slow restore must not retry the wrong folder.
+    const folderId = currentFolderId;
     let r;
     try {
       r = await electronAPI.restoreVersion({
-        folderId: currentFolderId, path: entry.relativePath, versionId: v.id,
+        folderId, path: entry.relativePath, versionId: v.id,
       });
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
@@ -1634,12 +1668,22 @@ if (typeof module !== 'undefined') {
     }
 
     const result = r.data || {};
-    const type = result.status === 'already' ? 'info' : 'success';
+    const type = result.status === 'already' || result.uploaded === false ? 'info' : 'success';
     window.UI.toast(restoreResultText(result, v.version), type);
-    uploadStatus.set(entry.relativePath, 'done');
-    renderView();
+    // A folder switch during the restore leaves the per-file status and the rendered rows stale.
+    const visible = currentFolderId === folderId;
+    if (result.uploaded !== false) {
+      if (visible) uploadStatus.set(entry.relativePath, 'done');
+    } else {
+      // The timer is bound to the restored folder, so it is safe after a folder switch.
+      scheduleAutoBackup(folderId);
+    }
+    if (visible) {
+      renderView();
+      reloadVersionList(ul, entry);
+    }
+    // loadBackupStatuses always reads the folder that is open now, never the stale one.
     loadBackupStatuses();
-    reloadVersionList(ul, entry);
   }
 
   async function deleteVersion(v, data, entry, ul) {

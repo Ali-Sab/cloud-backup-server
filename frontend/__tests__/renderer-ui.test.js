@@ -1521,8 +1521,27 @@ describe('file browser on the engine', () => {
 
   test('F8: a restore toasts the result and reloads statuses', async () => {
     const env = load({});
+    const row = await restoreRow(env, 2, { status: 'restored', preserved: false });
+    const before = env.bridge.localStatus.mock.calls.length;
+    await click(btnIn(row, 'Restore'));
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({
+      folderId: 1, path: 'a.txt', versionId: 11,
+    });
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('success');
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  /** Flushes promise chains and (when ms > 0) fake timers, without the real setTimeout. */
+  async function flushTimers(ms = 0) {
+    if (ms > 0) await jest.advanceTimersByTimeAsync(ms);
+    for (let i = 0; i < 50; i += 1) await Promise.resolve();
+  }
+
+  async function restoreRow(env, version, result, status = 'done') {
     env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
-    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status }]));
     env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => http(200, {
       file: {
         current: {
@@ -1540,18 +1559,153 @@ describe('file browser on the engine', () => {
     await click(rowFor('a.txt').querySelector('.file-info-btn'));
     await settle();
     const badge = [...$('#metadata-modal').querySelectorAll('.version-badge')]
-      .find((b) => text(b) === 'v2');
-    const row = badge.closest('li');
-    const before = env.bridge.localStatus.mock.calls.length;
-    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: false }));
-    await click(btnIn(row, 'Restore'));
-    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({
-      folderId: 1, path: 'a.txt', versionId: 11,
-    });
-    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
-    expect(toast).toBeTruthy();
-    expect(toast[1]).toBe('success');
-    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
+      .find((b) => text(b) === 'v' + version);
+    env.bridge.restoreVersion.mockResolvedValue(ok(result));
+    return badge.closest('li');
+  }
+
+  test('F8b: uploaded:false shows the pending text, keeps the row not done and schedules auto-backup', async () => {
+    const env = load({});
+    const row = await restoreRow(env, 2,
+      { status: 'restored', preserved: false, uploaded: false }, 'outdated');
+    // A later status report must not mask the row's state: keep it failing so only the
+    // restore's own update can change what the row shows.
+    env.bridge.localStatus.mockRejectedValue(new Error('status unavailable'));
+    const backupsBefore = env.bridge.backupFolder.mock.calls.length;
+
+    jest.useFakeTimers();
+    try {
+      btnIn(row, 'Restore').click();
+      await flushTimers();
+
+      const toast = env.toast.mock.calls.find((c) => c[0]
+        === 'Restored v2. It is not backed up yet — the next backup will retry.');
+      expect(toast).toBeTruthy();
+      expect(toast[1]).toBe('info');
+      expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
+        .toBe('Local file has changed — backup outdated');
+      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
+
+      await flushTimers(5000);
+      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore + 1);
+      expect(env.bridge.backupFolder.mock.calls[env.bridge.backupFolder.mock.calls.length - 1][0])
+        .toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('F8b: a current target shows success, marks the row done and schedules no auto-backup', async () => {
+    const env = load({});
+    const row = await restoreRow(env, 2,
+      { status: 'restored', preserved: false, uploaded: true });
+    const backupsBefore = env.bridge.backupFolder.mock.calls.length;
+
+    jest.useFakeTimers();
+    try {
+      btnIn(row, 'Restore').click();
+      await flushTimers();
+
+      const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+      expect(toast).toBeTruthy();
+      expect(toast[1]).toBe('success');
+      expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
+        .toBe('Backed up');
+
+      await flushTimers(5000);
+      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('F8b: after a folder switch, the retry backs up the folder the restore started in', async () => {
+    const env = load({});
+    const row = await restoreRow(env, 2,
+      { status: 'restored', preserved: false, uploaded: false }, 'outdated');
+    const backupsBefore = env.bridge.backupFolder.mock.calls.length;
+    const gate = deferred();
+    env.bridge.restoreVersion.mockImplementation(() => gate.promise);
+
+    jest.useFakeTimers();
+    try {
+      btnIn(row, 'Restore').click();
+      await flushTimers();
+      // The restore is still in flight when the user opens another folder.
+      await window.Files.show(2, '/b');
+      await flushTimers();
+
+      gate.resolve(ok({ status: 'restored', preserved: false, uploaded: false }));
+      await flushTimers();
+
+      const toast = env.toast.mock.calls.find((c) => c[0]
+        === 'Restored v2. It is not backed up yet — the next backup will retry.');
+      expect(toast).toBeTruthy();
+      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
+
+      await flushTimers(5000);
+      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore + 1);
+      // The retry is bound to folder 1, not to the folder now on screen.
+      expect(env.bridge.backupFolder.mock.calls[env.bridge.backupFolder.mock.calls.length - 1][0])
+        .toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('F8c: auto-backup timers for two folders coexist, and show/hide cancel only their own', async () => {
+    const env = load({});
+    await openFiles(env, 1, '/a');
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary()));
+    const ids = () => env.bridge.backupFolder.mock.calls.map((c) => c[0]);
+
+    jest.useFakeTimers();
+    try {
+      // A watcher schedule for folder 1 must survive opening folder 2 (show cancels folder 2 only).
+      env.dirChange({ folderId: 1 });
+      await flushTimers();
+      await window.Files.show(2, '/b');
+      await flushTimers();
+      env.dirChange({ folderId: 2 });
+      await flushTimers();
+      expect(env.bridge.backupFolder).not.toHaveBeenCalled();
+
+      await flushTimers(5000);
+      expect(ids()).toEqual([1, 2]);
+      expect(env.bridge.backupFolder).toHaveBeenCalledTimes(2);
+
+      // show(2) while both are pending cancels only folder 2's timer.
+      env.bridge.backupFolder.mockClear();
+      await window.Files.show(1, '/a');
+      await flushTimers();
+      env.dirChange({ folderId: 1 });
+      await flushTimers();
+      await window.Files.show(2, '/b');
+      await flushTimers();
+      env.dirChange({ folderId: 2 });
+      await flushTimers();
+      await window.Files.show(2, '/b');
+      await flushTimers();
+      await flushTimers(5000);
+      expect(ids()).toEqual([1]);
+
+      // hide() cancels only the open folder's timer (2), so folder 1's timer stays pending.
+      env.bridge.backupFolder.mockClear();
+      await window.Files.show(1, '/a');
+      await flushTimers();
+      env.dirChange({ folderId: 1 });
+      await flushTimers();
+      await window.Files.show(2, '/b');
+      await flushTimers();
+      env.dirChange({ folderId: 2 });
+      await flushTimers();
+      expect(jest.getTimerCount()).toBe(2);
+      window.Files.hide();
+      await flushTimers();
+      expect(jest.getTimerCount()).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('F9: a local preview uses readFilePreview and creates no frame', async () => {

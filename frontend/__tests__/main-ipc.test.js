@@ -221,6 +221,13 @@ describe('createHandlers', () => {
     expect(Object.keys(t.engine.restore.mock.calls[0][0]).sort()).toEqual(['folderId', 'path', 'versionId']);
   });
 
+  test('N6: restore passes uploaded through unchanged', async () => {
+    const t = setup();
+    t.engine.restore.mockResolvedValue({ status: 'restored', preserved: false, uploaded: false });
+    await expect(t.call('restoreVersion', { folderId: 7, path: 'a', versionId: 3 }))
+      .resolves.toStrictEqual({ status: 'restored', preserved: false, uploaded: false });
+  });
+
   test('N6: the server preview passes only three fields, so maxBytes cannot be set', async () => {
     const t = setup();
     const result = await t.call('readServerPreview', { folderId: 7, path: 'a', versionId: 3, maxBytes: 1e12, x: 1 });

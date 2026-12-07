@@ -1042,11 +1042,14 @@ input.input-error:focus {
   max-width: 460px;
   max-height: 80vh;
   overflow-y: auto;
+  overflow-x: hidden;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   transform: translateY(10px);
   transition: transform 0.15s ease;
 }
 .modal-overlay.modal-visible .modal-card { transform: translateY(0); }
+
+.modal-card.metadata-card { max-width: min(560px, calc(100vw - 32px)); }
 
 .modal-header {
   display: flex;
@@ -1334,8 +1337,10 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   font-size: 0.82rem;
   color: var(--color-text);
   gap: 12px;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
-.backup-history-item-date { color: var(--color-muted); flex: 1; }
+.backup-history-item-date { color: var(--color-muted); flex: 1 1 auto; min-width: max-content; }
 .backup-history-empty {
   font-size: 0.82rem;
   color: var(--color-muted);

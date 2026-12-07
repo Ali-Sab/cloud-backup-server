@@ -1402,7 +1402,7 @@ if (typeof module !== 'undefined') {
       if (e.target === overlay) closeMetadataModal();
     });
 
-    const card = make('div', undefined, { class: 'modal-card', role: 'dialog' });
+    const card = make('div', undefined, { class: 'modal-card metadata-card', role: 'dialog' });
     card.setAttribute('aria-modal', 'true');
 
     const header = make('div', undefined, { class: 'modal-header' });

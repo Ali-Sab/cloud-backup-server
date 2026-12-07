@@ -1439,10 +1439,11 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   flex-wrap: wrap;
 }
 .version-meta {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto auto auto auto;
+  justify-content: start;
   align-items: center;
-  gap: 4px 12px;
+  gap: 2px 12px;
   flex: 1 1 320px;
   min-width: 0;
 }
@@ -1453,14 +1454,27 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   gap: 8px;
   margin-left: 0;
 }
-.backup-history-item-date { color: var(--color-muted); flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.backup-history-item-size { flex: 0 0 auto; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+/* One fixed place for each fact, so the columns line up across versions and a
+   "restored from" note cannot push the date and size to the right. */
+.version-meta > .version-badge { grid-row: 1; grid-column: 1; justify-self: start; }
+.backup-history-item-date { grid-row: 1; grid-column: 2; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.backup-history-item-size { grid-row: 1; grid-column: 3; font-variant-numeric: tabular-nums; }
 .version-device {
+  grid-row: 1;
+  grid-column: 4;
   color: var(--color-muted);
   max-width: 16ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.version-provenance {
+  grid-row: 2;
+  grid-column: 2;
+  justify-self: start;
+  font-size: 0.70rem;
+  color: var(--color-muted);
+  font-style: italic;
 }
 .backup-history-empty {
   font-size: 0.82rem;
@@ -1475,12 +1489,6 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   font-size: 0.72rem;
   color: var(--color-primary);
   font-weight: 600;
-  flex-shrink: 0;
-}
-.version-provenance {
-  font-size: 0.70rem;
-  color: var(--color-muted);
-  font-style: italic;
   flex-shrink: 0;
 }
 .version-actions button {

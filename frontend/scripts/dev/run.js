@@ -102,11 +102,14 @@ async function main() {
 
   const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
   const folder = fake.addFolder('Documents');
-  fake.addVersion(folder.id, 'readme.txt', '12 bytes txt', {
+  const v1 = fake.addVersion(folder.id, 'readme.txt', '12 bytes txt', {
     created_at: Date.now() - 86_400_000,
     device_name: 'alicomputer',
   });
   fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'));
+  fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'), {
+    restored_from_version_id: v1.id,
+  });
   fake.addVersion(folder.id, 'notes/todo.md', demoContent('notes/todo.md'));
   fake.addVersion(folder.id, 'notes/long name with spaces.doc.txt',
     demoContent('notes/long name with spaces.doc.txt'));

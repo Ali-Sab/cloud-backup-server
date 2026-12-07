@@ -79,6 +79,9 @@ folder to a readable directory, and `after-restore` prepares a restored database
 ## Desktop app
 
 The desktop app is in `frontend/`. Run it with `npm start`. See [docs/development.md](docs/development.md).
+To look at the app without a Windows PC or a real account, run `npm run harness` in `frontend/`.
+It starts the real app against a local fake server and can be driven and screenshotted; see
+[frontend/scripts/dev/README.md](frontend/scripts/dev/README.md).
 The folder views work: back up a folder, open it to browse its files and versions, and restore a
 version. In the version list you can also compare a version with the current one.
 

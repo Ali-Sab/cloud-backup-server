@@ -6,6 +6,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "NODE_ENV=development electron .",
+    "harness": "electron scripts/dev/run.js",
     "test": "jest",
     "test:watch": "jest --watch"
   },

@@ -1,0 +1,137 @@
+'use strict';
+
+// Desktop harness: the real Electron app, the real main process and the real
+// renderer, pointed at a local fake server.
+//
+// It seeds a config and a small demo folder, starts the fake server, and fakes
+// only the account-manager sign-in (a browser round trip is not available on a
+// headless machine). Everything else is the shipping code path.
+//
+// Run it with `npm run harness`. Then use scripts/dev/drive.js to look at the
+// page and take screenshots. See scripts/dev/README.md.
+
+const fs = require('fs');
+const path = require('path');
+const { app, BrowserWindow } = require('electron');
+const { startApp } = require('../../src/main/app');
+const { createFakeServer } = require('./fake-server');
+
+const ROOT = path.join(__dirname, '.harness');
+const USER_DATA = path.join(ROOT, 'userdata');
+const FILES = path.join(ROOT, 'files');
+const DEBUG_PORT = Number(process.env.HARNESS_DEBUG_PORT || 9222);
+const ACCOUNT_ID = 'a'.repeat(32);
+const TOKEN = 'harness-token';
+const SUBJECT = 'Harness User';
+
+app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
+app.commandLine.appendSwitch('disable-gpu');
+app.setPath('userData', USER_DATA);
+
+const DEMO = {
+  'readme.txt': 'Cloud Backup harness demo.\nEdit me and back up again.\n',
+  'notes/todo.md': '# TODO\n\n- [x] Build the harness\n- [ ] Take screenshots\n',
+  'notes/long name with spaces.doc.txt': 'A file with a long name.\n',
+};
+
+/** Makes the demo tree once, keeping any edits from an earlier run. */
+function seedFiles() {
+  for (const [rel, text] of Object.entries(DEMO)) {
+    const abs = path.join(FILES, ...rel.split('/'));
+    if (fs.existsSync(abs)) continue;
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, text);
+  }
+  fs.mkdirSync(path.join(FILES, 'empty folder'), { recursive: true });
+}
+
+/** The local bytes of a demo file, so the seeded server and the PC agree. */
+function demoContent(rel) {
+  return fs.readFileSync(path.join(FILES, ...rel.split('/')));
+}
+
+function seedConfig(port) {
+  fs.mkdirSync(USER_DATA, { recursive: true });
+  fs.writeFileSync(path.join(USER_DATA, 'config.json'), JSON.stringify({
+    serverUrl: 'http://127.0.0.1:' + port,
+    account: { id: ACCOUNT_ID, name: SUBJECT },
+    folders: { 7: { localPath: FILES } },
+    autoBackup: false,
+    startAtLogin: false,
+  }, null, 2));
+}
+
+/** Sign-in without a browser: same result shape as the real flow. */
+function fakeSignIn() {
+  return {
+    promise: Promise.resolve({
+      token: TOKEN, subject: SUBJECT, deviceName: 'harness-pc', accountId: ACCOUNT_ID,
+    }),
+    cancel() {},
+  };
+}
+
+async function waitForLoad(win, timeoutMs = 15000) {
+  if (!win.webContents.isLoading()) return;
+  await Promise.race([
+    new Promise((resolve) => win.webContents.once('did-finish-load', resolve)),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+/** Clicks Sign in when the sign-in screen is up. Retries while the page settles. */
+async function autoSignIn(win, timeoutMs = 15000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const state = await win.webContents.executeJavaScript(`(() => {
+      if (document.getElementById('sign-in-btn')) {
+        document.getElementById('sign-in-btn').click();
+        return 'clicked';
+      }
+      return document.getElementById('folder-list') || document.querySelector('.folder-card')
+        ? 'home' : 'waiting';
+    })()`).catch(() => 'waiting');
+    if (state === 'clicked' || state === 'home') return state;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return 'timeout';
+}
+
+async function main() {
+  seedFiles();
+
+  const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
+  const folder = fake.addFolder('Documents');
+  fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'), {
+    created_at: Date.now() - 86_400_000,
+    device_name: 'old-pc',
+  });
+  fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'));
+  fake.addVersion(folder.id, 'notes/todo.md', demoContent('notes/todo.md'));
+  fake.addVersion(folder.id, 'notes/long name with spaces.doc.txt',
+    demoContent('notes/long name with spaces.doc.txt'));
+  fake.addDir('empty folder');
+  fake.addDir('archive');
+  fake.addDirMissing('old empty folder');
+  fake.addVersion(folder.id, 'server only.txt', 'This file is on the server, not on this PC.\n');
+
+  const port = await fake.listen();
+  seedConfig(port);
+  console.log('[harness] fake server on http://127.0.0.1:' + port);
+  console.log('[harness] debug port ' + DEBUG_PORT + ', data in ' + ROOT);
+
+  await startApp(require('electron'), { startSignIn: fakeSignIn, hostname: () => 'harness-pc' });
+
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) throw new Error('no window');
+  const [width, height] = (process.env.HARNESS_WINDOW || '1280x900').split('x').map(Number);
+  win.setSize(width || 1280, height || 900);
+  await waitForLoad(win);
+  const result = await autoSignIn(win);
+  console.log('[harness] ready (' + result + ')');
+}
+
+main().catch((err) => {
+  console.error('[harness] failed:', err && err.stack ? err.stack : err);
+  app.quit();
+});

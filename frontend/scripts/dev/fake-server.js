@@ -1,0 +1,389 @@
+'use strict';
+
+// A small in-memory cloud-backup server for the desktop harness.
+//
+// It follows docs/api.md for the routes the desktop app uses. The real server
+// keeps data in SQLite and blobs; this one keeps it in Maps and Buffers, so a
+// harness run starts clean every time.
+//
+// This is a development tool. If a route changes on the real server, change it
+// here too, or the harness will show behaviour the app cannot meet.
+
+const http = require('http');
+const crypto = require('crypto');
+
+const SESSION_ID = 1;
+const API = '/backup/api/';
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** Byte order, as the server orders paths. */
+function comparePath(a, b) {
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+function page(items, after, limit) {
+  const rest = items.filter((item) => comparePath(item, after) > 0);
+  const slice = rest.slice(0, limit);
+  return {
+    slice,
+    next: slice.length === limit ? slice[slice.length - 1] : '',
+  };
+}
+
+function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc' }) {
+  const now = Date.now();
+  const folders = new Map();
+  const files = new Map(); // path -> versions, oldest first
+  const content = new Map(); // version id -> Buffer
+  const dirs = new Map(); // path -> missing_since | null
+  const history = [];
+  const scans = new Map(); // scan id -> { seen:Set, sawDirs:boolean, complete:boolean }
+  let nextVersionId = 1;
+  let nextScanId = 1;
+  let nextTrashId = 1;
+  let nextFolderId = 7;
+
+  function addFolder(name) {
+    const id = nextFolderId++;
+    folders.set(id, { id, name, created_at: now });
+    return folders.get(id);
+  }
+
+  function addVersion(folderId, filePath, data, extra = {}) {
+    const versions = files.get(filePath) || [];
+    const version = {
+      id: nextVersionId++,
+      version: versions.length + 1,
+      sha256: sha256(data),
+      size: data.length,
+      mtime_ms: now,
+      created_at: now - (10 - versions.length) * 60_000,
+      restored_from_version_id: null,
+      device_name: deviceName,
+      ...extra,
+    };
+    versions.push(version);
+    files.set(filePath, versions);
+    content.set(version.id, Buffer.from(data));
+    history.unshift({
+      version_id: version.id,
+      folder_id: folderId,
+      folder_name: folders.get(folderId).name,
+      path: filePath,
+      version: version.version,
+      size: version.size,
+      created_at: version.created_at,
+      device_name: version.device_name,
+      restored_from_version_id: version.restored_from_version_id,
+    });
+    return version;
+  }
+
+  function current(filePath) {
+    const versions = files.get(filePath);
+    return versions ? versions[versions.length - 1] : undefined;
+  }
+
+  function fileObject(filePath) {
+    const cur = current(filePath);
+    return cur ? { path: filePath, missing_since: missingOf(filePath), current: { ...cur } } : null;
+  }
+
+  function folderJSON(folder) {
+    const list = [...files.keys()];
+    return {
+      id: folder.id,
+      name: folder.name,
+      created_at: folder.created_at,
+      file_count: list.length,
+      total_bytes: list.reduce((sum, p) => sum + current(p).size, 0),
+      missing_count: list.filter((p) => missingOf(p) !== null).length
+        + [...dirs.values()].filter((since) => since !== null).length,
+      last_backup_at: null,
+    };
+  }
+
+  const missing = new Map(); // path -> since, for files
+  function missingOf(filePath) {
+    return missing.has(filePath) ? missing.get(filePath) : null;
+  }
+
+  function treeAt(dir) {
+    const prefix = dir === '' ? '' : dir + '/';
+    const entries = new Map();
+    for (const filePath of files.keys()) {
+      if (!filePath.startsWith(prefix)) continue;
+      const rest = filePath.slice(prefix.length);
+      const slash = rest.indexOf('/');
+      const name = slash === -1 ? rest : rest.slice(0, slash);
+      if (!entries.has(name)) entries.set(name, slash === -1 ? 'file' : 'dir');
+      else if (slash !== -1) entries.set(name, 'dir');
+    }
+    for (const dirPath of dirs.keys()) {
+      if (!dirPath.startsWith(prefix)) continue;
+      const rest = dirPath.slice(prefix.length);
+      if (rest === '') continue;
+      const name = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : rest;
+      entries.set(name, 'dir');
+    }
+    const out = [];
+    for (const [name, type] of [...entries.entries()].sort((a, b) => comparePath(a[0], b[0]))) {
+      const full = prefix + name;
+      if (type === 'file') out.push({ name, type: 'file', file: fileObject(full) });
+      else {
+        const entry = { name, type: 'dir' };
+        if (dirs.get(full) != null) entry.missing_since = dirs.get(full);
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
+  function decide(entry) {
+    if (entry.kind === 'dir') {
+      const seen = dirs.has(entry.path);
+      if (!seen) dirs.set(entry.path, null);
+      return { path: entry.path, status: seen ? 'unchanged' : 'created', in_bin: false };
+    }
+    const cur = current(entry.path);
+    return {
+      path: entry.path,
+      status: cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload',
+      in_bin: false,
+    };
+  }
+
+  // ---- HTTP ----------------------------------------------------------------
+
+  function json(res, status, body) {
+    const data = Buffer.from(JSON.stringify(body));
+    res.writeHead(status, {
+      'content-type': 'application/json',
+      'content-length': data.length,
+      'cache-control': 'no-store',
+    });
+    res.end(data);
+  }
+
+  function authorized(req) {
+    const header = req.headers.authorization || '';
+    if (header === 'Bearer ' + token) return true;
+    const cookie = req.headers.cookie || '';
+    return cookie.split(';').some((part) => part.trim() === 'cb_session=' + token);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  }
+
+  function parseJSON(body) {
+    if (!body || body.length === 0) return {};
+    try {
+      return JSON.parse(body.toString('utf8'));
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async function route(req, res, url, body) {
+    const p = url.pathname.slice(API.length);
+    const q = url.searchParams;
+    const m = req.method;
+
+    if (p === 'session' && m === 'GET') {
+      return json(res, 200, {
+        subject, account_id: accountId, kind: 'device', device_name: deviceName, session_id: SESSION_ID,
+      });
+    }
+    if (p === 'devices' && m === 'GET') {
+      return json(res, 200, {
+        devices: [{
+          id: SESSION_ID, device_name: deviceName, created_at: now, last_used_at: Date.now(), current: true,
+        }],
+      });
+    }
+    if (p === 'folders' && m === 'GET') {
+      return json(res, 200, { folders: [...folders.values()].map(folderJSON) });
+    }
+    if (p === 'folders' && m === 'POST') {
+      const name = String((body && body.name) || '').trim();
+      if (!name) return json(res, 400, { error: 'invalid request body' });
+      const folder = addFolder(name);
+      return json(res, 201, { ...folderJSON(folder) });
+    }
+    if (p === 'history' && m === 'GET') {
+      const folderId = q.get('folder_id');
+      const items = history.filter((h) => !folderId || String(h.folder_id) === folderId);
+      return json(res, 200, { items: items.slice(0, 200) });
+    }
+
+    const match = /^folders\/(\d+)\/(.*)$/.exec(p);
+    if (!match) return json(res, 404, { error: 'not found' });
+    const folder = folders.get(Number(match[1]));
+    if (!folder) return json(res, 404, { error: 'not found' });
+    const rest = match[2];
+    const folderId = folder.id;
+
+    if (rest === 'tree' && m === 'GET') {
+      const dir = q.get('dir') || '';
+      return json(res, 200, { dir, entries: treeAt(dir), truncated: false });
+    }
+    if (rest === 'files' && m === 'GET') {
+      const limit = Math.min(Number(q.get('limit') || 1000), 1000);
+      const all = [...files.keys()].sort(comparePath);
+      const { slice, next } = page(all, q.get('after') || '', limit);
+      return json(res, 200, { files: slice.map(fileObject), next_after: next });
+    }
+    if (rest === 'dirs' && m === 'GET') {
+      const limit = Math.min(Number(q.get('limit') || 1000), 1000);
+      const all = [...dirs.keys()].sort(comparePath);
+      const { slice, next } = page(all, q.get('after') || '', limit);
+      return json(res, 200, {
+        dirs: slice.map((path) => ({ path, missing_since: dirs.get(path) })),
+        next_after: next,
+      });
+    }
+    if (rest === 'search' && m === 'GET') {
+      const needle = (q.get('q') || '').toLowerCase();
+      const found = [...files.keys()]
+        .filter((path) => path.toLowerCase().includes(needle))
+        .sort(comparePath)
+        .slice(0, 50)
+        .map(fileObject);
+      return json(res, 200, { files: found });
+    }
+    if (rest === 'file' && m === 'GET') {
+      const filePath = q.get('path') || '';
+      const file = fileObject(filePath);
+      if (!file) return json(res, 404, { error: 'not found' });
+      const versions = [...files.get(filePath)].reverse().map((v) => ({ ...v }));
+      return json(res, 200, { file, versions });
+    }
+    if (rest === 'file' && m === 'DELETE') {
+      files.delete(q.get('path') || '');
+      missing.delete(q.get('path') || '');
+      return json(res, 200, { trash_id: nextTrashId++, kind: 'file' });
+    }
+    if (rest === 'file/content' && m === 'GET') {
+      const filePath = q.get('path') || '';
+      const versionId = q.get('version_id');
+      let version;
+      if (versionId) {
+        const found = (files.get(filePath) || []).find((v) => String(v.id) === versionId);
+        version = found;
+      } else {
+        version = current(filePath);
+      }
+      if (!version) return json(res, 404, { error: 'not found' });
+      const data = content.get(version.id) || Buffer.alloc(0);
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': data.length,
+        'cache-control': 'no-store',
+      });
+      return res.end(data);
+    }
+    if (rest === 'file/content' && m === 'PUT') {
+      const filePath = q.get('path') || '';
+      const cur = current(filePath);
+      const created = !cur || cur.sha256 !== sha256(body);
+      const version = created ? addVersion(folderId, filePath, body) : cur;
+      return json(res, 200, {
+        version_id: version.id, version: version.version, created, in_bin: false,
+      });
+    }
+    if (rest === 'scans' && m === 'POST') {
+      const id = nextScanId++;
+      scans.set(id, { seen: new Set(), sawDirs: false, complete: false });
+      return json(res, 201, { scan_id: id });
+    }
+
+    const scan = /^scans\/(\d+)\/(entries|finish)$/.exec(rest);
+    if (scan) {
+      const run = scans.get(Number(scan[1]));
+      if (!run) return json(res, 404, { error: 'not found' });
+      if (scan[2] === 'entries' && m === 'POST') {
+        const entries = (body && body.entries) || [];
+        for (const entry of entries) if (entry.kind === 'dir') run.sawDirs = true;
+        return json(res, 200, { results: entries.map((entry) => {
+          run.seen.add(entry.path);
+          return decide(entry);
+        }) });
+      }
+      if (scan[2] === 'finish' && m === 'POST') {
+        run.complete = !!(body && body.complete);
+        let count = 0;
+        if (run.complete) {
+          for (const filePath of files.keys()) {
+            if (!run.seen.has(filePath) && missingOf(filePath) === null) {
+              missing.set(filePath, Date.now());
+              count += 1;
+            }
+          }
+          if (run.sawDirs) {
+            for (const [dirPath, since] of dirs) {
+              if (!run.seen.has(dirPath) && since === null) {
+                dirs.set(dirPath, Date.now());
+                count += 1;
+              }
+            }
+          }
+        }
+        return json(res, 200, { missing: count });
+      }
+    }
+
+    const versionDelete = /^versions\/(\d+)$/.exec(rest);
+    if (versionDelete && m === 'DELETE') {
+      for (const [filePath, versions] of files) {
+        const idx = versions.findIndex((v) => String(v.id) === versionDelete[1]);
+        if (idx === -1) continue;
+        const removed = versions.splice(idx, 1)[0];
+        content.delete(removed.id);
+        if (versions.length === 0) files.delete(filePath);
+        return json(res, 200, { trash_id: nextTrashId++, kind: 'version' });
+      }
+      return json(res, 404, { error: 'not found' });
+    }
+
+    return json(res, 404, { error: 'not found' });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (!url.pathname.startsWith(API)) return json(res, 404, { error: 'not found' });
+    if (!authorized(req)) return json(res, 401, { error: 'authentication required' });
+    const body = await readBody(req);
+    const parsed = req.method === 'PUT' ? body : parseJSON(body);
+    if (parsed === null) return json(res, 400, { error: 'invalid request body' });
+    try {
+      await route(req, res, url, parsed);
+    } catch (err) {
+      console.error('[fake-server]', err);
+      json(res, 500, { error: 'internal_error' });
+    }
+  });
+
+  return {
+    server,
+    addFolder,
+    addVersion,
+    addDir: (dirPath) => dirs.set(dirPath, null),
+    addDirMissing: (dirPath) => dirs.set(dirPath, now),
+    markFileMissing: (filePath) => missing.set(filePath, now),
+    listen: (port = 0) => new Promise((resolve) => {
+      server.listen(port, '127.0.0.1', () => resolve(server.address().port));
+    }),
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+module.exports = { createFakeServer };

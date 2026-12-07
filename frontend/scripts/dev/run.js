@@ -102,9 +102,9 @@ async function main() {
 
   const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
   const folder = fake.addFolder('Documents');
-  fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'), {
+  fake.addVersion(folder.id, 'readme.txt', '12 bytes txt', {
     created_at: Date.now() - 86_400_000,
-    device_name: 'old-pc',
+    device_name: 'alicomputer',
   });
   fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'));
   fake.addVersion(folder.id, 'notes/todo.md', demoContent('notes/todo.md'));

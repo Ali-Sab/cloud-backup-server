@@ -28,9 +28,14 @@ type folderJSON struct {
 	LastBackupAt *int64 `json:"last_backup_at"`
 }
 type treeEntryJSON struct {
-	Name string    `json:"name"`
-	Type string    `json:"type"` // "dir" | "file"
-	File *fileJSON `json:"file,omitempty"`
+	Name         string    `json:"name"`
+	Type         string    `json:"type"` // "dir" | "file"
+	File         *fileJSON `json:"file,omitempty"`
+	MissingSince *int64    `json:"missing_since,omitempty"` // dir entries only
+}
+type dirJSON struct {
+	Path         string `json:"path"`
+	MissingSince *int64 `json:"missing_since"`
 }
 type sessionResp struct {
 	Subject    string `json:"subject"`
@@ -48,6 +53,7 @@ type deviceJSON struct {
 }
 type scanEntryJSON struct {
 	Path                  string `json:"path"`
+	Kind                  string `json:"kind,omitempty"` // "" or "file" for a file, "dir" for a directory
 	SHA256                string `json:"sha256"`
 	Size                  int64  `json:"size"`
 	MtimeMs               int64  `json:"mtime_ms"`
@@ -55,7 +61,7 @@ type scanEntryJSON struct {
 }
 type scanResultJSON struct {
 	Path   string `json:"path"`
-	Status string `json:"status"` // "unchanged" | "linked" | "upload"
+	Status string `json:"status"` // files: "unchanged" | "linked" | "upload"; dirs: "unchanged" | "created"
 	InBin  bool   `json:"in_bin"`
 }
 type uploadResp struct {

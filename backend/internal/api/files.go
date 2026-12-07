@@ -43,13 +43,36 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request, _ auth.Principal, 
 	out := make([]treeEntryJSON, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir || e.File == nil {
-			out = append(out, treeEntryJSON{Name: e.Name, Type: "dir"})
+			out = append(out, treeEntryJSON{Name: e.Name, Type: "dir", MissingSince: e.DirMissingSince})
 			continue
 		}
 		fj := fileJSONOf(*e.File)
 		out = append(out, treeEntryJSON{Name: e.Name, Type: "file", File: &fj})
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"dir": dir, "entries": out, "truncated": truncated})
+}
+
+// listDirs lists the folder's dir rows, in path order, with a cursor like listFiles.
+func (s *Server) listDirs(w http.ResponseWriter, r *http.Request, _ auth.Principal, f *store.Folder) {
+	limit, ok := queryInt(w, r, "limit", 1000, 1, 1000)
+	if !ok {
+		return
+	}
+	after := r.URL.Query().Get("after")
+	dirs, err := s.st.ListDirs(r.Context(), f.ID, after, limit)
+	if err != nil {
+		writeStoreError(w, "list dirs", err)
+		return
+	}
+	out := make([]dirJSON, 0, len(dirs))
+	for _, d := range dirs {
+		out = append(out, dirJSON{Path: d.Path, MissingSince: d.MissingSince})
+	}
+	next := ""
+	if len(dirs) == limit {
+		next = dirs[len(dirs)-1].Path
+	}
+	httpjson.Write(w, http.StatusOK, map[string]any{"dirs": out, "next_after": next})
 }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, _ auth.Principal, f *store.Folder) {

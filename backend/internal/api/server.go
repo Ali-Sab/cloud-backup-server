@@ -118,6 +118,7 @@ func (s *Server) Routes() http.Handler {
 		r.Delete("/backup/api/folders/{id}", s.inFolder(s.deleteFolder))
 		r.Get("/backup/api/folders/{id}/tree", s.inFolder(s.tree))
 		r.Get("/backup/api/folders/{id}/files", s.inFolder(s.listFiles))
+		r.Get("/backup/api/folders/{id}/dirs", s.inFolder(s.listDirs))
 		r.Get("/backup/api/folders/{id}/search", s.inFolder(s.search))
 		r.Get("/backup/api/folders/{id}/file", s.inFolder(s.fileDetails))
 		r.Delete("/backup/api/folders/{id}/file", s.inFolder(s.deleteFile))

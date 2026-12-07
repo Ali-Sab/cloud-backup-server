@@ -184,9 +184,10 @@ type BlobUse struct {
 }
 
 type TreeEntry struct {
-	Name  string
-	IsDir bool
-	File  *FileInfo
+	Name            string
+	IsDir           bool
+	File            *FileInfo
+	DirMissingSince *int64
 }
 
 type HistoryItem struct {
@@ -214,14 +215,20 @@ type TrashItem struct {
 }
 
 type ScanEntry struct {
-	Path, SHA256          string
+	Path, SHA256, Kind    string // Kind is "" or "file" for a file, "dir" for a directory
 	Size, MtimeMs         int64
 	RestoredFromVersionID *int64
 }
 
 type ScanResult struct {
-	Path, Status string // "unchanged" | "linked" | "upload"
+	Path, Status string // files: "unchanged" | "linked" | "upload"; dirs: "unchanged" | "created"
 	InBin        bool
+}
+
+// DirInfo is one dir row. It carries no content, so it is never binned.
+type DirInfo struct {
+	Path         string
+	MissingSince *int64
 }
 
 // BlobRow is one row of the blobs table.
@@ -232,7 +239,7 @@ type BlobRow struct {
 }
 
 // autoIncrementTables lists every table with AUTOINCREMENT IDs.
-var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans"}
+var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs"}
 
 // LatestSchema is the schema version that this program writes.
 func LatestSchema() int { return len(migrations) }

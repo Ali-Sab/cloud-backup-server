@@ -40,12 +40,25 @@ func (s *Store) ApplyScanEntries(ctx context.Context, userID, folderID, scanID i
 	}
 
 	results := make([]ScanResult, 0, len(entries))
+	sawDirs := false
 	for _, e := range entries {
-		r, err := applyScanEntry(ctx, tx, userID, folderID, scanID, deviceName, e, now, blobOK)
+		var r ScanResult
+		if e.Kind == "dir" {
+			r, err = applyScanDirTx(ctx, tx, folderID, scanID, e)
+			sawDirs = true
+		} else {
+			r, err = applyScanEntry(ctx, tx, userID, folderID, scanID, deviceName, e, now, blobOK)
+		}
 		if err != nil {
 			return nil, err
 		}
 		results = append(results, r)
+	}
+	// A files-only client never sends a dir entry, so it never labels dirs missing.
+	if sawDirs {
+		if _, err := tx.ExecContext(ctx, "UPDATE scans SET saw_dirs=1 WHERE id=?", scanID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -110,13 +123,28 @@ func applyScanEntry(ctx context.Context, tx *sql.Tx, userID, folderID, scanID in
 	return ScanResult{Path: e.Path, Status: "upload", InBin: inBin}, nil
 }
 
-// FinishScan closes the scan. A complete scan labels live files it did not see as missing.
+// FinishScan closes the scan. A complete scan labels the live files and dirs it did not see as missing.
 func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete bool, now int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+
+	// The finished check and saw_dirs are read in one row.
+	var finished sql.NullInt64
+	var sawDirs int
+	err = tx.QueryRowContext(ctx, "SELECT finished_at, saw_dirs FROM scans WHERE id=? AND folder_id=?", scanID, folderID).
+		Scan(&finished, &sawDirs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrScanClosed
+	}
+	if err != nil {
+		return 0, err
+	}
+	if finished.Valid {
+		return 0, ErrScanClosed
+	}
 
 	c := 0
 	if complete {
@@ -145,6 +173,21 @@ func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, err
+	}
+	// Dirs are labelled only when the scan carried dir entries, so an old client never
+	// labels them. The same live-folder guard keeps a binned folder's dirs unlabelled.
+	if sawDirs != 0 {
+		res, err = tx.ExecContext(ctx, `UPDATE dirs SET missing_since=? WHERE folder_id=?
+			AND missing_since IS NULL AND (last_seen_scan_id IS NULL OR last_seen_scan_id < ?)
+			AND EXISTS (SELECT 1 FROM folders WHERE id=? AND trash_id IS NULL)`, now, folderID, scanID, folderID)
+		if err != nil {
+			return 0, err
+		}
+		dn, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		n += dn
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

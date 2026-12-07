@@ -136,7 +136,7 @@ func TestOpenGivesAccountIDsToAVersionOneDatabase(t *testing.T) {
 
 	st := openAt(t, path)
 	require.False(t, st.IsNew())
-	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(3), count(t, st, "PRAGMA user_version"))
 	require.Equal(t, int64(2), rowCount(t, st, "users"))
 	first, second := storedAccountID(t, st, 1), storedAccountID(t, st, 2)
 	require.Regexp(t, hextest.ID32, first)
@@ -156,7 +156,7 @@ func TestOpenGivesAccountIDsToAVersionOneDatabase(t *testing.T) {
 	require.NoError(t, st.Close())
 
 	st = openAt(t, path)
-	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(3), count(t, st, "PRAGMA user_version"))
 	require.Equal(t, first, storedAccountID(t, st, 1), "a second open keeps the IDs")
 	require.Equal(t, second, storedAccountID(t, st, 2))
 	existing, err := st.UpsertUser(ctx, "alice", 10, 300)

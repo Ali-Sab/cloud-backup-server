@@ -259,24 +259,24 @@ func (s *Store) GetVersion(ctx context.Context, folderID, versionID int64) (*Ver
 // ListDir returns the direct children of dir. A child directory is listed once, with no File.
 // truncated is true when more children exist than limit.
 func (s *Store) ListDir(ctx context.Context, folderID int64, dir string, limit int) ([]TreeEntry, bool, error) {
-	prefix := ""
-	q := fileSelect
-	args := []any{folderID}
-	if dir != "" {
-		prefix = dir + "/"
-		// dir+"0" is the byte after "/", so "d0/x" falls outside the range for "d".
-		q += " AND f.path >= ? AND f.path < ?"
-		args = append(args, prefix, dir+"0")
+	// Dir rows come first, so a directory with no files is still listed.
+	entries, truncated, err := s.listDirsAtLevel(ctx, folderID, dir, limit)
+	if err != nil {
+		return nil, false, err
 	}
+	prefix, filter, bounds := levelFilter("f.path", dir)
+	q := fileSelect + filter
+	args := append([]any{folderID}, bounds...)
 	rows, err := s.db.QueryContext(ctx, q+" ORDER BY f.path", args...)
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
 
-	entries := []TreeEntry{}
 	seenDirs := map[string]bool{}
-	truncated := false
+	for _, e := range entries {
+		seenDirs[e.Name] = true
+	}
 	for rows.Next() {
 		fi, err := scanFile(rows)
 		if err != nil {

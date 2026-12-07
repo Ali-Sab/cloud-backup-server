@@ -220,17 +220,17 @@ func TestMigrations(t *testing.T) {
 	st, err := Open(path)
 	require.NoError(t, err)
 	require.True(t, st.IsNew())
-	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(3), count(t, st, "PRAGMA user_version"))
 	u := user(t, st, 1)
 	require.NoError(t, st.Close())
 
 	st, err = Open(path)
 	require.NoError(t, err)
 	require.False(t, st.IsNew())
-	require.Equal(t, int64(2), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, int64(3), count(t, st, "PRAGMA user_version"))
 	require.Equal(t, int64(1), count(t, st, "SELECT COUNT(*) FROM users WHERE id=?", u.ID), "data survives a reopen")
 
-	exec(t, st, "PRAGMA user_version = 3")
+	exec(t, st, "PRAGMA user_version = 4")
 	require.NoError(t, st.Close())
 
 	_, err = Open(path)

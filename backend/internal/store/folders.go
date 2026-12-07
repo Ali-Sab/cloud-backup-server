@@ -48,7 +48,9 @@ func (s *Store) GetFolderByID(ctx context.Context, folderID int64) (*Folder, err
 
 func (s *Store) ListFolders(ctx context.Context, userID int64) ([]FolderSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.user_id, d.name, d.created_at, COUNT(v.id),
-		COALESCE(SUM(v.size),0), COALESCE(SUM(f.missing_since IS NOT NULL),0),
+		COALESCE(SUM(v.size),0),
+		COALESCE(SUM(f.missing_since IS NOT NULL),0)
+			+ (SELECT COUNT(*) FROM dirs dr WHERE dr.folder_id=d.id AND dr.missing_since IS NOT NULL),
 		(SELECT MAX(v2.created_at) FROM versions v2 JOIN files f2 ON f2.id=v2.file_id
 			WHERE f2.folder_id=d.id AND f2.trash_id IS NULL AND v2.trash_id IS NULL)
 		FROM folders d

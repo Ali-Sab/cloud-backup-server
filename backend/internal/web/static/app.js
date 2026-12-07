@@ -419,6 +419,9 @@
       row.className = 'row';
       if (entry.type === 'dir') {
         row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), entry.name));
+        if (entry.missing_since !== null && entry.missing_since !== undefined) {
+          addText(row, 'missing', 'span', 'badge');
+        }
       } else {
         row.appendChild(link('#/f/' + id + '/file?path=' + encodeURIComponent(full), entry.name));
         if (entry.file) {

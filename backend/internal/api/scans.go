@@ -116,6 +116,19 @@ func (s *Server) readAndApplyScan(w http.ResponseWriter, r *http.Request, p auth
 			writeError(w, http.StatusBadRequest, err.Error())
 			return nil, false
 		}
+		if e.Kind == "dir" {
+			// A dir entry carries only its path.
+			if e.SHA256 != "" || e.Size != 0 || e.MtimeMs != 0 || e.RestoredFromVersionID != nil {
+				writeError(w, http.StatusBadRequest, "invalid dir entry")
+				return nil, false
+			}
+			entries = append(entries, store.ScanEntry{Path: e.Path, Kind: "dir"})
+			continue
+		}
+		if e.Kind != "" && e.Kind != "file" {
+			writeError(w, http.StatusBadRequest, "invalid kind")
+			return nil, false
+		}
 		sha := strings.ToLower(e.SHA256)
 		if !blobstore.ValidSHA256(sha) {
 			writeError(w, http.StatusBadRequest, "invalid sha256")

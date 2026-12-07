@@ -54,4 +54,14 @@ UPDATE users SET account_id = lower(hex(randomblob(16)));
 CREATE UNIQUE INDEX users_account_id ON users(account_id);
 `
 
-var migrations = []string{schemaV1, schemaV2}
+// schemaV3 adds dir rows, so the web can list empty directories. A dir row is never binned.
+// scans.saw_dirs records whether a scan carried dir entries, so a files-only client never
+// labels dirs missing.
+const schemaV3 = `
+CREATE TABLE dirs (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+path TEXT NOT NULL, last_seen_scan_id INTEGER, missing_since INTEGER);
+CREATE UNIQUE INDEX dirs_folder_path ON dirs(folder_id, path);
+ALTER TABLE scans ADD COLUMN saw_dirs INTEGER NOT NULL DEFAULT 0;
+`
+
+var migrations = []string{schemaV1, schemaV2, schemaV3}

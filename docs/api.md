@@ -50,6 +50,7 @@ Session means a bearer token or a valid cookie.
 | DELETE `/backup/api/folders/{id}` | session | `{confirm_name}` | 200 `{trash_id, kind}` |
 | GET `/backup/api/folders/{id}/tree` | session | `?dir=` | `{dir, entries, truncated}` |
 | GET `/backup/api/folders/{id}/files` | session | `?after=&limit=` | `{files, next_after}` |
+| GET `/backup/api/folders/{id}/dirs` | session | `?after=&limit=` | `{dirs, next_after}` |
 | GET `/backup/api/folders/{id}/search` | session | `?q=&limit=` | `{files}` |
 | GET `/backup/api/folders/{id}/file` | session | `?path=` | `{file, versions}` |
 | DELETE `/backup/api/folders/{id}/file` | session | `?path=` | 200 `{trash_id, kind}` |
@@ -79,6 +80,19 @@ JSON. Every JSON response has `Cache-Control: no-store`.
 - `DELETE` a folder needs `confirm_name` equal to the folder name. The folder goes to the bin.
 - A folder in the bin answers 410 `folder_in_bin` on every folder route. Another user's folder
   answers 404, also when it is in the bin.
+
+---
+
+## Directories
+
+`GET /backup/api/folders/{id}/dirs` lists the folder's directories in path order. It uses the same
+session auth and folder scoping as the files route: another user's folder answers 404, and a folder
+in the bin answers 410 `folder_in_bin`.
+
+Use `after` with the path of the last directory to get the next page. `limit` is 1 to 1000, default
+1000. The response is `{"dirs":[{"path","missing_since"}],"next_after"}`. Each directory has `path`
+string and `missing_since` (int, nullable, always sent). `next_after` is the path of the last
+directory of a full page, or `""` when the page is not full.
 
 ---
 
@@ -145,15 +159,21 @@ A scan has three steps:
 
 1. `POST .../scans` gives `scan_id`.
 2. `POST .../scans/{scanID}/entries` sends 1 to 1000 entries. Each entry has `path`, `sha256`,
-   `size`, `mtime_ms` and optionally `restored_from_version_id`. Each result is `unchanged`,
-   `linked` or `upload`. A result has `in_bin` when the path or content is binned. One bad entry
+   `size`, `mtime_ms` and optionally `restored_from_version_id` and `kind`. `kind` is `""` or
+   `"file"` for a file (the default) and `"dir"` for a directory. Old clients can leave it out.
+   A dir entry carries only `path`; a dir entry with `sha256`, `size`, `mtime_ms` or
+   `restored_from_version_id` answers 400 `invalid dir entry`, and an unknown `kind` answers 400
+   `invalid kind`. A file result is `unchanged`, `linked` or `upload`. A dir result is `unchanged`
+   or `created`. A file result has `in_bin` when the path or content is binned. One bad entry
    refuses the whole request.
 
    The body must arrive within 2 min, or the response is 408 `request body timeout`. The server
    processes at most 2 scan requests at once. A scan request that waits more than 30 s for a slot
    answers 503 `server is busy` with `Retry-After: 5`, and the body is not read.
 3. `POST .../scans/{scanID}/finish` with `complete`. When `complete` is true, every file that the
-   scan did not see gets `missing_since`. The response is `{missing}`.
+   scan did not see gets `missing_since`. Dirs that the scan did not see get `missing_since` only
+   when the scan carried dir entries; a files-only scan does not label dirs. The response is
+   `{missing}`, the count of files and dirs marked missing by this scan.
 
 A scan of another folder, a finished scan or an unknown scan answers 409 `scan is closed`.
 
@@ -183,6 +203,7 @@ A scan of another folder, a finished scan or an unknown scan answers 409 `scan i
 | Folder name | 1 to 100 characters |
 | Path | 1024 bytes; each segment 255 bytes |
 | `limit` for files | 1 to 1000, default 1000 |
+| `limit` for dirs | 1 to 1000, default 1000 |
 | `limit` for search | 1 to 200, default 50 |
 | `limit` for history | 1 to 200, default 50 |
 | Tree entries | 5000 per response |
@@ -212,27 +233,32 @@ also when it has the same name as an old one. To detect another account, compare
 
 **Folder** (one item of `folders`, and the body of 201): `id` int, `name` string, `created_at` int,
 `file_count` int, `total_bytes` int, `missing_count` int, `last_backup_at` int, nullable. The 201
-response sends the counts as 0 and `last_backup_at` as `null`.
+response sends the counts as 0 and `last_backup_at` as `null`. `missing_count` counts missing files
+and missing dirs. `file_count` and `total_bytes` count files only.
 
 **Version**: `id` int, `version` int, `sha256` string, `size` int, `mtime_ms` int, `created_at` int,
 `restored_from_version_id` int, nullable, `device_name` string.
 
 **File**: `path` string, `missing_since` int, nullable, `current` (a version).
 
-**Tree entry** (one item of `entries`): `name` string, `type` (`dir` or `file`), `file` (a file).
-`file` is left out for a `dir` entry.
+**Dir** (one item of `dirs`): `path` string, `missing_since` int, nullable.
 
-**Tree, files, file and history lists**:
+**Tree entry** (one item of `entries`): `name` string, `type` (`dir` or `file`), `file` (a file).
+`file` is left out for a `dir` entry. A `dir` entry carries `missing_since` int when the server has
+labelled it missing; the field is left out otherwise.
+
+**Tree, dirs, files, file and history lists**:
 
 | Response | Fields |
 |----------|--------|
 | tree | `dir` string, `entries` (tree entries), `truncated` bool |
+| dirs | `dirs` (dirs), `next_after` string |
 | files | `files` (files), `next_after` string |
 | search | `files` (files) |
 | file | `file` (a file), `versions` (versions) |
 | history | `items` (history items) |
 
-`next_after` is the path of the last file of a full page. Send it as `after` to get the next page.
+`next_after` is the path of the last item of a full page. Send it as `after` to get the next page.
 It is `""` when the page is not full.
 
 **History item** (one item of `items`): `version_id` int, `folder_id` int, `folder_name` string,
@@ -241,13 +267,16 @@ It is `""` when the page is not full.
 
 **Upload result**: `version_id` int, `version` int, `created` bool, `in_bin` bool.
 
-**Scan entry** (one item of `entries` in the scan request): `path` string, `sha256` string,
-`size` int, `mtime_ms` int. `restored_from_version_id` int is optional and can be left out.
+**Scan entry** (one item of `entries` in the scan request): `path` string, `kind` string (optional;
+`""` or `"file"` for a file, `"dir"` for a directory), `sha256` string, `size` int, `mtime_ms` int.
+`restored_from_version_id` int is optional and can be left out. A dir entry carries only `path`;
+the other fields must be left out or empty.
 
-**Scan result** (one item of `results`): `path` string, `status` (`unchanged`, `linked` or
-`upload`), `in_bin` bool.
+**Scan result** (one item of `results`): `path` string, `status` (`unchanged`, `linked` or `upload`
+for files; `unchanged` or `created` for dirs), `in_bin` bool.
 
-**Missing** (the finish response): `{missing}`, an int count of the files that the scan marked.
+**Missing** (the finish response): `{missing}`, an int count of the files and dirs that the scan
+marked.
 
 **Trash result** (delete responses): `trash_id` int, `kind` (`file`, `version`, `folder` or `all`).
 
@@ -269,6 +298,8 @@ Errors are JSON: `{"error": "<message>"}`.
 | Status | Message | Meaning |
 |--------|---------|---------|
 | 400 | `invalid request body` | Body is not one valid JSON object of known fields, or the text is not valid |
+| 400 | `invalid dir entry` | A dir entry carries `sha256`, `size`, `mtime_ms` or `restored_from_version_id` |
+| 400 | `invalid kind` | Scan entry `kind` is not `""`, `"file"` or `"dir"` |
 | 400 | `checksum or size mismatch` | Upload body does not match its headers |
 | 400 | `confirm does not match` | A confirmation text is wrong |
 | 401 | `authentication required` | No valid session, or the session ended during a change |

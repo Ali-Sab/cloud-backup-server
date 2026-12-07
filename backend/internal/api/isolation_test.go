@@ -111,6 +111,7 @@ func (u *twoUsers) folderAttacks() map[string][]attack {
 		"DELETE " + base:           one("DELETE", fp(f, ""), `{"confirm_name":"`+u.aName+`"}`),
 		"GET " + base + "/tree":    {{method: "GET", target: fp(f, "/tree")}, {method: "GET", target: fp(f, "/tree", "dir", "docs")}},
 		"GET " + base + "/files":   one("GET", fp(f, "/files"), ""),
+		"GET " + base + "/dirs":    one("GET", fp(f, "/dirs"), ""),
 		"GET " + base + "/search":  one("GET", fp(f, "/search", "q", "report"), ""),
 		"GET " + base + "/file":    one("GET", fp(f, "/file", "path", sharedAt), ""),
 		"DELETE " + base + "/file": one("DELETE", fp(f, "/file", "path", sharedAt), ""),

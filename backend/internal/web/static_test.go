@@ -263,6 +263,21 @@ func TestAppJSNavigateReusesRouteForSameHash(t *testing.T) {
 	require.Regexp(t, `location\.hash === hash\)\s*\{\s*route\(\);\s*return;\s*\}`, block)
 }
 
+// TestAppJSTreeDirShowsMissingBadge pins the label on a missing directory in the tree,
+// after the missing_since guard and on the textContent sink that addText provides.
+func TestAppJSTreeDirShowsMissingBadge(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	dirBranch := appSection(t, src, "if (entry.type === 'dir') {", "} else {")
+
+	require.Contains(t, dirBranch, "entry.missing_since !== null")
+	require.Contains(t, dirBranch, "entry.missing_since !== undefined")
+	requireInOrder(t, dirBranch, "entry.missing_since !== undefined", "addText(row, 'missing', 'span', 'badge')")
+	require.NotRegexp(t, `innerHTML`, dirBranch, "the badge text is never HTML")
+
+	sink := appSection(t, src, "function addText(", "function clearView(")
+	require.Contains(t, sink, "node.textContent = text;")
+}
+
 func TestIndexHTMLIsStatic(t *testing.T) {
 	src := readStatic(t, "static/index.html")
 	require.Contains(t, src, `<script src="/backup/app.js" defer></script>`)

@@ -45,6 +45,7 @@ var sessionRoutes = []string{
 	"DELETE /backup/api/folders/{id}",
 	"GET /backup/api/folders/{id}/tree",
 	"GET /backup/api/folders/{id}/files",
+	"GET /backup/api/folders/{id}/dirs",
 	"GET /backup/api/folders/{id}/search",
 	"GET /backup/api/folders/{id}/file",
 	"DELETE /backup/api/folders/{id}/file",

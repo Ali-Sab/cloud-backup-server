@@ -218,6 +218,15 @@ const fileEntry = (name, extra) => ({
   name, relativePath: name, isDirectory: false, size: 0, modified: 0, ...extra,
 });
 
+const dirEntry = (name, extra) => ({ ...fileEntry(name), isDirectory: true, ...extra });
+
+const badge = (name, label) => rowFor(name).querySelector(`.backup-status[aria-label="${label}"]`);
+
+const backupRow = (modal) => {
+  const label = [...modal.querySelectorAll('dt')].find((dt) => text(dt) === 'Backup');
+  return label ? text(label.nextElementSibling) : null;
+};
+
 const entriesResponse = (entries, extra) => ok({ entries, complete: true, errors: [], ...extra });
 
 const statusesResponse = (statuses, cloudOnly = [], extra) => ok({
@@ -2279,8 +2288,6 @@ describe('per-file skip in the file browser', () => {
     return document.getElementById('file-context-menu');
   }
 
-  const badge = (name, label) => rowFor(name).querySelector(`.backup-status[aria-label="${label}"]`);
-
   test('K1: a new file offers Skip, and the reload shows the skipped state', async () => {
     const env = load({});
     let skipped = false;
@@ -2382,10 +2389,7 @@ describe('per-file skip in the file browser', () => {
     await openFiles(env);
 
     await click(rowFor('a.txt').querySelector('.file-info-btn'));
-    const modal = $('#metadata-modal');
-    const label = [...modal.querySelectorAll('dt')].find((dt) => text(dt) === 'Backup');
-    expect(label).toBeTruthy();
-    expect(text(label.nextElementSibling)).toBe('Skipped');
+    expect(backupRow($('#metadata-modal'))).toBe('Skipped');
   });
 
   test('K6: a skipped cloud-only row offers Include and Delete, and shows Skipped', async () => {
@@ -2450,6 +2454,65 @@ describe('per-file skip in the file browser', () => {
     const plainConfirm = window.confirm.mock.calls[0][0];
     expect(plainConfirm).toContain(NORMAL_DELETE_WARNING);
     expect(plainConfirm).not.toContain(SKIP_DELETE_WARNING);
+  });
+});
+
+describe('directories in the file browser', () => {
+  test('D0: a neverBackedUp directory row shows no status even when one exists', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('x', { neverBackedUp: true }),
+    ]));
+    // A status for the same path must not put a mark on an ignored directory.
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'x', status: 'done' }]));
+    await openFiles(env);
+
+    const row = rowFor('x');
+    expect(text(row)).toContain('📁');
+    expect(row.querySelector('.backup-status')).toBeNull();
+  });
+
+  test('D1: a done directory row shows a tick', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'photos', status: 'done' }]));
+    await openFiles(env);
+
+    const tick = badge('photos', 'Folder backed up');
+    expect(tick).toBeTruthy();
+    expect(text(tick)).toBe('✓');
+  });
+
+  test('D2: a directory without status shows the empty circle', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    const circle = badge('photos', 'Folder not backed up yet');
+    expect(circle).toBeTruthy();
+    expect(text(circle)).toBe('○');
+    expect(badge('photos', 'Folder backed up')).toBeNull();
+  });
+
+  test('D3: the metadata modal shows Backed up for a done directory', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'photos', status: 'done' }]));
+    await openFiles(env);
+
+    await click(rowFor('photos').querySelector('.file-info-btn'));
+    expect(backupRow($('#metadata-modal'))).toBe('Backed up ✓');
+  });
+
+  test('D4: the metadata modal shows Not backed up for a directory without status', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    await click(rowFor('photos').querySelector('.file-info-btn'));
+    expect(backupRow($('#metadata-modal'))).toBe('Not backed up');
   });
 });
 

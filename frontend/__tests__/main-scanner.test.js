@@ -125,11 +125,18 @@ describe('scanFolder', () => {
     fs.mkdirSync(path.join(root, 'empty'));
     const result = await scanFolder(root);
     expect(result).toMatchObject({ rootOk: true, complete: true, errors: [], skipped: [] });
-    expect(paths(result.entries)).toEqual(['B.txt', 'a.txt', 'a/a.txt', 'a/b/c.txt', 'z.txt']);
+    expect(paths(result.entries)).toEqual([
+      'B.txt', 'a', 'a.txt', 'a/a.txt', 'a/b', 'a/b/c.txt', 'empty', 'z.txt',
+    ]);
     for (const entry of result.entries) {
+      if (entry.kind === 'dir') {
+        expect(entry).toEqual({ path: entry.path, kind: 'dir' });
+        continue;
+      }
       const real = fs.statSync(path.join(root, entry.path), { bigint: true });
       expect(entry).toEqual({
-        path: entry.path, size: entry.path.length, mtimeMs: Number(real.mtimeMs), ino: real.ino.toString(),
+        path: entry.path, kind: 'file', size: entry.path.length,
+        mtimeMs: Number(real.mtimeMs), ino: real.ino.toString(),
       });
       expect(Number.isInteger(entry.mtimeMs)).toBe(true);
     }
@@ -139,7 +146,35 @@ describe('scanFolder', () => {
     const root = makeTmp();
     for (const rel of ['__proto__', 'constructor/toString']) write(root, rel, 'x');
     const result = await scanFolder(root);
-    expect(paths(result.entries)).toEqual(['__proto__', 'constructor/toString']);
+    expect(paths(result.entries)).toEqual(['__proto__', 'constructor', 'constructor/toString']);
+  });
+
+  test('D1: an empty directory is one dir entry and nothing else', async () => {
+    const root = makeTmp();
+    fs.mkdirSync(path.join(root, 'empty'));
+    const result = await scanFolder(root);
+    expect(result).toMatchObject({ rootOk: true, complete: true, errors: [], skipped: [] });
+    expect(result.entries).toEqual([{ path: 'empty', kind: 'dir' }]);
+  });
+
+  test('D1: nested empty directories are dir entries in path order', async () => {
+    const root = makeTmp();
+    fs.mkdirSync(path.join(root, 'a', 'b', 'c'), { recursive: true });
+    const result = await scanFolder(root);
+    expect(result.entries).toEqual([
+      { path: 'a', kind: 'dir' },
+      { path: 'a/b', kind: 'dir' },
+      { path: 'a/b/c', kind: 'dir' },
+    ]);
+  });
+
+  test('D1: a file entry carries kind file', async () => {
+    const root = makeTmp();
+    write(root, 'f.txt', 'abc');
+    const result = await scanFolder(root);
+    expect(result.entries).toEqual([
+      expect.objectContaining({ path: 'f.txt', kind: 'file', size: 3 }),
+    ]);
   });
 
   function expectBadRoot(result, code) {
@@ -198,14 +233,14 @@ describe('scanFolder', () => {
     expect(result.rootOk).toBe(true);
     expect(result.complete).toBe(false);
     expect(result.errors).toEqual([{ path: 'locked', code: 'EACCES' }]);
-    expect(paths(result.entries)).toEqual(['c', 'open/b']);
+    expect(paths(result.entries)).toEqual(['c', 'locked', 'open', 'open/b']);
   });
 
   test('S3: a failed opendir below the root makes the scan incomplete', async () => {
     const mem = memoryFs('/r', { '': [['sub', 'dir'], ['ok', 'file']] }, { failOpendir: { sub: 'EACCES' } });
     const result = await scanFolder('/r', { fs: mem.fs });
     expect(result).toMatchObject({ rootOk: true, complete: false, errors: [{ path: 'sub', code: 'EACCES' }] });
-    expect(paths(result.entries)).toEqual(['ok']);
+    expect(paths(result.entries)).toEqual(['ok', 'sub']);
   });
 
   testLinks('S4: links and a FIFO are skipped, not followed and not opened', async () => {
@@ -240,7 +275,7 @@ describe('scanFolder', () => {
     if (!onWindows) fs.symlinkSync(path.join(root, 'keep.txt'), path.join(root, '._link'));
     const result = await scanFolder(root);
     expect(result).toMatchObject({ complete: true, errors: [], skipped: [] });
-    expect(paths(result.entries)).toEqual(['keep.txt']);
+    expect(paths(result.entries)).toEqual(['d', 'keep.txt']);
   });
 
   (onWindows ? test.skip : test)('S6: a name the server refuses is skipped and the scan stays complete', async () => {
@@ -270,7 +305,7 @@ describe('scanFolder', () => {
       { path: 'dir\uFFFD', code: 'unsupported_name' },
       { path: 'sub/\uFFFDx', code: 'unsupported_name' },
     ]);
-    expect(paths(result.entries)).toEqual(['ok.txt', 'sub/fine']);
+    expect(paths(result.entries)).toEqual(['ok.txt', 'sub', 'sub/fine']);
     expect(mem.lstatCalls.sort()).toEqual(['ok.txt', 'sub', 'sub/fine']);
     expect(mem.opendirCalls.sort()).toEqual(['', 'sub']);
   });
@@ -293,7 +328,9 @@ describe('scanFolder', () => {
   test('S10: scan entries carry the ino from lstat, and null for zero', async () => {
     const mem = memoryFs('/r', { '': [['f', 'file']] });
     const result = await scanFolder('/r', { fs: mem.fs });
-    expect(result.entries).toEqual([{ path: 'f', size: 1, mtimeMs: 1600000000000, ino: '42' }]);
+    expect(result.entries).toEqual([
+      { path: 'f', kind: 'file', size: 1, mtimeMs: 1600000000000, ino: '42' },
+    ]);
     mem.fs.promises.lstat = async () => stats('file', { ino: 0n });
     const second = await scanFolder('/r', { fs: mem.fs });
     expect(second.entries[0].ino).toBeNull();

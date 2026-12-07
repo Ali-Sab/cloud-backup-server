@@ -114,7 +114,7 @@ describe('backupFolder', () => {
     expect(entries.url).toBe('/backup/api/folders/7/scans/500/entries');
     expect(h.server.of('finish')[0].url).toBe('/backup/api/folders/7/scans/500/finish');
     expect(h.server.of('finish')[0].body).toEqual({ complete: true });
-    expect(byPath(entries.body.entries)).toEqual(byPath([name, 'same.txt', 'linked.txt', 'dup.txt'].map((p) => {
+    expect(byPath(entries.body.entries.filter((e) => e.kind !== 'dir'))).toEqual(byPath([name, 'same.txt', 'linked.txt', 'dup.txt'].map((p) => {
       const content = read(h.root, p);
       return { path: p, sha256: sha256(content), size: content.length, mtime_ms: MTIME };
     })));
@@ -248,7 +248,7 @@ describe('backupFolder', () => {
     h.hashFile.mockClear();
     await expect(h.newEngine().backupFolder(ID)).resolves.toMatchObject({ state: 'done', unchanged: 2 });
     expect(h.hashFile).not.toHaveBeenCalled();
-    expect(h.server.of('entries')[1].body.entries.map((e) => e.sha256).sort())
+    expect(h.server.of('entries')[1].body.entries.filter((e) => e.kind !== 'dir').map((e) => e.sha256).sort())
       .toEqual([sha256('a'), sha256('b')].sort());
   });
 
@@ -287,7 +287,8 @@ describe('backupFolder', () => {
     const h = harnessWith({ constructor: 'c', 'd/toString': 't' });
     fs.writeFileSync(path.join(h.root, '__proto__'), 'p');
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'done', uploaded: 3, errors: [] });
-    expect(h.server.sentEntries().map((e) => e.path).sort()).toEqual(['__proto__', 'constructor', 'd/toString']);
+    expect(h.server.sentEntries().filter((e) => e.kind !== 'dir').map((e) => e.path).sort())
+      .toEqual(['__proto__', 'constructor', 'd/toString']);
     expect(Object.hasOwn(loadIndex(h.indexPath()).entries, '__proto__')).toBe(true);
     h.hashFile.mockClear();
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ unchanged: 3 });
@@ -1974,7 +1975,7 @@ describe('localStatus', () => {
     const pages = h.server.of('files');
     expect(pages.map((c) => c.query.get('after'))).toEqual(['', 'done.txt']);
     expect(pages.map((c) => c.query.get('limit'))).toEqual(['1000', '1000']);
-    expect(h.server.routes().filter((r) => r !== 'files')).toEqual([]);
+    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs')).toEqual([]);
   });
 
   test('L1: saves new hashes, keeps old entries and uses the index next time', async () => {
@@ -2110,9 +2111,142 @@ describe('localStatus', () => {
     for (const p of [...ignored, 'gone.txt']) h.server.addVersion(p, p);
     const result = await h.engine.localStatus(ID);
     expect(result.cloudOnly.map((f) => f.path)).toEqual(['gone.txt']);
-    expect(Object.keys(result.statuses)).toEqual([]);
+    if (onDisk) {
+      expect(result.statuses.d).toBe('new');
+      expect(Object.keys(result.statuses)).toEqual(['d']);
+    } else {
+      expect(Object.keys(result.statuses)).toEqual([]);
+    }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Directories in scans and backup status
+// ---------------------------------------------------------------------------
+
+describe('directories in backup and status', () => {
+  const mkdir = (h, rel) => fs.mkdirSync(path.join(h.root, ...rel.split('/')));
+
+  test('D1: an empty directory is sent alone, as a dir entry with no hash fields', async () => {
+    const h = makeHarness();
+    mkdir(h, 'd');
+    const summary = await h.engine.backupFolder(ID);
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(h.server.sentEntries()).toEqual([{ path: 'd', kind: 'dir' }]);
+    expect(summary).toMatchObject({ state: 'done', complete: true, dirsCreated: 1 });
+    expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+  });
+
+  test('D1: a dir-only folder has no folder_empty warning', async () => {
+    const h = makeHarness();
+    h.server.folderStats = { file_count: 3, missing_count: 0 };
+    mkdir(h, 'd');
+    const summary = await h.engine.backupFolder(ID);
+    expect(summary).toMatchObject({ state: 'done', complete: true });
+    expect(summary.warning).toBeUndefined();
+  });
+
+  test('D2: a known directory is unchanged on the next run', async () => {
+    const h = makeHarness();
+    mkdir(h, 'd');
+    expect((await h.engine.backupFolder(ID)).dirsCreated).toBe(1);
+    const second = await h.newEngine().backupFolder(ID);
+    expect(second.dirsCreated).toBe(0);
+    expect(h.server.sentEntries().filter((e) => e.kind === 'dir'))
+      .toEqual([{ path: 'd', kind: 'dir' }, { path: 'd', kind: 'dir' }]);
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('D3: localStatus marks a known directory done and an unknown one new', async () => {
+    const h = makeHarness();
+    mkdir(h, 'there');
+    mkdir(h, 'gone');
+    h.server.addDir('there');
+    const result = await h.engine.localStatus(ID);
+    expect(result.statuses.there).toBe('done');
+    expect(result.statuses.gone).toBe('new');
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('D4: localStatus reads dir pages with the same cursor', async () => {
+    const h = makeHarness();
+    mkdir(h, 'a');
+    mkdir(h, 'd');
+    for (const p of ['a', 'b', 'c', 'd']) h.server.addDir(p);
+    h.server.pageSize = 2;
+    const result = await h.engine.localStatus(ID);
+    // A full page always carries a cursor, so 4 dirs at 2 per page need three reads.
+    expect(h.server.of('dirs').map((c) => c.query.get('after'))).toEqual(['', 'b', 'd']);
+    expect(result.statuses.a).toBe('done');
+    expect(result.statuses.d).toBe('done');
+  });
+
+  test.each([
+    ['a repeated cursor', ['same', 'same']],
+    ['a cursor that is lower in byte order', ['\u{1F600}', '\uFF46']],
+  ])('D4: %s on the dir list gives server_unavailable and no further request', async (_label, cursors) => {
+    const h = makeHarness();
+    let n = 0;
+    h.server.on('dirs', () => reply(200, {
+      dirs: [{ path: 'p' + (n += 1), missing_since: null }],
+      next_after: cursors[Math.min(n - 1, cursors.length - 1)],
+    }));
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('server_unavailable'));
+    expect(h.server.of('dirs')).toHaveLength(2);
+  });
+
+  test.each([
+    ['a null body', () => reply(200, null)],
+    ['no next_after', () => reply(200, { dirs: [] })],
+    ['a missing_since that is a string', () => reply(200, { dirs: [{ path: 'd', missing_since: '2020' }], next_after: '' })],
+  ])('D4: a dir list that gives %s throws server_unavailable', async (_label, answer) => {
+    const h = makeHarness();
+    h.server.on('dirs', answer);
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('server_unavailable'));
+  });
+
+  test('D4: a 404 dir list for a deleted folder throws folder_deleted', async () => {
+    const h = makeHarness();
+    h.server.on('dirs', notFound).on('probe', notFound);
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('folder_deleted'));
+  });
+
+  test('D4: a 404 dir list for a folder that still exists is server_unavailable', async () => {
+    const h = makeHarness();
+    h.server.addDir('a');
+    h.server.on('dirs', notFound);
+    await expect(h.engine.localStatus(ID)).rejects.toMatchObject(engineError('server_unavailable'));
+    expect(h.server.of('probe')).toHaveLength(1);
+  });
+
+  test('D6: a dir-only run keeps no dir key in the index and keeps another pending restore', async () => {
+    const h = makeHarness();
+    mkdir(h, 'd');
+    const index = emptyIndex();
+    index.serverUrl = SERVER_URL;
+    index.root = h.root;
+    index.pendingRestore['other.txt'] = { versionId: 9, sha256: sha256('other') };
+    saveIndex(h.indexPath(), index);
+
+    await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'done', dirsCreated: 1 });
+
+    const saved = h.readIndex();
+    expect(Object.hasOwn(saved.entries, 'd')).toBe(false);
+    expect(Object.keys(saved.entries)).toEqual([]);
+    expect(saved.pendingRestore['other.txt']).toEqual({ versionId: 9, sha256: sha256('other') });
+  });
+
+  test('D5: an old server that refuses a dir entry stops the run incomplete', async () => {
+    const h = makeHarness();
+    mkdir(h, 'd');
+    h.server.on('entries', () => reply(400, { error: 'invalid dir entry' }));
+    const summary = await h.engine.backupFolder(ID);
+    expect(summary).toMatchObject({ state: 'server_unavailable', complete: false });
+    expect(h.server.of('entries')[0].body.entries).toEqual([{ path: 'd', kind: 'dir' }]);
+    expect(h.server.of('finish')).toHaveLength(0);
+  });
+});
+
 
 // ---------------------------------------------------------------------------
 // readServerPreview

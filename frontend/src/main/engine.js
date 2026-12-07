@@ -16,10 +16,11 @@ const {
 const { uploadAll, backupFileUnlocked } = require('./engine-upload');
 const { restoreUnlocked, download } = require('./engine-restore');
 
-const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload']);
+const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload', 'created']);
 
 /** @typedef {{state:'done'|'unavailable'|'not_linked'|'folder_deleted'|'folder_in_bin'|'signed_out'|'auth_unavailable'|'server_unavailable',
- *   complete:boolean, uploaded:number, linked:number, unchanged:number, missing:number, inBinReadded:number,
+ *   complete:boolean, uploaded:number, linked:number, unchanged:number, dirsCreated:number, missing:number,
+ *   inBinReadded:number,
  *   errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *   warning?:'folder_empty', retryAfterMs?:number}} BackupSummary */
 
@@ -36,8 +37,8 @@ function setState(run, err) {
 
 function newSummary() {
   return {
-    state: 'done', complete: false, uploaded: 0, linked: 0, unchanged: 0, missing: 0,
-    inBinReadded: 0, errors: [], skipped: [],
+    state: 'done', complete: false, uploaded: 0, linked: 0, unchanged: 0, dirsCreated: 0,
+    missing: 0, inBinReadded: 0, errors: [], skipped: [],
   };
 }
 
@@ -46,6 +47,11 @@ function baseEntry(h) {
 }
 
 // Clears any pending restore that does not match the sha that is sent.
+// A directory entry carries only its path and kind.
+function dirEntry(h) {
+  return { path: h.path, kind: 'dir' };
+}
+
 function entryBody(index, h) {
   const entry = baseEntry(h);
   const pending = index.pendingRestore[h.path];
@@ -89,6 +95,12 @@ function checkPublicPath(relPath) {
 function isFileItem(f) {
   return isPlainObject(f) && typeof f.path === 'string' && isPlainObject(f.current)
     && SHA256_HEX.test(f.current.sha256);
+}
+
+// A server dir item must have a path and a missing_since value (null while it is live).
+function isDirItem(d) {
+  return isPlainObject(d) && typeof d.path === 'string'
+    && (d.missing_since === null || typeof d.missing_since === 'number');
 }
 
 class BackupEngine {
@@ -386,15 +398,16 @@ class BackupEngine {
     }
   }
 
-  async _listAllFiles(id) {
+  // Reads every page of a paged list in path order.
+  async _listAll(id, segment, key, validate) {
     const all = [];
     let after = '';
     for (;;) {
       const body = await this._request(id, () => this.transport.json('GET',
-        this._url(id, `files?after=${encodeURIComponent(after)}&limit=1000`)), 200,
-      (b) => Boolean(b && Array.isArray(b.files) && typeof b.next_after === 'string'
-        && b.files.every(isFileItem)));
-      all.push(...body.files);
+        this._url(id, `${segment}?after=${encodeURIComponent(after)}&limit=1000`)), 200,
+      (b) => Boolean(b && Array.isArray(b[key]) && typeof b.next_after === 'string'
+        && b[key].every(validate)));
+      all.push(...body[key]);
       const next = body.next_after;
       if (next === '') return all;
       // The server sorts by UTF-8 bytes, so the cursor must move up in byte order. This also stops a loop.
@@ -403,6 +416,14 @@ class BackupEngine {
       }
       after = next;
     }
+  }
+
+  _listAllFiles(id) {
+    return this._listAll(id, 'files', 'files', isFileItem);
+  }
+
+  _listAllDirs(id) {
+    return this._listAll(id, 'dirs', 'dirs', isDirItem);
   }
 
   async _backupFolderUnlocked(id) {
@@ -466,6 +487,11 @@ class BackupEngine {
       if (c.error) {
         summary.errors.push({ path: e.path, code: c.error });
         run.complete = false;
+        continue;
+      }
+      // A directory is confined like a file but has no content to hash.
+      if (e.kind === 'dir') {
+        run.hashed.push(dirEntry(e));
         continue;
       }
       const old = index.entries[e.path];
@@ -555,7 +581,11 @@ class BackupEngine {
     for (let start = 0; start < all.length; start += BATCH_SIZE) {
       const batch = all.slice(start, start + BATCH_SIZE);
       // A held entry is exactly the server's own row: no restore marker is added.
-      const entries = batch.map((h) => (run.skip.has(h.path) ? baseEntry(h) : entryBody(index, h)));
+      // A directory entry carries only its path and kind.
+      const entries = batch.map((h) => {
+        if (h.kind === 'dir') return dirEntry(h);
+        return run.skip.has(h.path) ? baseEntry(h) : entryBody(index, h);
+      });
       const byPath = new Map(batch.map((h) => [h.path, h]));
       const url = this._url(id, `scans/${run.scanId}/entries`);
       this._checkLink(id, run.link);
@@ -566,6 +596,11 @@ class BackupEngine {
       for (const r of body.results) {
         if (run.skip.has(r.path)) continue;
         const h = byPath.get(r.path);
+        // A directory is never uploaded: count a newly created one and keep no restore marker.
+        if (h.kind === 'dir') {
+          if (r.status === 'created') summary.dirsCreated++;
+          continue;
+        }
         if (r.status === 'upload') {
           run.uploads.push({ h, inBin: r.in_bin });
           continue;
@@ -584,6 +619,8 @@ class BackupEngine {
   _saveFolderIndex(run) {
     const { index } = run;
     for (const h of run.hashed) {
+      // A directory has no sha, so it has no index entry.
+      if (h.kind === 'dir') continue;
       index.entries[h.path] = indexEntry(h, h.sha256);
     }
     // Only a complete, finished scan may drop entries. Otherwise a missing file may just be unscanned.
@@ -631,6 +668,9 @@ class BackupEngine {
 
     const remote = await this._listAllFiles(id);
     const serverBy = new Map(remote.map((f) => [f.path, f]));
+    const remoteDirs = await this._listAllDirs(id);
+    // A directory that is still live has a row with no missing_since.
+    const liveDirs = new Set(remoteDirs.filter((d) => d.missing_since === null).map((d) => d.path));
     const skip = this._skipSet(id);
     const index = this._indexFor(id, link);
     // Null prototype, so a file named like an Object property gets its own key.
@@ -640,6 +680,11 @@ class BackupEngine {
 
     for (const e of scan.entries) {
       if (skip.has(e.path)) continue;
+      // A directory has no content: it is done when the server has a live dir row.
+      if (e.kind === 'dir') {
+        statuses[e.path] = liveDirs.has(e.path) ? 'done' : 'new';
+        continue;
+      }
       const c = confine(link.root, e.path, { platform: this.platform });
       if (c.error) {
         complete = false;

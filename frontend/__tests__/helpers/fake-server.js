@@ -24,6 +24,7 @@ class FakeServer {
     this.calls = [];
     this.hooks = {};
     this.files = new Map(); // path -> versions, oldest first
+    this.dirs = []; // { path, missing_since }, in path order when read
     this.content = new Map(); // version id -> Buffer
     this.statusFor = new Map(); // path -> { status?, in_bin? }
     this.defaultStatus = null;
@@ -78,6 +79,11 @@ class FakeServer {
   current(filePath) {
     const versions = this.files.get(filePath);
     return versions ? versions[versions.length - 1] : undefined;
+  }
+
+  addDir(dirPath) {
+    this.dirs.push({ path: dirPath, missing_since: null });
+    return dirPath;
   }
 
   fileObject(filePath) {
@@ -144,6 +150,18 @@ class FakeServer {
           next_after: page.length === this.pageSize ? page[page.length - 1] : '',
         });
       }
+      case 'dirs': {
+        const after = Buffer.from(call.query.get('after') || '');
+        const all = this._dirObjects()
+          .filter((d) => Buffer.compare(Buffer.from(d.path), after) > 0)
+          .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+        const page = all.slice(0, this.pageSize);
+        return reply(200, {
+          dirs: page,
+          // The real route pages only by the page length, like /files.
+          next_after: page.length === this.pageSize ? page[page.length - 1].path : '',
+        });
+      }
       case 'content': {
         const data = this.content.get(Number(call.query.get('version_id')));
         if (!data) return notFound();
@@ -157,10 +175,24 @@ class FakeServer {
 
   _decide(entry) {
     const forced = this.statusFor.get(entry.path) || {};
+    if (entry.kind === 'dir') {
+      const seen = this._dirObjects().some((d) => d.path === entry.path);
+      if (!seen) this.addDir(entry.path);
+      return {
+        path: entry.path,
+        status: forced.status || (seen ? 'unchanged' : 'created'),
+        in_bin: false,
+      };
+    }
     const cur = this.current(entry.path);
     let status = forced.status || this.defaultStatus;
     if (!status) status = cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload';
     return { path: entry.path, status, in_bin: forced.in_bin || false };
+  }
+
+  /** The dirs list, as server objects. */
+  _dirObjects() {
+    return this.dirs.map((d) => ({ ...d }));
   }
 
   /** The rules that hold for every engine run. */
@@ -178,8 +210,13 @@ class FakeServer {
         expect(Object.keys(call.body)).toEqual(['entries']);
         expect(call.body.entries.length).toBeGreaterThan(0);
         for (const entry of call.body.entries) {
-          expect(Object.keys(entry)).toEqual(expect.arrayContaining(ENTRY_REQUIRED));
-          expect(Object.keys(entry).filter((k) => !ENTRY_ALLOWED.includes(k))).toEqual([]);
+          if (entry.kind === 'dir') {
+            // A dir entry carries only path and kind.
+            expect(Object.keys(entry).sort()).toEqual(['kind', 'path']);
+          } else {
+            expect(Object.keys(entry)).toEqual(expect.arrayContaining(ENTRY_REQUIRED));
+            expect(Object.keys(entry).filter((k) => !ENTRY_ALLOWED.includes(k))).toEqual([]);
+          }
         }
       }
     }
@@ -205,6 +242,7 @@ function classify(call, url) {
   else if (rest === 'file/content' && m === 'PUT' && !call.isDownload) route = 'upload';
   else if (rest === 'file/content' && m === 'GET' && call.isDownload) route = 'content';
   else if (rest === 'file' && m === 'GET') route = 'details';
+  else if (rest === 'dirs' && m === 'GET') route = 'dirs';
   else if (rest === 'files' && m === 'GET') route = url.searchParams.get('limit') === '1' ? 'probe' : 'files';
   return { route, folderId };
 }

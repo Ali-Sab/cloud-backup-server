@@ -107,7 +107,7 @@ function formatBackupStatusLabel(status) {
 
 /** One toast for a BackupSummary (the JSDoc typedef in src/main/engine.js).
  *  @param {{state:string, complete:boolean, uploaded:number, linked:number,
- *           unchanged:number, missing:number, inBinReadded:number,
+ *           unchanged:number, dirsCreated:number, missing:number, inBinReadded:number,
  *           errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *           warning?:string, retryAfterMs?:number}} summary
  *  @returns {{message:string, type:'success'|'error'|'info'}|null} */
@@ -145,6 +145,9 @@ function engineSummaryToast(summary) {
   const skipped = Array.isArray(s.skipped) ? s.skipped : [];
   const parts = [];
   if (s.uploaded > 0) parts.push(s.uploaded + ' uploaded');
+  if (s.dirsCreated > 0) {
+    parts.push(s.dirsCreated + (s.dirsCreated === 1 ? ' folder added' : ' folders added'));
+  }
   if (s.linked > 0) parts.push(s.linked + ' already on the server');
   if (s.unchanged > 0) parts.push(s.unchanged + ' unchanged');
   if (errors.length > 0) parts.push(errors.length + ' failed');
@@ -985,6 +988,27 @@ if (typeof module !== 'undefined') {
     }
   }
 
+  // One status mark in its fixed-width slot. Unknown statuses show as not backed up.
+  const STATUS_VIEWS = {
+    skipped: { mark: '⊘', className: 'skipped', label: 'Skipped' },
+    done: { mark: '✓', className: 'done', label: 'Backed up' },
+    outdated: { mark: '↑', className: 'outdated', label: 'Local file has changed — backup outdated' },
+    new: { mark: '○', className: 'local-only', label: 'Not backed up' },
+  };
+
+  function buildStatusSlot(status, opts = {}) {
+    const view = STATUS_VIEWS[status] || STATUS_VIEWS.new;
+    const statusEl = make('span', view.mark, {
+      class: 'backup-status ' + view.className,
+      'aria-label': opts.label || view.label,
+    });
+    const slot = make('button', undefined, {
+      class: 'icon-slot', type: 'button', tabindex: '-1',
+    });
+    slot.appendChild(statusEl);
+    return slot;
+  }
+
   function buildDirectoryRow(name, entry, node, relPath) {
     const isOpen = expandedPaths.has(relPath);
     const li = make('li', undefined, { class: 'file-item is-dir' });
@@ -1002,6 +1026,13 @@ if (typeof module !== 'undefined') {
     li.appendChild(nameEl);
 
     if (entry) {
+      // An ignored name (such as .git) is never backed up, so it gets no status slot.
+      if (entry.link !== true && entry.neverBackedUp !== true) {
+        const done = uploadStatus.get(relPath) === 'done';
+        li.appendChild(buildStatusSlot(done ? 'done' : 'new', {
+          label: done ? 'Folder backed up' : 'Folder not backed up yet',
+        }));
+      }
       const infoBtn = buildInfoButton(entry);
       infoBtn.style.marginLeft = 'auto';
       li.appendChild(infoBtn);
@@ -1085,29 +1116,7 @@ if (typeof module !== 'undefined') {
       delBtn.addEventListener('click', function () { deleteCloudBackup(relPath); });
       li.appendChild(delBtn);
     } else if (!isLink) {
-      const statusEl = make('span');
-      if (skipped) {
-        statusEl.className = 'backup-status skipped';
-        statusEl.textContent = '⊘';
-        statusEl.setAttribute('aria-label', 'Skipped');
-      } else if (status === 'done') {
-        statusEl.className = 'backup-status done';
-        statusEl.textContent = '✓';
-        statusEl.setAttribute('aria-label', 'Backed up');
-      } else if (status === 'outdated') {
-        statusEl.className = 'backup-status outdated';
-        statusEl.textContent = '↑';
-        statusEl.setAttribute('aria-label', 'Local file has changed — backup outdated');
-      } else {
-        statusEl.className = 'backup-status local-only';
-        statusEl.textContent = '○';
-        statusEl.setAttribute('aria-label', 'Not backed up');
-      }
-      const slot = make('button', undefined, {
-        class: 'icon-slot', type: 'button', tabindex: '-1',
-      });
-      slot.appendChild(statusEl);
-      li.appendChild(slot);
+      li.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
 
       if (!neverBackedUp) {
         const archiveBtn = make('button', '☁', {
@@ -1388,7 +1397,9 @@ if (typeof module !== 'undefined') {
     if (entry.modified) rows.push(['Modified', formatDate(entry.modified)]);
     if (entry.created && entry.created > 0) rows.push(['Created', formatDate(entry.created)]);
 
-    if (!entry.isDirectory) {
+    if (entry.isDirectory) {
+      rows.push(['Backup', formatBackupStatusLabel(uploadStatus.get(entry.relativePath))]);
+    } else {
       if (skippedFiles.has(entry.relativePath)) rows.push(['Backup', 'Skipped']);
       else if (entry.isCloudOnly) rows.push(['Backup', 'Cloud only — not present locally']);
       else if (entry.neverBackedUp) rows.push(['Backup', 'Not backed up']);

@@ -42,8 +42,11 @@ async function listNames(fs, absDir) {
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
 /**
+ * Every entry carries a kind: a file has its stat fields, a directory has only its path.
+ * A directory is still queued for descent, so its children are listed too.
  * @returns {Promise<{rootOk:boolean, complete:boolean,
- *   entries:{path:string,size:number,mtimeMs:number,ino:string|null}[],
+ *   entries:({path:string,kind:'file',size:number,mtimeMs:number,ino:string|null}
+ *     |{path:string,kind:'dir'})[],
  *   errors:{path:string,code:string}[],
  *   skipped:{path:string,reason:'symlink'|'unsupported_name'|'special'}[]}>}
  */
@@ -110,9 +113,10 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
         continue;
       }
       if (st.kind === 'dir') {
+        entries.push({ path: rel, kind: 'dir' });
         queue.push({ abs: absChild, rel });
       } else {
-        entries.push({ path: rel, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino });
+        entries.push({ path: rel, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino });
       }
     }
   }

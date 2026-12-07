@@ -60,6 +60,23 @@ describe('engineSummaryToast', () => {
       .toEqual({ message: 'Backup: 2 uploaded', type: 'success' });
   });
 
+  test('done with only created folders says how many folders were added', () => {
+    expect(engineSummaryToast(summary({ dirsCreated: 2 })))
+      .toEqual({ message: 'Backup: 2 folders added', type: 'success' });
+  });
+
+  test('done with one created folder uses the singular', () => {
+    expect(engineSummaryToast(summary({ dirsCreated: 1 })))
+      .toEqual({ message: 'Backup: 1 folder added', type: 'success' });
+  });
+
+  test('done lists added folders with the other counts', () => {
+    const result = engineSummaryToast(summary({ uploaded: 1, dirsCreated: 2 }));
+    expect(result.message).toContain('1 uploaded');
+    expect(result.message).toContain('2 folders added');
+    expect(result.type).toBe('success');
+  });
+
   test('done with an error says how many failed, type error', () => {
     const result = engineSummaryToast(summary({ errors: [{ path: 'a', code: 'read_failed' }] }));
     expect(result.message).toBe('Backup: 1 failed');

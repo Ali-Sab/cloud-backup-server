@@ -86,7 +86,44 @@
     setTimeout(dismiss, durationMs);
   }
 
-  const UI = { toast };
+  const UI = { toast, splitIconLabel, splitIconLabels };
+
+  // A label such as "↑ Backup" or "☁  Move to Cloud Only" starts with a symbol
+  // and a space. Inline symbols sit on the text baseline, so they look low next
+  // to the words. Split the symbol into its own span; CSS then centres the two
+  // parts on one line. The space between them is kept as text, so the button's
+  // textContent does not change.
+  const ICON_LABEL = /^([^\p{L}\p{N}\s]+)\s+(.+)$/u;
+
+  function splitIconLabel(btn) {
+    if (!btn || btn.nodeName !== 'BUTTON') return btn;
+    if (btn.querySelector('.btn-icon')) return btn;
+    const node = btn.firstChild;
+    if (!node || node.nodeType !== 3) return btn;
+    const match = ICON_LABEL.exec(node.textContent);
+    if (!match) return btn;
+
+    const icon = document.createElement('span');
+    icon.className = 'btn-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = match[1];
+
+    const label = document.createElement('span');
+    label.className = 'btn-label';
+    label.textContent = match[2];
+
+    btn.textContent = '';
+    btn.appendChild(icon);
+    btn.appendChild(document.createTextNode(' '));
+    btn.appendChild(label);
+    return btn;
+  }
+
+  /** Splits every icon label under root. For markup built with innerHTML. */
+  function splitIconLabels(root) {
+    if (!root) return;
+    for (const btn of root.querySelectorAll('button')) splitIconLabel(btn);
+  }
 
   if (typeof module !== 'undefined') {
     module.exports = { UI };

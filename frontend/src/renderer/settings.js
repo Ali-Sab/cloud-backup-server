@@ -107,6 +107,9 @@
         </section>
       </div>
     `;
+    if (window.UI && typeof window.UI.splitIconLabels === 'function') {
+      window.UI.splitIconLabels(el);
+    }
 
     document.getElementById('settings-close-btn').addEventListener('click', hide);
     document.getElementById('theme-dark-btn').addEventListener('click', function () { applyTheme('dark'); });

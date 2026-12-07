@@ -276,6 +276,25 @@ button[type="button"]:hover {
   color: #fff;
 }
 
+/* ---- Icon and label in one button ----
+   A symbol inside a text label sits on the text baseline, which looks low next
+   to the words. splitIconLabel() gives the symbol its own span; these rules
+   put both parts on one centred line. */
+button:has(> .btn-icon) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.btn-label { display: inline-block; }
+
 /* ---- Error text ---- */
 .form-error {
   color: var(--color-error);

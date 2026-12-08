@@ -107,7 +107,7 @@
     ul.textContent = '';
     const widths = [55, 70, 60, 80, 50, 65, 72, 45];
     for (let i = 0; i < 8; i++) {
-      const li = make('li', undefined, { class: 'history-item skeleton-row' });
+      const li = make('li', undefined, { class: 'history-item skeleton-row list-row grid-span' });
       li.appendChild(make('span', undefined, { class: 'skeleton skeleton-icon' }));
       const line = make('span', undefined, { class: 'skeleton skeleton-line' });
       line.style.maxWidth = widths[i] + '%';
@@ -172,7 +172,8 @@
       if (moreWrap) moreWrap.classList.toggle('hidden', !_hasMore);
     } catch (e) {
       if (reset) ul.textContent = '';
-      const err = make('li', 'Could not load activity: ' + e.message, { class: 'history-empty' });
+      const err = make('li', 'Could not load activity: ' + e.message,
+        { class: 'history-empty list-row grid-span' });
       ul.appendChild(err);
     } finally {
       _loading = false;
@@ -180,7 +181,7 @@
   }
 
   function _buildEmptyState() {
-    const empty = make('li', undefined, { class: 'history-empty' });
+    const empty = make('li', undefined, { class: 'history-empty list-row grid-span' });
     const wrap = make('div', undefined, { class: 'empty-state empty-state--compact' });
     wrap.appendChild(make('div', '📋', { class: 'empty-state-icon' }));
     wrap.appendChild(make('h3', 'No backup activity yet', { class: 'empty-state-title' }));
@@ -192,7 +193,7 @@
   // ---- Row builder ------------------------------------------------------------
 
   function _buildRow(item) {
-    const li = make('li', undefined, { class: 'history-item' });
+    const li = make('li', undefined, { class: 'history-item list-row' });
     const parts = item.path.split('/');
 
     const icon = make('span', _fileIcon(parts[parts.length - 1]), { class: 'history-item-icon' });
@@ -207,8 +208,6 @@
 
     body.appendChild(name);
     body.appendChild(path);
-
-    const meta = make('div', undefined, { class: 'history-item-meta' });
 
     const time = make('span', undefined, { class: 'history-item-time' });
     const ts = new Date(item.created_at);
@@ -227,18 +226,16 @@
       ? 'This version was created by restoring a previous version'
       : 'Backup version ' + item.version);
 
-    meta.appendChild(time);
-    meta.appendChild(size);
-    meta.appendChild(ver);
+    li.appendChild(icon);
+    li.appendChild(body);
+    li.appendChild(time);
+    li.appendChild(size);
+    li.appendChild(ver);
     if (item.device_name) {
-      meta.appendChild(make('span', item.device_name, {
+      li.appendChild(make('span', item.device_name, {
         class: 'history-item-device', title: 'Device that made this backup',
       }));
     }
-
-    li.appendChild(icon);
-    li.appendChild(body);
-    li.appendChild(meta);
     return li;
   }
 

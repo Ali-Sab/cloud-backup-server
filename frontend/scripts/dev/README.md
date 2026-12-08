@@ -38,6 +38,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 `run` executes them in order and prints each `eval` result.
 
 - `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
+- `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
 
 ## What the fake server holds
 

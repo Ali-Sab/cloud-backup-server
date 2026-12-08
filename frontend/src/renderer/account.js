@@ -67,7 +67,7 @@
 
     const ul = make('ul', undefined, { class: 'device-list' });
     for (const d of devices) {
-      const li = make('li', undefined, { class: 'device-item' });
+      const li = make('li', undefined, { class: 'device-item list-row' });
       li.appendChild(make('span', d.device_name, { class: 'device-name' }));
       if (d.current) {
         li.appendChild(make('span', 'This device', { class: 'device-current' }));

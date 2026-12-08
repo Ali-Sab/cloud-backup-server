@@ -18,6 +18,34 @@ const SCRIPTS = [
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
 const allSources = () => SCRIPTS.map(sourceOf).join('\n');
 
+const childClasses = (row) => [...row.children].map((el) => el.className);
+
+// Every `@media (max-width: 600px)` block in the stylesheet, braces balanced,
+// with its start offset. There are two such blocks, and one holds both the
+// activity and device rules, so tests select a block by the selectors it
+// contains.
+function mediaBlocksOf(css) {
+  const blocks = [];
+  const re = /@media\s*\(\s*max-width\s*:\s*600px\s*\)\s*\{/g;
+  let m;
+  while ((m = re.exec(css))) {
+    const open = css.indexOf('{', m.index);
+    let depth = 0;
+    for (let i = open; i < css.length; i++) {
+      if (css[i] === '{') depth++;
+      else if (css[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          blocks.push({ start: m.index, body: css.slice(open + 1, i) });
+          re.lastIndex = i;
+          break;
+        }
+      }
+    }
+  }
+  return blocks;
+}
+
 const SERVER = 'https://backup.example';
 const XSS = '<img src=x onerror=1>';
 const PANELS = ['dashboard', 'file-browser', 'history', 'account', 'settings'];
@@ -2411,8 +2439,6 @@ describe('version history subgrid', () => {
     return badge && badge.closest('li');
   };
 
-  const childClasses = (row) => [...row.children].map((el) => el.className);
-
   const messageRow = (modal, label) => [...modal.querySelectorAll('.backup-history-list li')]
     .find((li) => text(li) === label);
 
@@ -2541,23 +2567,6 @@ describe('file tree subgrid', () => {
     expect(el.classList.contains('grid-span')).toBe(true);
   };
 
-  // The body of the `@media (max-width: 600px)` block, with nested braces.
-  function mediaBlock(css) {
-    const at = css.search(/@media\s*\(\s*max-width\s*:\s*600px\s*\)/);
-    if (at === -1) return null;
-    const open = css.indexOf('{', at);
-    if (open === -1) return null;
-    let depth = 0;
-    for (let i = open; i < css.length; i++) {
-      if (css[i] === '{') depth++;
-      else if (css[i] === '}') {
-        depth--;
-        if (depth === 0) return css.slice(open + 1, i);
-      }
-    }
-    return null;
-  }
-
   test('S1: every row is a direct list/tree child and carries list-row', async () => {
     const env = load({});
     env.bridge.readDirectory.mockResolvedValue(nestedEntries());
@@ -2679,8 +2688,9 @@ describe('file tree subgrid', () => {
     expect(styles).toMatch(/\.file-item\s*>\s*\.file-meta[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
     expect(styles).toMatch(/\.file-item\s*>\s*\.file-actions[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
 
-    const block = mediaBlock(styles);
-    expect(block).toBeTruthy();
+    const found = mediaBlocksOf(styles).find((b) => b.body.includes('.file-item'));
+    expect(found).toBeTruthy();
+    const block = found.body;
     // Exactly three tracks: the trailing auto tracks drop out when stacked.
     expect(block).toMatch(
       /\.file-list\s*\{[^}]*grid-template-columns\s*:\s*20px\s+20px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s*[;}]/,
@@ -2692,7 +2702,7 @@ describe('file tree subgrid', () => {
 
     // The media rule and the base pins are both 0,2,0, so source order decides:
     // the narrow-screen block must come after the base pins it overrides.
-    const mediaAt = styles.search(/@media\s*\(\s*max-width\s*:\s*600px\s*\)/);
+    const mediaAt = found.start;
     const metaPinAt = styles.search(/\.file-item\s*>\s*\.file-meta[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
     const actionsPinAt = styles.search(
       /\.file-item\s*>\s*\.file-actions[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/,
@@ -3374,5 +3384,271 @@ describe('icon stylesheet contract', () => {
     expect(styles).toMatch(/\.icon\s*\{[^}]*display\s*:\s*block/);
     expect(styles).toMatch(/\.icon-btn\s*\{[^}]*align-items\s*:\s*center/);
     expect(styles).toMatch(/\.icon-btn\s*\{[^}]*justify-content\s*:\s*center/);
+  });
+});
+
+describe('activity subgrid', () => {
+  const activityItem = (i, extra) => ({
+    path: 'docs/file-' + i + '.txt',
+    folder_name: 'Docs',
+    created_at: 1700000000000,
+    size: 2048,
+    version: 2,
+    version_id: 1000 - i,
+    device_name: 'PC',
+    restored_from_version_id: null,
+    ...extra,
+  });
+
+  const PINNED = [
+    'history-item-icon', 'history-item-body', 'history-item-time',
+    'history-item-size', 'history-item-version', 'history-item-device',
+  ];
+
+  async function openActivity(items) {
+    const env = load({});
+    env.routes['GET /backup/api/history?limit=50'] = () => http(200, { items });
+    window.History.show();
+    await settle();
+    return env;
+  }
+
+  test('A1: a row flattens its cells to direct children and drops the meta wrapper', async () => {
+    await openActivity([activityItem(0), activityItem(1, { device_name: null })]);
+    const rows = [...document.querySelectorAll('#history-list .history-item')];
+    expect(rows).toHaveLength(2);
+
+    expect(childClasses(rows[0])).toEqual([
+      'history-item-icon', 'history-item-body', 'history-item-time',
+      'history-item-size', 'history-item-version', 'history-item-device',
+    ]);
+    // The device cell is optional; the other five are not.
+    expect(childClasses(rows[1])).toEqual([
+      'history-item-icon', 'history-item-body', 'history-item-time',
+      'history-item-size', 'history-item-version',
+    ]);
+
+    for (const row of rows) {
+      for (const cls of childClasses(row)) expect(PINNED).toContain(cls);
+    }
+    expect(document.querySelector('.history-item-meta')).toBeNull();
+  });
+
+  test('A2: an activity row carries list-row only', async () => {
+    await openActivity([activityItem(0)]);
+    const row = $('#history-list .history-item');
+    expect(row).toBeTruthy();
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(false);
+  });
+
+  test('A3: skeleton rows are spanning list rows', async () => {
+    load({});
+    window.History.show();
+    const rows = [...document.querySelectorAll('#history-list .skeleton-row')];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.classList.contains('list-row')).toBe(true);
+      expect(row.classList.contains('grid-span')).toBe(true);
+    }
+    await settle(); // let the answered load replace the skeletons
+    expect(document.querySelectorAll('#history-list .skeleton-row')).toHaveLength(0);
+  });
+
+  test('A4: the empty-state row is a spanning list row', async () => {
+    await openActivity([]);
+    const row = $('#history-list .history-empty');
+    expect(row).toBeTruthy();
+    expect(text(row)).toContain('No backup activity yet');
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(true);
+  });
+
+  test('A5: the failed-load row is a spanning list row', async () => {
+    const env = load({});
+    env.routes['GET /backup/api/history?limit=50'] = () => http(500, null);
+    window.History.show();
+    await settle();
+    const row = $('#history-list .history-empty');
+    expect(row).toBeTruthy();
+    expect(text(row)).toContain('Could not load activity');
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(true);
+  });
+
+  test('A5b: clicking the time cell toggles relative and absolute text', async () => {
+    const createdAt = Date.now() - 5 * 60 * 1000;
+    await openActivity([activityItem(0, { created_at: createdAt })]);
+    const time = $('#history-list .history-item-time');
+    expect(time).toBeTruthy();
+
+    const relative = time.textContent;
+    expect(relative).toMatch(/ago$/);
+
+    await click(time);
+    expect(time.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(time.textContent).not.toBe(relative);
+
+    // A second click returns to the relative form, so the toggle is not one-way.
+    await click(time);
+    expect(time.textContent).toBe(relative);
+  });
+
+  test('A6: the stylesheet declares the tracks, the six pinned cells and the top-aligned rows', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.history-list\s*\{[^}]*display\s*:\s*grid/);
+    expect(styles).toMatch(
+      /\.history-list\s*\{[^}]*grid-template-columns\s*:[^;}]*24px[^;}]*minmax\(\s*0\s*,\s*1fr\s*\)/,
+    );
+    expect(styles).toMatch(/\.history-list\s*\{[^}]*align-content\s*:\s*start/);
+
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-icon[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-body[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-time[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-size[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-version[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
+    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-device[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*6/);
+  });
+
+  test('A7: the 600 px block stacks the cells under the body with full combinators', () => {
+    const styles = sourceOf('styles.css');
+    const found = mediaBlocksOf(styles).find((b) => b.body.includes('.history-item'));
+    expect(found).toBeTruthy();
+    const block = found.body;
+    // Exactly two tracks: the trailing auto tracks drop out when stacked, so
+    // any extra track would add a gap and pull the end-aligned cells in.
+    expect(block).toMatch(
+      /\.history-list\s*\{[^}]*grid-template-columns\s*:\s*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s*[;}]/,
+    );
+    const stackedRows = {};
+    for (const cell of ['time', 'size', 'version', 'device']) {
+      const rule = new RegExp(
+        '\\.history-item\\s*>\\s*\\.history-item-' + cell + '[^{]*\\{[^}]*grid-area\\s*:\\s*(\\d+)\\s*/\\s*2',
+      );
+      const match = block.match(rule);
+      expect(match).toBeTruthy();
+      stackedRows[cell] = Number(match[1]);
+      expect(block).toMatch(
+        new RegExp(
+          '\\.history-item\\s*>\\s*\\.history-item-' + cell + '[^{]*\\{[^}]*justify-self\\s*:\\s*end',
+        ),
+      );
+    }
+
+    // LOGIC-3: `\d+ / 2` also matched row 1, which keeps the cell beside the
+    // body and on top of it. Each stacked cell must take its own row, and none
+    // may stay in row 1.
+    const rows = Object.values(stackedRows);
+    expect(rows).not.toContain(1);
+    expect(new Set(rows).size).toBe(rows.length);
+
+    // Source order decides between equal-specificity rules: the narrow block
+    // must come after the base tracks it overrides.
+    const baseAt = styles.search(/\.history-list\s*\{[^}]*grid-template-columns/);
+    expect(baseAt).toBeGreaterThanOrEqual(0);
+    expect(found.start).toBeGreaterThan(baseAt);
+  });
+
+  test('A8: the shared tracks replaced the old fixed cell widths', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).not.toMatch(/\.history-item-time\s*\{[^}]*min-width/);
+    expect(styles).not.toMatch(/\.history-item-size\s*\{[^}]*min-width/);
+    expect(styles).not.toMatch(/\.history-item-device\s*\{[^}]*min-width/);
+    expect(styles).not.toMatch(/\.history-item-meta/);
+  });
+
+  test('A9: the :is rule sets muted typography on time, size and device, and hover lifts the time', () => {
+    const styles = sourceOf('styles.css');
+    const match = styles.match(
+      /\.history-item\s*>\s*:is\(([^)]*)\)\s*\{([^}]*)\}/,
+    );
+    expect(match).toBeTruthy();
+    const [, selectors, body] = match;
+    for (const cls of ['history-item-time', 'history-item-size', 'history-item-device']) {
+      expect(selectors).toContain('.' + cls);
+    }
+    expect(body).toMatch(/font-size\s*:\s*0\.78rem/);
+    expect(body).toMatch(/color\s*:\s*var\(--color-muted\)/);
+
+    const hoverMatch = styles.match(
+      /\.history-item-time\s*:\s*hover\s*\{[^}]*color\s*:\s*var\(--color-text\)[^}]*\}/,
+    );
+    expect(hoverMatch).toBeTruthy();
+
+    // The :is and :hover selectors are both 0,2,0, so source order decides:
+    // the hover rule must come after the muted rule it overrides.
+    const isRule = match[0];
+    const hoverRule = hoverMatch[0];
+    expect(styles.indexOf(hoverRule)).toBeGreaterThan(styles.indexOf(isRule));
+  });
+});
+
+describe('device list subgrid', () => {
+  async function openDevices() {
+    const env = await signedIn();
+    await openAccount();
+    return env;
+  }
+
+  test('D1: both rows carry list-row and the pinned children', async () => {
+    await openDevices();
+    const rows = [...account().querySelectorAll('.device-item')];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.tagName).toBe('LI');
+      expect(row.classList.contains('list-row')).toBe(true);
+    }
+
+    const current = rows.find((row) => row.querySelector('.device-current'));
+    const other = rows.find((row) => !row.querySelector('.device-current'));
+    expect(current).toBeTruthy();
+    expect(other).toBeTruthy();
+
+    expect(childClasses(current)).toEqual(['device-name', 'device-current', 'device-meta']);
+    expect(childClasses(other)).toEqual(['device-name', 'device-meta', 'btn-secondary']);
+
+    // Across the two rows all four pinned slots appear.
+    const seen = new Set([...childClasses(current), ...childClasses(other)]);
+    expect([...seen].sort()).toEqual(
+      ['btn-secondary', 'device-current', 'device-meta', 'device-name'],
+    );
+    // The non-current row keeps its Revoke button in the trailing slot.
+    expect(other.querySelector('.btn-secondary')).toBeTruthy();
+  });
+
+  test('D2: the stylesheet declares the tracks and the four pinned cells', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.device-list\s*\{[^}]*display\s*:\s*grid/);
+    expect(styles).toMatch(
+      /\.device-list\s*\{[^}]*grid-template-columns\s*:[^;}]*minmax\(\s*0\s*,\s*1fr\s*\)[^;}]*auto/,
+    );
+
+    expect(styles).toMatch(/\.device-item\s*>\s*\.device-name[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(styles).toMatch(/\.device-item\s*>\s*\.device-current[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
+    expect(styles).toMatch(/\.device-item\s*>\s*\.device-meta[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
+    expect(styles).toMatch(/\.device-item\s*>\s*\.btn-secondary[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+  });
+
+  test('D3: the 600 px block puts meta and Revoke on row 2', () => {
+    const styles = sourceOf('styles.css');
+    const found = mediaBlocksOf(styles).find((b) => b.body.includes('.device-item'));
+    expect(found).toBeTruthy();
+    const block = found.body;
+    // Exactly two tracks: the trailing auto tracks drop out when stacked, so
+    // any extra track would add a gap and pull the end-aligned cells in.
+    expect(block).toMatch(
+      /\.device-list\s*\{[^}]*grid-template-columns\s*:\s*minmax\(\s*0\s*,\s*1fr\s*\)\s+auto\s*[;}]/,
+    );
+    // Accept both the short `2 / 1` and the explicit four-value `2 / 1 / 3 / 2`.
+    expect(block).toMatch(
+      /\.device-item\s*>\s*\.device-meta[^{]*\{[^}]*grid-area\s*:\s*2\s*\/\s*1(?:\s*\/\s*\d+\s*\/\s*\d+)?\s*[;}]/,
+    );
+    expect(block).toMatch(
+      /\.device-item\s*>\s*\.btn-secondary[^{]*\{[^}]*grid-area\s*:\s*2\s*\/\s*2(?:\s*\/\s*\d+\s*\/\s*\d+)?\s*[;}]/,
+    );
+
+    const baseAt = styles.search(/\.device-list\s*\{[^}]*grid-template-columns/);
+    expect(baseAt).toBeGreaterThanOrEqual(0);
+    expect(found.start).toBeGreaterThan(baseAt);
   });
 });

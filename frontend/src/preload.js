@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelSignIn: invoke('auth:cancel-sign-in', 0),
   signOut: invoke('auth:sign-out', 0),
   apiRequest: invoke('api:request', 1),
+  setSettings: invoke('settings:set', 1),
   selectDirectory: invoke('folders:select-directory', 0),
   linkFolder: invoke('folders:link', 2),
   unlinkFolder: invoke('folders:unlink', 1),

@@ -10,8 +10,14 @@
 (function () {
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('DOMContentLoaded', function () {
-      window.Auth.checkSession();
+    document.addEventListener('DOMContentLoaded', async function () {
+      // The setting must be migrated before the first session check can start a backup.
+      try {
+        await window.Settings.migrateAutoBackup();
+      } finally {
+        // A failed migration must not leave the window blank.
+        window.Auth.checkSession();
+      }
     });
   }
 

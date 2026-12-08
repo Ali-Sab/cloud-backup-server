@@ -200,7 +200,6 @@ async function runFlow(flow) {
     const t = new SmokeClient({
       root, cdp, apiBaseUrl: harness.apiBaseUrl,
     });
-    if (!await t.disableAutoBackup()) t.fail('could not disable auto-backup');
     await withTimeout(flow.run(t), flow.timeoutMs || 120000, flow.name, () => t.cancel());
     return { pass: true, durationMs: Date.now() - started };
   } catch (err) {

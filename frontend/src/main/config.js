@@ -8,7 +8,7 @@ const { isUploadablePath } = require('./paths');
 /**
  * @typedef {{serverUrl:string|null, account:{id:string, name:string}|null,
  *   folders:Object<string,{localPath:string, skipped?:string[]}>,
- *   autoBackup:boolean, startAtLogin:boolean}} AppConfig
+ *   autoBackup:boolean, autoBackupMigrated:boolean, startAtLogin:boolean}} AppConfig
  */
 // The server's account ID: 32 lowercase hex characters.
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
@@ -18,6 +18,7 @@ const DEFAULT_CONFIG = Object.freeze({
   account: null,
   folders: Object.freeze({}),
   autoBackup: true,
+  autoBackupMigrated: false,
   startAtLogin: false,
 });
 
@@ -97,6 +98,7 @@ function loadConfig(filePath) {
   }
 
   if (typeof raw.autoBackup === 'boolean') cfg.autoBackup = raw.autoBackup;
+  if (typeof raw.autoBackupMigrated === 'boolean') cfg.autoBackupMigrated = raw.autoBackupMigrated;
   if (typeof raw.startAtLogin === 'boolean') cfg.startAtLogin = raw.startAtLogin;
   return cfg;
 }

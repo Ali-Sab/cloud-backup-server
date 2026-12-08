@@ -71,21 +71,6 @@ class SmokeClient {
     await this.eval('window.confirm = () => true; true');
   }
 
-  /**
-   * Turns auto-backup off for this flow. Returns whether the write took, so a
-   * flow cannot pass while an auto-backup changes the state under it.
-   */
-  async disableAutoBackup() {
-    return this.eval(`(() => {
-      try {
-        localStorage.setItem('settings_auto_backup', 'false');
-        return localStorage.getItem('settings_auto_backup') === 'false';
-      } catch {
-        return false;
-      }
-    })()`);
-  }
-
   /** Resolves <root>/files/<relPath>, refusing `..` or an absolute path. */
   filesPath(relPath) {
     if (path.isAbsolute(relPath)) throw new Error('path is absolute: ' + relPath);

@@ -11,7 +11,7 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
 
-const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, startAtLogin: false };
+const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false };
 const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 
 function configFile(value) {
@@ -148,7 +148,16 @@ describe('loadConfig', () => {
 
   test('C4: a good URL is normalized and boolean flags are kept', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h/', autoBackup: false, startAtLogin: true }));
-    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, startAtLogin: true });
+    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true });
+  });
+
+  test('C4: autoBackupMigrated loads as a boolean, defaults false, and ignores other types', () => {
+    expect(loadConfig(configFile({}))).toMatchObject({ autoBackupMigrated: false });
+    expect(loadConfig(configFile({ autoBackupMigrated: true }))).toMatchObject({ autoBackupMigrated: true });
+    for (const value of ['true', 1, null, {}]) {
+      expect(loadConfig(configFile({ autoBackupMigrated: value })))
+        .toMatchObject({ autoBackupMigrated: false });
+    }
   });
 
   test('C4: an account is kept as a new object with only its id and name', () => {
@@ -212,6 +221,7 @@ describe('saveConfig', () => {
     account: { id: 'a'.repeat(32), name: 'user-1' },
     folders: { 7: { localPath: path.resolve('/data/docs') } },
     autoBackup: false,
+    autoBackupMigrated: true,
     startAtLogin: true,
   });
 

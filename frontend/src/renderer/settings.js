@@ -6,7 +6,7 @@
  * The server URL is read from and written to the main process only. It is
  * set with .value, never as HTML.
  *
- * Exposes: window.Settings = { show, hide }
+ * Exposes: window.Settings = { show, hide, migrateAutoBackup }
  */
 
 'use strict';
@@ -17,13 +17,17 @@
 
   const SERVER_WARNING = 'Changing the server signs you out and unlinks folders on this PC.';
 
+  // Only the old, renderer-side key. Migration reads and removes it once.
+  const LEGACY_AUTO_BACKUP_KEY = 'settings_auto_backup';
+
   const STORAGE_KEYS = {
     theme:         'theme',
     notifications: 'settings_notifications',
-    autoBackup:    'settings_auto_backup',
   };
 
   let _returnToFiles = false;
+  // The last auto-backup value the main process confirmed, for rollback on a failed write.
+  let _autoBackupSaved = false;
 
   function getPref(key, defaultVal) {
     try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
@@ -34,12 +38,11 @@
 
   // ---- Render ----------------------------------------------------------------
 
-  function render() {
+  function render(autoBackupOn) {
     const el = document.getElementById('settings');
 
     const currentTheme         = getPref(STORAGE_KEYS.theme, 'dark');
     const notificationsEnabled = getPref(STORAGE_KEYS.notifications, 'true') === 'true';
-    const autoBackupEnabled    = getPref(STORAGE_KEYS.autoBackup, 'true') === 'true';
 
     el.innerHTML = `
       <div class="settings-panel">
@@ -70,7 +73,7 @@
               <span class="settings-row-hint">Upload changed files in the open folder automatically a few seconds after they change</span>
             </div>
             <label class="settings-switch" aria-label="Enable auto-backup">
-              <input type="checkbox" id="auto-backup-toggle" ${autoBackupEnabled ? 'checked' : ''} />
+              <input type="checkbox" id="auto-backup-toggle" ${autoBackupOn ? 'checked' : ''} />
               <span class="settings-switch-track"></span>
             </label>
           </div>
@@ -114,8 +117,22 @@
     document.getElementById('notifications-toggle').addEventListener('change', function (e) {
       setPref(STORAGE_KEYS.notifications, e.target.checked ? 'true' : 'false');
     });
-    document.getElementById('auto-backup-toggle').addEventListener('change', function (e) {
-      setPref(STORAGE_KEYS.autoBackup, e.target.checked ? 'true' : 'false');
+    document.getElementById('auto-backup-toggle').addEventListener('change', async function (e) {
+      const toggle = e.target;
+      const wanted = toggle.checked;
+      let r;
+      try {
+        r = await window.electronAPI.setSettings({ autoBackup: wanted });
+      } catch {
+        r = { ok: false, error: { code: 'internal_error' } };
+      }
+      if (!r || !r.ok) {
+        // Show the saved value again: the write never reached the main process.
+        toggle.checked = _autoBackupSaved;
+        window.UI.toast('Could not save the setting.', 'error');
+        return;
+      }
+      _autoBackupSaved = wanted;
     });
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
   }
@@ -193,10 +210,61 @@
     ['session-status', 'dashboard', 'file-browser', 'history', 'account'].forEach(function (id) {
       document.getElementById(id).classList.add('hidden');
     });
-    render();
-    const state = await currentServer();
-    document.getElementById('server-url-input').value = state || '';
+    let data = null;
+    try {
+      const state = await window.electronAPI.getAppState();
+      if (state && state.ok) data = state.data;
+    } catch {
+      data = null;
+    }
+    const autoBackupOn = !!(data && data.autoBackup === true);
+    _autoBackupSaved = autoBackupOn;
+    render(autoBackupOn);
+    document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
+  }
+
+  /**
+   * One-time move of the old renderer setting into the main config.
+   * A present key is removed only after the commit; a failed IPC keeps it.
+   */
+  async function migrateAutoBackup() {
+    let data;
+    try {
+      const state = await window.electronAPI.getAppState();
+      if (!state || !state.ok) return;
+      data = state.data;
+    } catch {
+      return;
+    }
+    if (!data || data.autoBackupMigrated !== false) return;
+
+    let legacy;
+    try {
+      legacy = localStorage.getItem(LEGACY_AUTO_BACKUP_KEY);
+    } catch {
+      return;
+    }
+
+    try {
+      if (legacy === null) {
+        await window.electronAPI.setSettings({ autoBackupMigrated: true });
+        return;
+      }
+      const r = await window.electronAPI.setSettings({
+        autoBackup: legacy !== 'false',
+        autoBackupMigrated: true,
+      });
+      if (!r || !r.ok) return;
+    } catch {
+      // The key stays for the next launch.
+      return;
+    }
+    try {
+      localStorage.removeItem(LEGACY_AUTO_BACKUP_KEY);
+    } catch {
+      // A failed remove is harmless: the migrated flag skips the next attempt.
+    }
   }
 
   function hide() {
@@ -209,6 +277,6 @@
     }
   }
 
-  window.Settings = { show, hide };
+  window.Settings = { show, hide, migrateAutoBackup };
 
 }());

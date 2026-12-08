@@ -366,7 +366,7 @@ describe('wiring', () => {
       ok: true,
       data: {
         serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
-        configError: false,
+        configError: false, autoBackup: true, autoBackupMigrated: false,
       },
     });
   });

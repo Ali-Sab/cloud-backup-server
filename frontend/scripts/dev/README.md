@@ -57,7 +57,8 @@ Flows live in `scripts/dev/smoke/flows/<name>.js` and export
 `{ name, timeoutMs, run(t) }`; `name` must equal the file base name. `t` is a
 `SmokeClient` (`scripts/dev/smoke/client.js`): page eval and waits, real
 `docs/api.md` calls to the fake server, and the flow's files and engine index
-on disk. Auto-backup is switched off and verified before each flow.
+on disk. The harness seeds `autoBackup: false` into the config, so every flow
+starts with auto-backup off; a flow that needs it turns it on through Settings.
 
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
@@ -99,6 +100,7 @@ real regression is a defect in the flow.
 | `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
 | `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
 | `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline, the health dot is not green and names the new count, and the attention control opens the file browser for that folder |
+| `auto-backup-setting` | turns auto-backup on in Settings, writes a file, then turns it off and writes another | the first write is uploaded by the timer with the right sha and an index entry; the second stays local for 15 s with no server version |
 
 ### Failure injection
 
@@ -179,6 +181,7 @@ assert fires, revert. All of these are recorded here.
 | `empty-folder` | drop dir entries from the fake's scan batch | `smoke-empty-folder is not in the server dirs list` |
 | `folder-status` | derive the folder mark from the folder's own dir row only | `timed out waiting for: … .querySelector('.backup-status.done')` (the seeded `notes` dir row is not live until a backup) |
 | `missing-files` | make `folderHealthStatus` age-only (drop the `missingCount > 0` branch) | `health dot is green with 4 missing items` (the server folder still reports the deleted file) |
+| `auto-backup-setting` | make the toggle handler write `localStorage` only (drop `setSettings`) | `GET settings-on.txt answered 404` |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds

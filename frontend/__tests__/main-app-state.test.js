@@ -31,7 +31,8 @@ const fakeSafeStorage = (available = true) => ({
 });
 
 const config = (extra = {}) => ({
-  serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true, startAtLogin: false, ...extra,
+  serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true,
+  autoBackupMigrated: false, startAtLogin: false, ...extra,
 });
 
 /**
@@ -150,7 +151,7 @@ describe('creation and state', () => {
     expect(env.store.clear).not.toHaveBeenCalled();
     expect(env.state.getState()).toStrictEqual({
       serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
-      configError: false,
+      configError: false, autoBackup: true, autoBackupMigrated: false,
     });
     expect(env.state.getConfig()).toMatchObject({ serverUrl: SERVER, account: ACCOUNT });
   });
@@ -159,7 +160,7 @@ describe('creation and state', () => {
     const env = setup();
     expect(env.state.getState()).toStrictEqual({
       serverUrl: null, account: null, signedIn: false, signingIn: false, persistent: true,
-      configError: false,
+      configError: false, autoBackup: true, autoBackupMigrated: false,
     });
     await expect(env.state.setServerUrl(SERVER)).resolves.toStrictEqual({ serverUrl: SERVER, changed: true });
     expect(env.readConfig().serverUrl).toBe(SERVER);
@@ -839,6 +840,88 @@ describe('S14: setSkipped', () => {
     const env = setup({ config: '{"serverUrl":"https://backup.example",' });
     const before = fs.readFileSync(env.configPath, 'utf8');
     expect(thrown(() => env.state.setSkipped(7, 'a.txt', true)))
+      .toMatchObject(appError('config_unreadable'));
+    expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
+  });
+});
+
+describe('S15: setSettings', () => {
+  const saved = (env) => env.readConfig();
+  const invalid = appError('invalid_argument');
+
+  test('S15: sets autoBackup alone and keeps every other field', () => {
+    const docs = makeTmp();
+    const env = setup({ config: config({
+      folders: { 7: { localPath: docs, skipped: ['a.txt'] } },
+      startAtLogin: true,
+    }) });
+    expect(env.state.setSettings({ autoBackup: false })).toEqual({});
+    expect(saved(env)).toEqual({
+      serverUrl: SERVER,
+      account: ACCOUNT,
+      folders: { 7: { localPath: docs, skipped: ['a.txt'] } },
+      autoBackup: false,
+      autoBackupMigrated: false,
+      startAtLogin: true,
+    });
+    expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: false });
+  });
+
+  test('S15: sets both keys in one commit and keeps every other field', () => {
+    const docs = makeTmp();
+    const env = setup({ config: config({
+      autoBackup: true,
+      autoBackupMigrated: false,
+      folders: { 7: { localPath: docs, skipped: ['a.txt'] } },
+      startAtLogin: true,
+    }) });
+    expect(env.state.setSettings({ autoBackup: false, autoBackupMigrated: true })).toEqual({});
+    expect(saved(env)).toEqual({
+      serverUrl: SERVER,
+      account: ACCOUNT,
+      folders: { 7: { localPath: docs, skipped: ['a.txt'] } },
+      autoBackup: false,
+      autoBackupMigrated: true,
+      startAtLogin: true,
+    });
+    expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: true });
+  });
+
+  test.each([
+    ['not a plain object', null],
+    ['a string', 'autoBackup'],
+    ['an array', []],
+    ['an empty object', {}],
+    ['an unknown key', { autoBackup: true, theme: 'dark' }],
+  ])('S15: %s is invalid_argument with no commit', (_label, arg) => {
+    const env = setup({ config: config() });
+    const before = fs.readFileSync(env.configPath, 'utf8');
+    expect(thrown(() => env.state.setSettings(arg))).toMatchObject(invalid);
+    expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
+  });
+
+  test.each([
+    ['a non-boolean autoBackup', { autoBackup: 'false' }],
+    ['a non-boolean autoBackupMigrated', { autoBackupMigrated: 1 }],
+  ])('S15: %s is invalid_argument', (_label, arg) => {
+    const env = setup({ config: config() });
+    expect(thrown(() => env.state.setSettings(arg))).toMatchObject(invalid);
+  });
+
+  test('S15: autoBackupMigrated true -> false is rejected, but false -> true is allowed', () => {
+    const env = setup({ config: config({ autoBackupMigrated: true }) });
+    expect(thrown(() => env.state.setSettings({ autoBackupMigrated: false }))).toMatchObject(invalid);
+    expect(env.state.getState().autoBackupMigrated).toBe(true);
+
+    const fresh = setup({ config: config({ autoBackupMigrated: false }) });
+    expect(fresh.state.setSettings({ autoBackupMigrated: true })).toEqual({});
+    expect(fresh.state.getState().autoBackupMigrated).toBe(true);
+  });
+
+  test('S15: config_unreadable refuses with no commit', () => {
+    const env = setup({ config: '{"serverUrl":"https://backup.example",' });
+    const before = fs.readFileSync(env.configPath, 'utf8');
+    expect(thrown(() => env.state.setSettings({ autoBackup: true })))
       .toMatchObject(appError('config_unreadable'));
     expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
   });

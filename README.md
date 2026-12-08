@@ -96,8 +96,8 @@ version. In the version list you can also compare a version with the current one
   again before it can be linked.
 - **Skip files:** right-click a file and choose `Skip this file in backups` to keep it out of folder
   backups. Choose `Include in backups` to add it again. A skipped file shows a `⊘` marker in the list.
-- **Settings:** the theme and auto-backup settings are saved on this PC. Settings saved by an
-  earlier version return to their defaults once.
+- **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over
+  from an earlier version; the other settings return to their defaults once.
 - To run a program or script, use the file manager.
 
 ---

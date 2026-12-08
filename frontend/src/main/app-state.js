@@ -7,6 +7,7 @@ const {
 const { AppError } = require('./errors');
 const { toId } = require('./engine-common');
 const { isUploadablePath } = require('./paths');
+const { isPlainObject } = require('./file-util');
 
 /**
  * Owns the app config, sign-in flow, token lifetime and folder links.
@@ -73,6 +74,8 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
       signingIn: flow !== null,
       persistent: tokenStore.persistent,
       configError: broken,
+      autoBackup: config.autoBackup,
+      autoBackupMigrated: config.autoBackupMigrated,
     };
   }
 
@@ -290,6 +293,28 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     return {};
   }
 
+  /** Sets the backup settings in one atomic commit. The migration flag is one-way. */
+  function setSettings(settings) {
+    assertReadable();
+    if (!isPlainObject(settings)) throw new AppError('invalid_argument');
+    const keys = Object.keys(settings);
+    if (keys.length === 0) throw new AppError('invalid_argument');
+    for (const key of keys) {
+      if (key !== 'autoBackup' && key !== 'autoBackupMigrated') {
+        throw new AppError('invalid_argument');
+      }
+      if (typeof settings[key] !== 'boolean') throw new AppError('invalid_argument');
+    }
+    if (settings.autoBackupMigrated === false && config.autoBackupMigrated === true) {
+      throw new AppError('invalid_argument');
+    }
+    const next = { ...config };
+    if (keys.includes('autoBackup')) next.autoBackup = settings.autoBackup;
+    if (keys.includes('autoBackupMigrated')) next.autoBackupMigrated = settings.autoBackupMigrated;
+    commit(next);
+    return {};
+  }
+
   return {
     getConfig,
     getState,
@@ -304,6 +329,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     unlinkFolder,
     getFolderLinks,
     setSkipped,
+    setSettings,
   };
 }
 

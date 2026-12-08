@@ -59,6 +59,7 @@ const http = (status, body = null) => ok({ status, body });
 
 const METHODS = [
   'cancelSignIn', 'signOut', 'selectDirectory', 'linkFolder', 'unlinkFolder', 'getFolderLinks', 'setSkipFile',
+  'setSettings',
   'readDirectory', 'watchDirectory', 'unwatchDirectory', 'openFile', 'readFilePreview', 'backupFolder',
   'backupFile', 'moveToCloudOnly', 'restoreVersion', 'localStatus', 'readServerPreview',
 ];
@@ -88,7 +89,7 @@ function load(state = {}, storage = {}, options = {}) {
   const env = {
     app: {
       serverUrl: SERVER, account: null, signedIn: false, signingIn: false, persistent: true,
-      configError: false, ...state,
+      configError: false, autoBackup: true, autoBackupMigrated: false, ...state,
     },
     subject: 'jane.doe',
     devices: [
@@ -863,6 +864,84 @@ describe('settings', () => {
   test('the auto-backup hint says it applies to the open folder', async () => {
     await openSettings();
     expect(settingsText()).toContain('in the open folder');
+  });
+
+  test('the auto-backup toggle comes from getAppState', async () => {
+    await openSettings({ signedIn: true, account: 'jane.doe', autoBackup: false });
+    expect($('#auto-backup-toggle').checked).toBe(false);
+
+    await openSettings({ signedIn: true, account: 'jane.doe', autoBackup: true });
+    expect($('#auto-backup-toggle').checked).toBe(true);
+  });
+
+  test('changing the auto-backup toggle writes setSettings and keeps no localStorage key', async () => {
+    const env = await openSettings({ signedIn: true, account: 'jane.doe', autoBackup: true });
+    await click($('#auto-backup-toggle'));
+    await settle();
+    expect(env.bridge.setSettings.mock.calls).toEqual([[{ autoBackup: false }]]);
+    expect(localStorage.getItem('settings_auto_backup')).toBeNull();
+
+    await click($('#auto-backup-toggle'));
+    await settle();
+    expect(env.bridge.setSettings.mock.calls[1]).toEqual([{ autoBackup: true }]);
+  });
+
+  test('a failed settings write shows the error toast and restores the saved toggle', async () => {
+    const env = await openSettings({ signedIn: true, account: 'jane.doe', autoBackup: true });
+    env.bridge.setSettings.mockResolvedValue(fail('internal_error'));
+    await click($('#auto-backup-toggle'));
+    await settle();
+    expect(env.toast.mock.calls).toContainEqual(['Could not save the setting.', 'error']);
+    expect($('#auto-backup-toggle').checked).toBe(true);
+    // A rejection from the bridge behaves the same.
+    env.bridge.setSettings.mockRejectedValue(new Error('ipc down'));
+    await click($('#auto-backup-toggle'));
+    await settle();
+    expect($('#auto-backup-toggle').checked).toBe(true);
+  });
+
+  test('migration with the legacy key false sets off and removes the key', async () => {
+    const env = load(
+      { signedIn: true, account: 'jane.doe' },
+      { settings_auto_backup: 'false' },
+    );
+    await window.Settings.migrateAutoBackup();
+    expect(env.bridge.setSettings.mock.calls)
+      .toEqual([[{ autoBackup: false, autoBackupMigrated: true }]]);
+    expect(localStorage.getItem('settings_auto_backup')).toBeNull();
+  });
+
+  test('migration with the legacy key true sets on and removes the key', async () => {
+    const env = load(
+      { signedIn: true, account: 'jane.doe' },
+      { settings_auto_backup: 'true' },
+    );
+    await window.Settings.migrateAutoBackup();
+    expect(env.bridge.setSettings.mock.calls)
+      .toEqual([[{ autoBackup: true, autoBackupMigrated: true }]]);
+    expect(localStorage.getItem('settings_auto_backup')).toBeNull();
+  });
+
+  test('migration without the key only sets the migrated flag', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    await window.Settings.migrateAutoBackup();
+    expect(env.bridge.setSettings.mock.calls).toEqual([[{ autoBackupMigrated: true }]]);
+  });
+
+  test('migration is skipped once the flag is true', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe', autoBackupMigrated: true });
+    await window.Settings.migrateAutoBackup();
+    expect(env.bridge.setSettings).not.toHaveBeenCalled();
+  });
+
+  test('a rejected migration keeps the legacy key', async () => {
+    const env = load(
+      { signedIn: true, account: 'jane.doe' },
+      { settings_auto_backup: 'false' },
+    );
+    env.bridge.setSettings.mockResolvedValue(fail('internal_error'));
+    await window.Settings.migrateAutoBackup();
+    expect(localStorage.getItem('settings_auto_backup')).toBe('false');
   });
 
   test('the close button returns to home', async () => {
@@ -1933,6 +2012,34 @@ describe('file browser on the engine', () => {
       window.Files.hide();
       await flushTimers();
       expect(jest.getTimerCount()).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('F8d: autoBackup false arms no timer and a failed getAppState fails closed', async () => {
+    const off = load({ autoBackup: false });
+    await openFiles(off, 1, '/a');
+    jest.useFakeTimers();
+    try {
+      off.dirChange({ folderId: 1 });
+      await flushTimers();
+      await flushTimers(5000);
+      expect(off.bridge.backupFolder).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // An unreadable setting must not arm a backup timer.
+    const broken = load({ autoBackup: true });
+    await openFiles(broken, 1, '/a');
+    broken.bridge.getAppState.mockRejectedValue(new Error('state unavailable'));
+    jest.useFakeTimers();
+    try {
+      broken.dirChange({ folderId: 1 });
+      await flushTimers();
+      await flushTimers(5000);
+      expect(broken.bridge.backupFolder).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

@@ -33,6 +33,7 @@ const CHANNELS = Object.freeze({
   restoreVersion: 'engine:restore',
   localStatus: 'engine:local-status',
   readServerPreview: 'engine:server-preview',
+  setSettings: 'settings:set',
 });
 
 const EVENTS = Object.freeze({
@@ -217,6 +218,8 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
       if (result.error) throw new AppError(result.error);
       return { buffer: result.buffer };
     },
+
+    [CHANNELS.setSettings]: async (arg) => appState.setSettings(plainArgument(arg)),
   };
 }
 

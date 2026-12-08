@@ -65,6 +65,7 @@ function seedConfig(port) {
     account: { id: ACCOUNT_ID, name: SUBJECT },
     folders: { 7: { localPath: FILES } },
     autoBackup: false,
+    autoBackupMigrated: true,
     startAtLogin: false,
   }, null, 2));
 }

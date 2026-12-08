@@ -3,7 +3,7 @@
  *
  * Depends on:
  *   window.electronAPI  (readDirectory, watchDirectory, unwatchDirectory,
- *                        onDirectoryChange, onBackupProgress, openFile,
+ *                        getAppState, onDirectoryChange, onBackupProgress, openFile,
  *                        readFilePreview, readServerPreview, restoreVersion,
  *                        moveToCloudOnly, backupFolder, localStatus, setSkipFile)
  *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
@@ -382,9 +382,13 @@ if (typeof module !== 'undefined') {
     }, STATUS_RELOAD_DEBOUNCE_MS);
   }
 
-  function autoBackupEnabled() {
-    try { return localStorage.getItem('settings_auto_backup') !== 'false'; }
-    catch { return true; }
+  async function autoBackupEnabled() {
+    try {
+      const state = await electronAPI.getAppState();
+      return !!(state && state.ok && state.data && state.data.autoBackup === true);
+    } catch {
+      return false;
+    }
   }
 
   function cancelAutoBackup(folderIdOverride) {
@@ -397,12 +401,13 @@ if (typeof module !== 'undefined') {
     }
   }
 
-  function scheduleAutoBackup(folderIdOverride) {
-    if (!autoBackupEnabled()) return;
+  async function scheduleAutoBackup(folderIdOverride) {
     // Bind the retry to this folder: the timer must not back up whatever folder is open later.
     const folderId = folderIdOverride != null ? folderIdOverride : currentFolderId;
     if (!folderId) return;
+    // Cancel before the async setting read, so a pending retry cannot fire while we wait.
     cancelAutoBackup(folderId);
+    if (!await autoBackupEnabled()) return;
     _autoBackupTimers.set(folderId, setTimeout(function () {
       _autoBackupTimers.delete(folderId);
       const btn = document.getElementById('backup-now-btn');

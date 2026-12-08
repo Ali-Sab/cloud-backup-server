@@ -122,6 +122,7 @@ function makeDeps() {
     unlinkFolder: jest.fn(),
     getFolderLinks: jest.fn(() => ({ 7: '/data' })),
     setSkipped: jest.fn(() => ({})),
+    setSettings: jest.fn(() => ({})),
   };
   const localFiles = {
     readDirectory: jest.fn(async () => ({ entries: [], complete: true, errors: [] })),
@@ -310,6 +311,25 @@ describe('createHandlers', () => {
         .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
     }
     expect(t.appState.setSkipped.mock.calls.map((call) => call[2])).toEqual([1, 'true', undefined]);
+  });
+
+  test('N10: setSettings passes the plain object through and returns an empty envelope', async () => {
+    const t = setup();
+    await expect(t.invoke('setSettings', { autoBackup: false }))
+      .resolves.toStrictEqual({ ok: true, data: {} });
+    expect(t.appState.setSettings.mock.calls).toEqual([[{ autoBackup: false }]]);
+  });
+
+  test.each([
+    ['no argument', undefined],
+    ['null', null],
+    ['a string', 'autoBackup'],
+    ['an array', []],
+  ])('N10: setSettings with %s is invalid_argument before app-state', async (_label, arg) => {
+    const t = setup();
+    await expect(t.invoke('setSettings', arg))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
+    expect(t.appState.setSettings).not.toHaveBeenCalled();
   });
 
   test('N7: the chosen folder is approved and returned', async () => {

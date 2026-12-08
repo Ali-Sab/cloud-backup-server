@@ -9,4 +9,7 @@ module.exports = Object.freeze({
   SUBJECT: 'Harness User',
   ACCOUNT_ID: 'a'.repeat(32),
   DEVICE_NAME: 'harness-pc',
+  // Seeded readme.txt v1. It must stay unlike the current version so a preview
+  // that serves the wrong version cannot pass.
+  SEED_V1_TEXT: '12 bytes txt',
 });

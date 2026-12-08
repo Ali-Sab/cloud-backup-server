@@ -133,6 +133,19 @@ class SmokeClient {
 
   // ---- DOM helpers -------------------------------------------------------
 
+  /** Id of the harness's single seeded folder, read from the server. */
+  async folderId() {
+    if (this.folderIdCache) return this.folderIdCache;
+    const res = await this.api('GET', 'folders');
+    const folders = (res.body && res.body.folders) || [];
+    // Flows assume one folder; a second one would silently redirect them.
+    if (folders.length !== 1) {
+      this.fail('expected exactly one folder on the fake server, found ' + folders.length);
+    }
+    this.folderIdCache = folders[0].id;
+    return this.folderIdCache;
+  }
+
   /** Page JS for the row whose .file-name text is exactly `name`. */
   rowJs(name) {
     return `Array.from(document.querySelectorAll('#file-list li.file-item')).find((li) => {
@@ -154,11 +167,30 @@ class SmokeClient {
   }
 
   async clickRowButton(fileName, buttonSelector) {
+    await this.clickInRow(this.rowJs(fileName), fileName, 'row', buttonSelector);
+  }
+
+  /** Page JS for the version-history row whose badge text is exactly `label`. */
+  versionRowJs(label) {
+    return `Array.from(document.querySelectorAll('#metadata-modal .backup-history-item'))
+      .find((li) => {
+        const badge = li.querySelector('.version-badge');
+        return badge && badge.textContent === ${JSON.stringify(label)};
+      })`;
+  }
+
+  /** Clicks `buttonSelector` inside the version-history row whose badge reads `label`. */
+  async clickVersionButton(label, buttonSelector) {
+    await this.clickInRow(this.versionRowJs(label), label, 'version row', buttonSelector);
+  }
+
+  /** Clicks `buttonSelector` inside the element `rowJs` resolves to. */
+  async clickInRow(rowJs, label, what, buttonSelector) {
     await this.eval(`(() => {
-      const row = ${this.rowJs(fileName)};
-      if (!row) throw new Error('no row: ' + ${JSON.stringify(fileName)});
+      const row = ${rowJs};
+      if (!row) throw new Error('no ' + ${JSON.stringify(what)} + ': ' + ${JSON.stringify(label)});
       const btn = row.querySelector(${JSON.stringify(buttonSelector)});
-      if (!btn) throw new Error('no button ' + ${JSON.stringify(buttonSelector)} + ' in row ' + ${JSON.stringify(fileName)});
+      if (!btn) throw new Error('no button ' + ${JSON.stringify(buttonSelector)} + ' in ' + ${JSON.stringify(what)} + ' ' + ${JSON.stringify(label)});
       btn.click();
       return true;
     })()`);

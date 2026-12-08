@@ -10,15 +10,12 @@
 // here too, or the harness will show behaviour the app cannot meet.
 
 const http = require('http');
-const crypto = require('crypto');
 const { DEVICE_NAME } = require('./consts');
 
 const SESSION_ID = 1;
 const API = '/backup/api/';
 
-function sha256(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
+const sha256 = require('./sha256');
 
 /** Byte order, as the server orders paths. */
 function comparePath(a, b) {

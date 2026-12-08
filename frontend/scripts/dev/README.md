@@ -77,6 +77,27 @@ start timeout.
 Each flow asserts on the DOM, the server, the local files and the engine index.
 A flow that cannot fail on a real regression is a defect in the flow.
 
+### Flows
+
+| Flow | What it does | What it proves |
+|---|---|---|
+| `backup` | writes a normal file and a 0-byte file, clicks Backup | the upload reaches the server with the right sha and size, the empty file is a real 0-byte version, `last_backup_at` moves, the status mark is drawn and square |
+| `preview` | previews v1 of `readme.txt` | the modal shows that version's bytes from the server, not the current file |
+| `restore` | restores v1 of `readme.txt` | local bytes, a new server version with `restored_from_version_id`, the cleared `pendingRestore` marker and the reloaded modal all agree |
+
+### Negative checks
+
+Every flow must be shown to fail. Mutate, run the flow, confirm the named
+assert fires, revert. All of these are recorded here.
+
+| Flow | Mutation | Expected failure |
+|---|---|---|
+| `backup` | return the wrong sha for the empty file in the fake | `smoke-empty.bin sha is …` |
+| `preview` | make the engine return an empty preview buffer | `preview text is "", expected "12 bytes txt"` |
+| `preview` | force `version_not_found` from the engine | `preview showed an error: "…Could not find this version on the server."` |
+| `restore` | skip the upload after the local write | `readme.txt has 3 versions on the server, expected 4` |
+| `restore` | remove the `pendingRestore` delete after upload | `timed out waiting for index pendingRestore[readme.txt] to clear` |
+
 ## What the fake server holds
 
 Folder **Documents** (server folder `7`, linked to `scripts/dev/.harness/files`):

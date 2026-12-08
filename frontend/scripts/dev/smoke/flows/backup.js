@@ -4,22 +4,17 @@
 // server and the "last backup" time must all agree. The empty file proves a
 // zero-byte upload is a real version, not a skipped file.
 
-const crypto = require('crypto');
 const { assertIconGeometry } = require('../icon-check');
+const sha256 = require('../../sha256');
 
-const FOLDER_ID = 7;
 const NEW_TEXT = 'Smoke backup payload.\n';
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-function sha256(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-async function folderLastBackup(t) {
+async function folderLastBackup(t, folderId) {
   const res = await t.api('GET', 'folders');
   if (res.status !== 200) t.fail('GET folders answered ' + res.status);
-  const folder = (res.body.folders || []).find((f) => f.id === FOLDER_ID);
-  if (!folder) t.fail('folder ' + FOLDER_ID + ' is not on the server');
+  const folder = (res.body.folders || []).find((f) => f.id === folderId);
+  if (!folder) t.fail('folder ' + folderId + ' is not on the server');
   return folder.last_backup_at;
 }
 
@@ -36,7 +31,8 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    const before = await folderLastBackup(t);
+    const folderId = await t.folderId();
+    const before = await folderLastBackup(t, folderId);
     if (typeof before !== 'number') t.fail('the seeded folder has no last_backup_at');
 
     // Written before the folder opens, so the first listing sees them whether
@@ -59,7 +55,7 @@ module.exports = {
     await t.waitRowStatus('smoke-new.txt', 'done', 20000);
     await t.waitRowStatus('smoke-empty.bin', 'done', 20000);
 
-    const newRes = await t.api('GET', 'folders/' + FOLDER_ID + '/file?path=' + encodeURIComponent('smoke-new.txt'));
+    const newRes = await t.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent('smoke-new.txt'));
     const newVersion = newestVersion(t, newRes, 'smoke-new.txt');
     if (newRes.body.versions.length !== 1) {
       t.fail('smoke-new.txt has ' + newRes.body.versions.length + ' versions, expected 1');
@@ -71,7 +67,7 @@ module.exports = {
       t.fail('smoke-new.txt size is ' + newVersion.size);
     }
 
-    const emptyRes = await t.api('GET', 'folders/' + FOLDER_ID + '/file?path=' + encodeURIComponent('smoke-empty.bin'));
+    const emptyRes = await t.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent('smoke-empty.bin'));
     const emptyVersion = newestVersion(t, emptyRes, 'smoke-empty.bin');
     if (emptyRes.body.versions.length !== 1) {
       t.fail('smoke-empty.bin has ' + emptyRes.body.versions.length + ' versions, expected 1');
@@ -79,7 +75,7 @@ module.exports = {
     if (emptyVersion.size !== 0) t.fail('smoke-empty.bin size is ' + emptyVersion.size);
     if (emptyVersion.sha256 !== EMPTY_SHA) t.fail('smoke-empty.bin sha is ' + emptyVersion.sha256);
 
-    const after = await folderLastBackup(t);
+    const after = await folderLastBackup(t, folderId);
     if (!(typeof after === 'number' && after > before)) {
       t.fail('last_backup_at did not increase: ' + before + ' -> ' + after);
     }

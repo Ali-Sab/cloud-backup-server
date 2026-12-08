@@ -16,7 +16,7 @@ const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
 const { createFakeServer } = require('./fake-server');
-const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME } = require('./consts');
+const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT } = require('./consts');
 
 const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
 const USER_DATA = path.join(ROOT, 'userdata');
@@ -127,7 +127,7 @@ async function main() {
 
   const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
   const folder = fake.addFolder('Documents');
-  const v1 = fake.addVersion(folder.id, 'readme.txt', '12 bytes txt', {
+  const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,
     device_name: 'alicomputer',
   });

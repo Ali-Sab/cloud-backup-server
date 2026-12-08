@@ -16,7 +16,7 @@ const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
 const { createFakeServer } = require('./fake-server');
-const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT } = require('./consts');
+const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT } = require('./consts');
 
 const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
 const USER_DATA = path.join(ROOT, 'userdata');
@@ -148,7 +148,7 @@ async function main() {
   fake.addDir('empty folder', folder.id);
   fake.addDir('archive', folder.id);
   fake.addDirMissing('old empty folder', folder.id);
-  fake.addVersion(folder.id, 'server only.txt', 'This file is on the server, not on this PC.\n');
+  fake.addVersion(folder.id, 'server only.txt', SERVER_ONLY_TEXT);
 
   const port = await fake.listen();
   seedConfig(port);

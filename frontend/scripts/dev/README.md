@@ -74,8 +74,9 @@ automated test; it is checked by hand. To exercise it, break the harness start
 and confirm the run reports the exit status instead of stalling for the full
 start timeout.
 
-Each flow asserts on the DOM, the server, the local files and the engine index.
-A flow that cannot fail on a real regression is a defect in the flow.
+Most flows assert on the DOM, the server, the local files and the engine index;
+the table says which surfaces each one proves. A flow that cannot fail on a
+real regression is a defect in the flow.
 
 ### Flows
 
@@ -84,6 +85,9 @@ A flow that cannot fail on a real regression is a defect in the flow.
 | `backup` | writes a normal file and a 0-byte file, clicks Backup | the upload reaches the server with the right sha and size, the empty file is a real 0-byte version, `last_backup_at` moves, the status mark is drawn and square |
 | `preview` | previews v1 of `readme.txt` | the modal shows that version's bytes from the server, not the current file |
 | `restore` | restores v1 of `readme.txt` | local bytes, a new server version with `restored_from_version_id`, the cleared `pendingRestore` marker and the reloaded modal all agree |
+| `download` | downloads the cloud-only `server only.txt` | the bytes are written locally, the row stops being cloud-only, no restore marker is left |
+| `move-to-cloud` | archives a new local `smoke-move.txt` | the server holds the captured sha **before** the local copy is gone |
+| `delete-cloud` | deletes `readme.txt` from the cloud | the API answers 404, the row turns local-only, the local bytes are untouched |
 
 ### Negative checks
 
@@ -97,6 +101,10 @@ assert fires, revert. All of these are recorded here.
 | `preview` | force `version_not_found` from the engine | `preview showed an error: "…Could not find this version on the server."` |
 | `restore` | skip the upload after the local write | `readme.txt has 3 versions on the server, expected 4` |
 | `restore` | remove the `pendingRestore` delete after upload | `timed out waiting for index pendingRestore[readme.txt] to clear` |
+| `download` | write a 0-byte file instead of the downloaded bytes | `local server only.txt is "", expected "This file is on the server, not on this PC.\n"` |
+| `move-to-cloud` | upload nothing, only unlink the local file | `GET smoke-move.txt answered 404` |
+| `delete-cloud` | show the toast without calling `API.deleteFile` | `GET readme.txt answered 200, expected 404` |
+| any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds
 

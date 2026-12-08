@@ -20,10 +20,9 @@ module.exports = {
     await t.waitRow('readme.txt');
 
     const folderId = await t.folderId();
-    const pathQuery = encodeURIComponent('readme.txt');
 
     // The version whose public number is 1 (the list is newest first, so not versions[0]).
-    const before = await t.api('GET', 'folders/' + folderId + '/file?path=' + pathQuery);
+    const before = await t.fileResponse(folderId, 'readme.txt');
     if (before.status !== 200) t.fail('GET readme.txt answered ' + before.status);
     const v1 = ((before.body && before.body.versions) || []).find((v) => v.version === 1);
     if (!v1) t.fail('readme.txt has no v1 on the server');
@@ -43,7 +42,7 @@ module.exports = {
         + ', expected ' + JSON.stringify(SEED_V1_TEXT));
     }
 
-    const after = await t.api('GET', 'folders/' + folderId + '/file?path=' + pathQuery);
+    const after = await t.fileResponse(folderId, 'readme.txt');
     if (after.status !== 200) t.fail('GET readme.txt answered ' + after.status);
     const versions = (after.body && after.body.versions) || [];
     if (versions.length !== 4) {

@@ -12,4 +12,6 @@ module.exports = Object.freeze({
   // Seeded readme.txt v1. It must stay unlike the current version so a preview
   // that serves the wrong version cannot pass.
   SEED_V1_TEXT: '12 bytes txt',
+  // Seeded cloud-only file, so a download has a known payload to compare.
+  SERVER_ONLY_TEXT: 'This file is on the server, not on this PC.\n',
 });

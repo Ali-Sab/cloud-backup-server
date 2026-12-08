@@ -146,6 +146,11 @@ class SmokeClient {
     return this.folderIdCache;
   }
 
+  /** GET one file's metadata; the path is encoded, the response is not judged. */
+  async fileResponse(folderId, name) {
+    return this.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent(name));
+  }
+
   /** Page JS for the row whose .file-name text is exactly `name`. */
   rowJs(name) {
     return `Array.from(document.querySelectorAll('#file-list li.file-item')).find((li) => {

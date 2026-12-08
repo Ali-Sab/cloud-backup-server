@@ -55,7 +55,7 @@ module.exports = {
     await t.waitRowStatus('smoke-new.txt', 'done', 20000);
     await t.waitRowStatus('smoke-empty.bin', 'done', 20000);
 
-    const newRes = await t.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent('smoke-new.txt'));
+    const newRes = await t.fileResponse(folderId, 'smoke-new.txt');
     const newVersion = newestVersion(t, newRes, 'smoke-new.txt');
     if (newRes.body.versions.length !== 1) {
       t.fail('smoke-new.txt has ' + newRes.body.versions.length + ' versions, expected 1');
@@ -67,7 +67,7 @@ module.exports = {
       t.fail('smoke-new.txt size is ' + newVersion.size);
     }
 
-    const emptyRes = await t.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent('smoke-empty.bin'));
+    const emptyRes = await t.fileResponse(folderId, 'smoke-empty.bin');
     const emptyVersion = newestVersion(t, emptyRes, 'smoke-empty.bin');
     if (emptyRes.body.versions.length !== 1) {
       t.fail('smoke-empty.bin has ' + emptyRes.body.versions.length + ' versions, expected 1');

@@ -41,6 +41,42 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button: the SVG must be square, 14/16/20 px, non-zero and centred in its button. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
+## Smoke suite
+
+`npm run smoke` runs the end-to-end smoke flows. Each flow starts its own
+Electron process against its own fake server and its own folder root, drives
+the real renderer over CDP, and fails loudly. One Electron runs at a time.
+
+```sh
+npm run smoke                     # every flow
+npm run smoke -- --flow backup    # one flow
+npm run smoke -- --list           # names only
+```
+
+Flows live in `scripts/dev/smoke/flows/<name>.js` and export
+`{ name, timeoutMs, run(t) }`; `name` must equal the file base name. `t` is a
+`SmokeClient` (`scripts/dev/smoke/client.js`): page eval and waits, real
+`docs/api.md` calls to the fake server, and the flow's files and engine index
+on disk. Auto-backup is switched off and verified before each flow.
+
+State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
+and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
+harness root, which is git-ignored. A failing flow leaves a screenshot at
+`scripts/dev/.smoke/<flow>/shots/<flow>-failure.png`.
+
+Each flow prints one line, `[smoke] <name>: PASS` or
+`[smoke] <name>: FAIL — <error>`. A flow that fails before the app is ready
+also prints a `[smoke] harness output tail:` block. The command exits non-zero
+when any flow failed (and `2` for an unknown `--flow`).
+
+The runner's early-exit path (Electron dies before the debug port opens) has no
+automated test; it is checked by hand. To exercise it, break the harness start
+and confirm the run reports the exit status instead of stalling for the full
+start timeout.
+
+Each flow asserts on the DOM, the server, the local files and the engine index.
+A flow that cannot fail on a real regression is a defect in the flow.
+
 ## What the fake server holds
 
 Folder **Documents** (server folder `7`, linked to `scripts/dev/.harness/files`):

@@ -1,0 +1,222 @@
+'use strict';
+
+// One flow's view of the running app: the renderer over CDP, the fake server
+// over real docs/api.md routes, and the flow's private harness root on disk.
+
+const fs = require('fs');
+const path = require('path');
+const { evaluate, wait, shot } = require('../cdp');
+const { TOKEN } = require('../consts');
+
+class SmokeClient {
+  constructor({ root, cdp, apiBaseUrl }) {
+    this.root = root;
+    this.cdp = cdp;
+    this.apiBaseUrl = apiBaseUrl;
+    this.cancelled = false;
+  }
+
+  /** Stops a flow that outlived its watchdog, before it touches CDP or HTTP again. */
+  cancel() {
+    this.cancelled = true;
+  }
+
+  checkCancelled() {
+    if (this.cancelled) throw new Error('flow cancelled');
+  }
+
+  /** Page JS result. Throws with the page exception text. */
+  async eval(js) {
+    this.checkCancelled();
+    return evaluate(this.cdp, js);
+  }
+
+  async click(selector) {
+    await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) throw new Error('no element: ' + ${JSON.stringify(selector)});
+      el.click();
+      return true;
+    })()`);
+  }
+
+  async wait(js, timeoutMs = 10000) {
+    this.checkCancelled();
+    return wait(this.cdp, js, timeoutMs);
+  }
+
+  async shot(name) {
+    this.checkCancelled();
+    await shot(this.cdp, path.join(this.root, 'shots', name + '.png'));
+  }
+
+  /** A server API call. 4xx and 5xx are returned, not thrown. */
+  async api(method, apiPath) {
+    return this.apiAs(TOKEN, method, apiPath);
+  }
+
+  async apiAs(token, method, apiPath) {
+    this.checkCancelled();
+    const res = await fetch(this.apiBaseUrl + '/backup/api/' + apiPath, {
+      method,
+      headers: { authorization: 'Bearer ' + token },
+    });
+    const text = await res.text();
+    let body = text;
+    try { body = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: res.status, body };
+  }
+
+  async autoConfirm() {
+    await this.eval('window.confirm = () => true; true');
+  }
+
+  /**
+   * Turns auto-backup off for this flow. Returns whether the write took, so a
+   * flow cannot pass while an auto-backup changes the state under it.
+   */
+  async disableAutoBackup() {
+    return this.eval(`(() => {
+      try {
+        localStorage.setItem('settings_auto_backup', 'false');
+        return localStorage.getItem('settings_auto_backup') === 'false';
+      } catch {
+        return false;
+      }
+    })()`);
+  }
+
+  /** Resolves <root>/files/<relPath>, refusing `..` or an absolute path. */
+  filesPath(relPath) {
+    if (path.isAbsolute(relPath)) throw new Error('path is absolute: ' + relPath);
+    const base = path.resolve(this.root, 'files');
+    const abs = path.resolve(base, relPath);
+    if (abs !== base && !abs.startsWith(base + path.sep)) {
+      throw new Error('path escapes the flow files dir: ' + relPath);
+    }
+    return abs;
+  }
+
+  readLocal(relPath) {
+    try {
+      return fs.readFileSync(this.filesPath(relPath));
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR') return null;
+      throw err;
+    }
+  }
+
+  localExists(relPath) {
+    return fs.existsSync(this.filesPath(relPath));
+  }
+
+  writeLocal(relPath, data) {
+    const abs = this.filesPath(relPath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, data);
+  }
+
+  /** Parsed <root>/userdata/index/<id>.json, or null when missing. */
+  index(folderId) {
+    try {
+      return JSON.parse(fs.readFileSync(
+        path.join(this.root, 'userdata', 'index', folderId + '.json'), 'utf8',
+      ));
+    } catch {
+      return null;
+    }
+  }
+
+  fail(message) {
+    throw new Error(message);
+  }
+
+  // ---- DOM helpers -------------------------------------------------------
+
+  /** Page JS for the row whose .file-name text is exactly `name`. */
+  rowJs(name) {
+    return `Array.from(document.querySelectorAll('#file-list li.file-item')).find((li) => {
+      const el = li.querySelector('.file-name');
+      return el && el.textContent === ${JSON.stringify(name)};
+    })`;
+  }
+
+  async waitRow(name, timeoutMs = 10000) {
+    await this.wait(`!!(${this.rowJs(name)})`, timeoutMs);
+  }
+
+  async waitRowClass(name, cls, timeoutMs = 10000) {
+    await this.wait(`(${this.rowJs(name)}) && (${this.rowJs(name)}).classList.contains(${JSON.stringify(cls)})`, timeoutMs);
+  }
+
+  async waitRowStatus(name, statusCls, timeoutMs = 10000) {
+    await this.wait(`(${this.rowJs(name)}) && (${this.rowJs(name)}).querySelector('.backup-status.${statusCls}')`, timeoutMs);
+  }
+
+  async clickRowButton(fileName, buttonSelector) {
+    await this.eval(`(() => {
+      const row = ${this.rowJs(fileName)};
+      if (!row) throw new Error('no row: ' + ${JSON.stringify(fileName)});
+      const btn = row.querySelector(${JSON.stringify(buttonSelector)});
+      if (!btn) throw new Error('no button ' + ${JSON.stringify(buttonSelector)} + ' in row ' + ${JSON.stringify(fileName)});
+      btn.click();
+      return true;
+    })()`);
+  }
+
+  async openRowMenu(fileName) {
+    await this.eval(`(() => {
+      const row = ${this.rowJs(fileName)};
+      if (!row) throw new Error('no row: ' + ${JSON.stringify(fileName)});
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4,
+      }));
+      return true;
+    })()`);
+  }
+
+  async menuClick(itemText) {
+    await this.eval(`(() => {
+      const menu = document.getElementById('file-context-menu');
+      if (!menu) throw new Error('no context menu');
+      const item = Array.from(menu.querySelectorAll('button'))
+        .find((b) => b.textContent.trim() === ${JSON.stringify(itemText)});
+      if (!item) throw new Error('no menu item: ' + ${JSON.stringify(itemText)});
+      item.click();
+      return true;
+    })()`);
+  }
+
+  async waitToast(text, timeoutMs = 5000) {
+    await this.wait(
+      `Array.from(document.querySelectorAll('#toast-container .toast'))
+        .some((el) => el.textContent.includes(${JSON.stringify(text)}))`,
+      timeoutMs,
+    );
+  }
+
+  /** The raw ipc envelope from window.electronAPI.getAppState(). */
+  async getAppState() {
+    return this.eval('window.electronAPI.getAppState()');
+  }
+
+  /**
+   * The index for the folder must exist and hold the file's entry, then its
+   * pendingRestore key must be absent. A missing index would pass vacuously.
+   */
+  async waitIndexNoPending(folderId, relPath, timeoutMs = 10000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const index = this.index(folderId);
+      if (index && index.entries && index.entries[relPath] && index.pendingRestore
+        && !Object.prototype.hasOwnProperty.call(index.pendingRestore, relPath)) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error('timed out waiting for index pendingRestore[' + relPath + '] to clear');
+  }
+}
+
+module.exports = { SmokeClient };

@@ -11,18 +11,19 @@
 // page and take screenshots. See scripts/dev/README.md.
 
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
 const { createFakeServer } = require('./fake-server');
+const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME } = require('./consts');
 
-const ROOT = path.join(__dirname, '.harness');
+const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
 const USER_DATA = path.join(ROOT, 'userdata');
 const FILES = path.join(ROOT, 'files');
-const DEBUG_PORT = Number(process.env.HARNESS_DEBUG_PORT || 9222);
-const ACCOUNT_ID = 'a'.repeat(32);
-const TOKEN = 'harness-token';
-const SUBJECT = 'Harness User';
+const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
+  ? 9222
+  : Number(process.env.HARNESS_DEBUG_PORT);
 
 app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
 app.commandLine.appendSwitch('disable-gpu');
@@ -72,10 +73,19 @@ function seedConfig(port) {
 function fakeSignIn() {
   return {
     promise: Promise.resolve({
-      token: TOKEN, subject: SUBJECT, deviceName: 'harness-pc', accountId: ACCOUNT_ID,
+      token: TOKEN, subject: SUBJECT, deviceName: DEVICE_NAME, accountId: ACCOUNT_ID,
     }),
     cancel() {},
   };
+}
+
+/** True when something is already listening on the port. */
+function portTaken(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(true));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(false)));
+  });
 }
 
 async function waitForLoad(win, timeoutMs = 15000) {
@@ -105,6 +115,14 @@ async function autoSignIn(win, timeoutMs = 15000) {
 }
 
 async function main() {
+  if (!Number.isInteger(DEBUG_PORT) || DEBUG_PORT < 0) {
+    throw new Error('HARNESS_DEBUG_PORT must be a whole number of 0 or more');
+  }
+  // An explicit port that is already in use would leave the debug socket on
+  // another process's port, so fail before Electron starts.
+  if (DEBUG_PORT > 0 && await portTaken(DEBUG_PORT)) {
+    throw new Error('debug port ' + DEBUG_PORT + ' is already in use');
+  }
   seedFiles();
 
   const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
@@ -127,9 +145,9 @@ async function main() {
   fake.addVersion(folder.id, 'notes/todo.md', demoContent('notes/todo.md'));
   fake.addVersion(folder.id, 'notes/long name with spaces.doc.txt',
     demoContent('notes/long name with spaces.doc.txt'));
-  fake.addDir('empty folder');
-  fake.addDir('archive');
-  fake.addDirMissing('old empty folder');
+  fake.addDir('empty folder', folder.id);
+  fake.addDir('archive', folder.id);
+  fake.addDirMissing('old empty folder', folder.id);
   fake.addVersion(folder.id, 'server only.txt', 'This file is on the server, not on this PC.\n');
 
   const port = await fake.listen();
@@ -137,7 +155,7 @@ async function main() {
   console.log('[harness] fake server on http://127.0.0.1:' + port);
   console.log('[harness] debug port ' + DEBUG_PORT + ', data in ' + ROOT);
 
-  await startApp(require('electron'), { startSignIn: fakeSignIn, hostname: () => 'harness-pc' });
+  await startApp(require('electron'), { startSignIn: fakeSignIn, hostname: () => DEVICE_NAME });
 
   const win = BrowserWindow.getAllWindows()[0];
   if (!win) throw new Error('no window');

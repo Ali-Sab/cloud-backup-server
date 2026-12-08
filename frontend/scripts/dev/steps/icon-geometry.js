@@ -9,17 +9,20 @@
 //
 // `node scripts/dev/drive.js run scripts/dev/steps/icon-geometry.js`
 
+const { ICON_SIZES, iconProblems } = require('../icon-rules');
+
 module.exports = [
   { wait: "document.querySelector('.folder-card')" },
   { click: '.folder-card .open-folder-btn' },
   { wait: "document.querySelector('#file-list li')" },
   { sleep: 400 },
   { eval: `(() => {
+      const iconProblems = ${iconProblems.toString()};
+      const allowed = ${JSON.stringify(ICON_SIZES)};
       const buttons = Array.from(document.querySelectorAll('.file-actions button'))
         .filter((b) => b.getBoundingClientRect().width > 0);
       if (!buttons.length) throw new Error('no visible file-row buttons');
 
-      const allowed = [14, 16, 20];
       const bad = [];
 
       buttons.forEach((btn) => {
@@ -29,23 +32,7 @@ module.exports = [
           bad.push(label + ': no icon');
           return;
         }
-        const s = svg.getBoundingClientRect();
-        const b = btn.getBoundingClientRect();
-        if (!(s.width > 0) || !(s.height > 0)) {
-          bad.push(label + ': icon is ' + s.width + 'x' + s.height);
-          return;
-        }
-        if (Math.abs(s.width - s.height) > 0.5) {
-          bad.push(label + ': icon is not square (' + s.width + 'x' + s.height + ')');
-        }
-        if (!allowed.some((n) => Math.abs(s.width - n) < 0.5)) {
-          bad.push(label + ': icon width ' + s.width + ' is not one of ' + allowed.join('/'));
-        }
-        const dy = Math.abs((s.top + s.height / 2) - (b.top + b.height / 2));
-        const dx = Math.abs((s.left + s.width / 2) - (b.left + b.width / 2));
-        if (dy > 0.5 || dx > 0.5) {
-          bad.push(label + ': off centre by dx=' + dx.toFixed(2) + ' dy=' + dy.toFixed(2));
-        }
+        bad.push(...iconProblems(label, svg.getBoundingClientRect(), btn.getBoundingClientRect(), allowed));
       });
 
       if (bad.length) {

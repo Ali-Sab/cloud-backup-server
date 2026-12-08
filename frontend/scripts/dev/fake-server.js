@@ -11,6 +11,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const { DEVICE_NAME } = require('./consts');
 
 const SESSION_ID = 1;
 const API = '/backup/api/';
@@ -33,12 +34,14 @@ function page(items, after, limit) {
   };
 }
 
-function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc' }) {
+function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME }) {
   const now = Date.now();
   const folders = new Map();
   const files = new Map(); // path -> versions, oldest first
+  const fileFolder = new Map(); // path -> owning folder id
   const content = new Map(); // version id -> Buffer
   const dirs = new Map(); // path -> missing_since | null
+  const dirFolder = new Map(); // path -> owning folder id
   const history = [];
   const scans = new Map(); // scan id -> { seen:Set, sawDirs:boolean, complete:boolean }
   let nextVersionId = 1;
@@ -60,13 +63,14 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
       sha256: sha256(data),
       size: data.length,
       mtime_ms: now,
-      created_at: now - (10 - versions.length) * 60_000,
+      created_at: Date.now(),
       restored_from_version_id: null,
       device_name: deviceName,
       ...extra,
     };
     versions.push(version);
     files.set(filePath, versions);
+    fileFolder.set(filePath, folderId);
     content.set(version.id, Buffer.from(data));
     history.unshift({
       version_id: version.id,
@@ -93,7 +97,15 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
   }
 
   function folderJSON(folder) {
-    const list = [...files.keys()];
+    const list = [...files.keys()].filter((p) => fileFolder.get(p) === folder.id);
+    let lastBackupAt = null;
+    for (const filePath of list) {
+      for (const version of files.get(filePath)) {
+        if (lastBackupAt === null || version.created_at > lastBackupAt) {
+          lastBackupAt = version.created_at;
+        }
+      }
+    }
     return {
       id: folder.id,
       name: folder.name,
@@ -101,8 +113,8 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
       file_count: list.length,
       total_bytes: list.reduce((sum, p) => sum + current(p).size, 0),
       missing_count: list.filter((p) => missingOf(p) !== null).length
-        + [...dirs.values()].filter((since) => since !== null).length,
-      last_backup_at: null,
+        + [...dirs].filter(([p, since]) => since !== null && dirFolder.get(p) === folder.id).length,
+      last_backup_at: lastBackupAt,
     };
   }
 
@@ -142,10 +154,11 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
     return out;
   }
 
-  function decide(entry) {
+  function decide(entry, folderId) {
     if (entry.kind === 'dir') {
       const seen = dirs.has(entry.path);
       if (!seen) dirs.set(entry.path, null);
+      dirFolder.set(entry.path, folderId);
       return { path: entry.path, status: seen ? 'unchanged' : 'created', in_bin: false };
     }
     const cur = current(entry.path);
@@ -300,9 +313,40 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
     }
     if (rest === 'file/content' && m === 'PUT') {
       const filePath = q.get('path') || '';
+      const sha = String(req.headers['x-checksum-sha256'] || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(sha)) return json(res, 400, { error: 'invalid X-Checksum-SHA256' });
+      const rawSize = req.headers['x-file-size'];
+      const size = rawSize === undefined || rawSize === '' ? NaN : Number(rawSize);
+      if (!Number.isInteger(size) || size < 0) return json(res, 400, { error: 'invalid X-File-Size' });
+      if (body.length > size) return json(res, 413, { error: 'request body too large' });
+      if (body.length < size) return json(res, 400, { error: 'checksum or size mismatch' });
+      if (sha256(body) !== sha) return json(res, 400, { error: 'checksum or size mismatch' });
+
+      let mtime = 0;
+      const rawMtime = req.headers['x-mtime-ms'];
+      if (rawMtime !== undefined) {
+        mtime = Number(rawMtime);
+        if (!Number.isInteger(mtime)) return json(res, 400, { error: 'invalid X-Mtime-Ms' });
+      }
+      let restoredFrom = null;
+      const rawRestored = req.headers['x-restored-from-version-id'];
+      if (rawRestored !== undefined) {
+        const id = Number(rawRestored);
+        if (!Number.isInteger(id) || id <= 0) {
+          return json(res, 400, { error: 'invalid X-Restored-From-Version-Id' });
+        }
+        // The header is ignored when the version is not one of this file's.
+        const found = (files.get(filePath) || []).find((v) => v.id === id);
+        restoredFrom = found ? found.id : null;
+      }
+
       const cur = current(filePath);
-      const created = !cur || cur.sha256 !== sha256(body);
-      const version = created ? addVersion(folderId, filePath, body) : cur;
+      const created = !cur || cur.sha256 !== sha;
+      const version = created
+        ? addVersion(folderId, filePath, body, {
+          mtime_ms: mtime, restored_from_version_id: restoredFrom,
+        })
+        : cur;
       return json(res, 200, {
         version_id: version.id, version: version.version, created, in_bin: false,
       });
@@ -322,7 +366,7 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
         for (const entry of entries) if (entry.kind === 'dir') run.sawDirs = true;
         return json(res, 200, { results: entries.map((entry) => {
           run.seen.add(entry.path);
-          return decide(entry);
+          return decide(entry, folderId);
         }) });
       }
       if (scan[2] === 'finish' && m === 'POST') {
@@ -383,8 +427,14 @@ function createFakeServer({ accountId, subject, token, deviceName = 'harness-pc'
     server,
     addFolder,
     addVersion,
-    addDir: (dirPath) => dirs.set(dirPath, null),
-    addDirMissing: (dirPath) => dirs.set(dirPath, now),
+    addDir: (dirPath, folderId) => {
+      dirs.set(dirPath, null);
+      if (folderId != null) dirFolder.set(dirPath, folderId);
+    },
+    addDirMissing: (dirPath, folderId) => {
+      dirs.set(dirPath, now);
+      if (folderId != null) dirFolder.set(dirPath, folderId);
+    },
     markFileMissing: (filePath) => missing.set(filePath, now),
     listen: (port = 0) => new Promise((resolve) => {
       server.listen(port, '127.0.0.1', () => resolve(server.address().port));

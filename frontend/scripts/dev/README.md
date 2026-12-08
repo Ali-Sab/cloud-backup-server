@@ -37,13 +37,16 @@ node scripts/dev/drive.js run scripts/dev/steps/example.js
 A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 `run` executes them in order and prints each `eval` result.
 
+- `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
+
 ## What the fake server holds
 
 Folder **Documents** (server folder `7`, linked to `scripts/dev/.harness/files`):
 
 | Item | On the PC | On the server |
 |---|---|---|
-| `readme.txt` | yes | 2 versions (one from `old-pc`) |
+| `readme.txt` | yes | 3 versions (one from `alicomputer`) |
+| `versions.txt` | yes | 12 versions (`v1`–`v12`; `v5` has no device name) |
 | `notes/todo.md` | yes | yes |
 | `notes/long name with spaces.doc.txt` | yes | yes |
 | `empty folder/` | yes (empty) | yes |

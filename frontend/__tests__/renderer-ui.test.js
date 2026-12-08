@@ -2261,6 +2261,148 @@ describe('version compare', () => {
   });
 });
 
+describe('version history subgrid', () => {
+  const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
+  const CURRENT = {
+    id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+    created_at: 1, restored_from_version_id: null, device_name: 'PC',
+  };
+  const version = (id, number, extra) => ({
+    id, version: number, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+    created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC', ...extra,
+  });
+  const detailsFor = (versions) => ({ file: { current: CURRENT, missing_since: null }, versions });
+
+  async function openVersions(versions) {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    env.routes['GET ' + FILE_URL] = () => http(200, detailsFor(versions));
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    await settle();
+    return { env, modal: $('#metadata-modal') };
+  }
+
+  const versionRow = (modal, number) => {
+    const badge = [...modal.querySelectorAll('.version-badge')].find((b) => text(b) === 'v' + number);
+    return badge && badge.closest('li');
+  };
+
+  const childClasses = (row) => [...row.children].map((el) => el.className);
+
+  const messageRow = (modal, label) => [...modal.querySelectorAll('.backup-history-list li')]
+    .find((li) => text(li) === label);
+
+  test('V1: a version row is one list-row item with pinned direct-child spans', async () => {
+    const { modal } = await openVersions([
+      version(11, 2),
+      version(10, 1, { restored_from_version_id: 11 }),
+    ]);
+    const row = versionRow(modal, 1);
+    expect(row).toBeTruthy();
+    expect([...row.children].every((el) => el.tagName === 'SPAN')).toBe(true);
+    expect(childClasses(row)).toEqual([
+      'version-badge',
+      'backup-history-item-date',
+      'backup-history-item-size',
+      'version-device',
+      'version-provenance',
+      'version-actions',
+    ]);
+    expect(row.querySelector('.version-meta')).toBeNull();
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(false);
+  });
+
+  test('V2: without a device or provenance, actions are still last after date then size', async () => {
+    const { modal } = await openVersions([
+      version(11, 2),
+      version(10, 1, { device_name: null }),
+    ]);
+    const row = versionRow(modal, 1);
+    expect(row).toBeTruthy();
+    expect(childClasses(row)).toEqual([
+      'version-badge',
+      'backup-history-item-date',
+      'backup-history-item-size',
+      'version-actions',
+    ]);
+    expect(row.querySelector('.version-device')).toBeNull();
+    expect(row.querySelector('.version-provenance')).toBeNull();
+    expect(row.lastElementChild.className).toBe('version-actions');
+    const classes = childClasses(row);
+    expect(classes.indexOf('backup-history-item-date'))
+      .toBeLessThan(classes.indexOf('backup-history-item-size'));
+  });
+
+  test('V3: the Refreshing row is a spanning list row', async () => {
+    const { env, modal } = await openVersions([version(11, 2)]);
+    const gate = deferred();
+    env.routes['GET ' + FILE_URL] = () => gate.promise;
+    await click(btnIn(versionRow(modal, 2), 'Restore'));
+
+    const row = messageRow(modal, 'Refreshing…');
+    expect(row).toBeTruthy();
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(true);
+
+    gate.resolve(http(200, detailsFor([version(11, 2)])));
+    await settle();
+  });
+
+  test('V3b: the failed reload row is a spanning list row', async () => {
+    const { env, modal } = await openVersions([version(11, 2)]);
+    env.routes['GET ' + FILE_URL] = () => http(500, {});
+    await click(btnIn(versionRow(modal, 2), 'Restore'));
+
+    const row = messageRow(modal, 'Could not load versions.');
+    expect(row).toBeTruthy();
+    expect(row.classList.contains('list-row')).toBe(true);
+    expect(row.classList.contains('grid-span')).toBe(true);
+  });
+
+  test('V4: the two-class rule overrides the one-class rule at higher specificity', () => {
+    const style = document.createElement('style');
+    style.textContent = '.list-row{display:grid}.list-row.grid-span{display:flex}';
+    document.head.appendChild(style);
+    const plain = document.createElement('li');
+    plain.className = 'list-row';
+    const span = document.createElement('li');
+    span.className = 'list-row grid-span';
+    document.body.appendChild(plain);
+    document.body.appendChild(span);
+    try {
+      expect(getComputedStyle(plain).display).toBe('grid');
+      expect(getComputedStyle(span).display).toBe('flex');
+    } finally {
+      style.remove();
+      plain.remove();
+      span.remove();
+    }
+  });
+
+  test('V5: the stylesheet declares the shared grid and the pinned areas', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(
+      /\.backup-history-list\s*\{[^}]*grid-template-columns\s*:\s*auto\s+auto\s+auto\s+minmax\(\s*0\s*,\s*1fr\s*\)/,
+    );
+    expect(styles).toMatch(/\.list-row\s*\{[^}]*grid-template-columns\s*:\s*subgrid/);
+    expect(styles).toMatch(/\.list-row\.grid-span\s*\{[^}]*display\s*:\s*flex/);
+    expect(styles).toMatch(/\.version-actions\s*\{[^}]*grid-area\s*:\s*3\s*\/\s*1\s*\/\s*4\s*\/\s*5/);
+  });
+
+  test('V6: a row found by its badge is an LI with a badge and a Restore button', async () => {
+    const { modal } = await openVersions([version(11, 2), version(10, 1)]);
+    const row = versionRow(modal, 1);
+    expect(row).toBeTruthy();
+    expect(row.tagName).toBe('LI');
+    expect(row.querySelector('.version-badge')).toBeTruthy();
+    expect(btnIn(row, 'Restore')).toBeTruthy();
+    expect(row.classList.contains('list-row')).toBe(true);
+  });
+});
+
 describe('per-file skip in the file browser', () => {
   const SKIP = 'Skip this file in backups';
   const INCLUDE = 'Include in backups';

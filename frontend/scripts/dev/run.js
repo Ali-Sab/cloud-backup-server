@@ -30,9 +30,16 @@ app.setPath('userData', USER_DATA);
 
 const DEMO = {
   'readme.txt': 'Cloud Backup harness demo.\nEdit me and back up again.\n',
+  'versions.txt': 'Version history demo: twelve versions of this file.\n',
   'notes/todo.md': '# TODO\n\n- [x] Build the harness\n- [ ] Take screenshots\n',
   'notes/long name with spaces.doc.txt': 'A file with a long name.\n',
 };
+
+// Twelve versions make the badge span one and two digit widths (v9 vs v12), so
+// a per-row layout that sizes the badge column by its own text cannot hide.
+// v5 has no device name, which exercises the optional device cell.
+const VERSION_COUNT = 12;
+const NO_DEVICE_VERSION = 5;
 
 /** Makes the demo tree once, keeping any edits from an earlier run. */
 function seedFiles() {
@@ -110,6 +117,13 @@ async function main() {
   fake.addVersion(folder.id, 'readme.txt', demoContent('readme.txt'), {
     restored_from_version_id: v1.id,
   });
+  const versionText = demoContent('versions.txt');
+  for (let n = 1; n <= VERSION_COUNT; n += 1) {
+    fake.addVersion(folder.id, 'versions.txt', versionText, {
+      created_at: Date.now() - (VERSION_COUNT - n) * 86_400_000,
+      device_name: n === NO_DEVICE_VERSION ? null : 'alicomputer',
+    });
+  }
   fake.addVersion(folder.id, 'notes/todo.md', demoContent('notes/todo.md'));
   fake.addVersion(folder.id, 'notes/long name with spaces.doc.txt',
     demoContent('notes/long name with spaces.doc.txt'));

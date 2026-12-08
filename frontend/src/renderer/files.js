@@ -1586,13 +1586,17 @@ if (typeof module !== 'undefined') {
     const versionById = new Map((data.versions || []).map(function (v) { return [v.id, v.version]; }));
 
     (data.versions || []).forEach(function (v) {
-      const li = make('li', undefined, { class: 'backup-history-item' });
-      const meta = make('span', undefined, { class: 'version-meta' });
+      const li = make('li', undefined, { class: 'backup-history-item list-row' });
       const actions = make('span', undefined, { class: 'version-actions' });
-      li.appendChild(meta);
-      li.appendChild(actions);
 
-      meta.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+      li.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+      li.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
+      li.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
+      if (v.device_name) {
+        li.appendChild(make('span', v.device_name, {
+          class: 'version-device', title: 'Device that made this backup',
+        }));
+      }
 
       if (v.restored_from_version_id != null) {
         const sourceVersion = versionById.get(v.restored_from_version_id);
@@ -1600,15 +1604,7 @@ if (typeof module !== 'undefined') {
           ? 'restored from v' + sourceVersion
           : 'restored from earlier version', { class: 'version-provenance' });
         provenance.setAttribute('title', 'This version was created by restoring a previous version');
-        meta.appendChild(provenance);
-      }
-
-      meta.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
-      meta.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
-      if (v.device_name) {
-        meta.appendChild(make('span', v.device_name, {
-          class: 'version-device', title: 'Device that made this backup',
-        }));
+        li.appendChild(provenance);
       }
 
       if (previewType(entry.name)) {
@@ -1647,13 +1643,14 @@ if (typeof module !== 'undefined') {
       });
       actions.appendChild(deleteBtn);
 
+      li.appendChild(actions);
       ul.appendChild(li);
     });
   }
 
   async function reloadVersionList(ul, entry) {
     ul.textContent = '';
-    ul.appendChild(make('li', 'Refreshing…', { class: 'backup-history-item' }));
+    ul.appendChild(make('li', 'Refreshing…', { class: 'backup-history-item list-row grid-span' }));
     try {
       const resp = await window.API.getFile(currentFolderId, entry.relativePath);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -1662,7 +1659,7 @@ if (typeof module !== 'undefined') {
     } catch {
       ul.textContent = '';
       ul.appendChild(make('li', 'Could not load versions.', {
-        class: 'backup-history-item',
+        class: 'backup-history-item list-row grid-span',
       }));
       window.UI.toast('Could not load versions', 'error');
     }

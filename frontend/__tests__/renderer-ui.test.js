@@ -2525,6 +2525,185 @@ describe('version history subgrid', () => {
   });
 });
 
+describe('file tree subgrid', () => {
+  // photos/a.png, photos/raw/b.jpg, notes.txt — two levels of nesting.
+  const nestedEntries = () => entriesResponse([
+    dirEntry('photos'),
+    fileEntry('a.png', { relativePath: 'photos/a.png' }),
+    dirEntry('raw', { relativePath: 'photos/raw' }),
+    fileEntry('b.jpg', { relativePath: 'photos/raw/b.jpg' }),
+    fileEntry('notes.txt'),
+  ]);
+
+  const expectSpanningRow = (el) => {
+    expect(el).toBeTruthy();
+    expect(el.classList.contains('list-row')).toBe(true);
+    expect(el.classList.contains('grid-span')).toBe(true);
+  };
+
+  // The body of the `@media (max-width: 600px)` block, with nested braces.
+  function mediaBlock(css) {
+    const at = css.search(/@media\s*\(\s*max-width\s*:\s*600px\s*\)/);
+    if (at === -1) return null;
+    const open = css.indexOf('{', at);
+    if (open === -1) return null;
+    let depth = 0;
+    for (let i = open; i < css.length; i++) {
+      if (css[i] === '{') depth++;
+      else if (css[i] === '}') {
+        depth--;
+        if (depth === 0) return css.slice(open + 1, i);
+      }
+    }
+    return null;
+  }
+
+  test('S1: every row is a direct list/tree child and carries list-row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(nestedEntries());
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    await click(rowFor('photos').querySelector('.tree-toggle'));
+    await click(rowFor('raw').querySelector('.tree-toggle'));
+
+    const listEl = $('#file-list');
+    const rows = [...document.querySelectorAll('#file-list .file-item')];
+    expect(rows).toHaveLength(5);
+    for (const row of rows) {
+      expect(row.tagName).toBe('LI');
+      expect(row.classList.contains('list-row')).toBe(true);
+      const parent = row.parentElement;
+      expect(parent === listEl || parent.classList.contains('tree-children')).toBe(true);
+    }
+
+    const expanded = [...document.querySelectorAll('.tree-children:not(.hidden)')];
+    expect(expanded.length).toBeGreaterThanOrEqual(2);
+    for (const children of expanded) {
+      for (const child of children.children) {
+        expect(
+          child.classList.contains('file-item') || child.classList.contains('tree-children'),
+        ).toBe(true);
+      }
+    }
+  });
+
+  test('S2a: skeleton rows are spanning list rows', async () => {
+    const env = load({});
+    const gate = deferred();
+    env.bridge.readDirectory.mockReturnValue(gate.promise);
+    const shown = window.Files.show(1, '/home/u/Docs');
+    await settle();
+
+    const rows = [...document.querySelectorAll('#file-list .skeleton-row')];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expectSpanningRow(row);
+
+    gate.resolve(entriesResponse([]));
+    await shown;
+  });
+
+  test('S2b: the empty-folder row is a spanning list row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    await openFiles(env);
+
+    const row = $('#file-list .file-item');
+    expect(text(row)).toContain('Empty folder');
+    expectSpanningRow(row);
+  });
+
+  test('S2c: the folder-unavailable row is a spanning list row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(fail('unavailable'));
+    await openFiles(env);
+
+    const row = $('#file-list .file-item');
+    expect(text(row)).toContain('Folder is not available.');
+    expectSpanningRow(row);
+  });
+
+  test('S2d: the render-error row is a spanning list row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('bad', { relativePath: 0 }),
+    ]));
+    await openFiles(env);
+
+    const row = $('#file-list .file-item');
+    expect(text(row)).toContain('Something went wrong rendering the file list');
+    expectSpanningRow(row);
+  });
+
+  test('S2e: the search-empty row is a spanning list row', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    const input = $('#file-search-input');
+    input.value = 'zzz';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    const row = $('#file-list .file-item');
+    expect(row.querySelector('.file-search-empty')).toBeTruthy();
+    expectSpanningRow(row);
+  });
+
+  test('S3: a file row is a grid item and a spanning row keeps its flex layout', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.list-row\s*\{[^}]*display\s*:\s*grid/);
+    expect(styles).toMatch(/\.list-row\.grid-span\s*\{[^}]*display\s*:\s*flex/);
+  });
+
+  test('S4: the stylesheet declares the tracks, the nested subgrid and the 600 px stack', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.file-list\s*\{[^}]*display\s*:\s*grid/);
+    expect(styles).toMatch(
+      /\.file-list\s*\{[^}]*grid-template-columns\s*:[^;}]*minmax\(\s*0\s*,\s*1fr\s*\)/,
+    );
+    // The base gap between the list's tracks.
+    expect(styles).toMatch(/\.file-list\s*\{[^}]*column-gap\s*:\s*10px\s*[;}]/);
+    // A row's own gap is the only row spacing left when the columns stack at 600 px.
+    expect(styles).toMatch(/\.file-item\s*\{[^}]*\bgap\s*:\s*10px\s*[;}]/);
+    expect(styles).toMatch(/\.list-row\s*\{[^}]*grid-template-columns\s*:\s*subgrid/);
+    expect(styles).toMatch(/\.tree-children\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/);
+    expect(styles).toMatch(/\.tree-children\s*\{[^}]*grid-template-columns\s*:\s*subgrid/);
+
+    // Each row child is pinned to its own track in the wide layout.
+    expect(styles).toMatch(/\.file-item\s*>\s*\.tree-toggle[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(styles).toMatch(/\.file-item\s*>\s*\.file-indent[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(styles).toMatch(/\.file-item\s*>\s*\.file-icon[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
+    expect(styles).toMatch(/\.file-item\s*>\s*\.file-name[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
+    expect(styles).toMatch(/\.file-item\s*>\s*\.file-meta[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+    expect(styles).toMatch(/\.file-item\s*>\s*\.file-actions[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
+
+    const block = mediaBlock(styles);
+    expect(block).toBeTruthy();
+    // Exactly three tracks: the trailing auto tracks drop out when stacked.
+    expect(block).toMatch(
+      /\.file-list\s*\{[^}]*grid-template-columns\s*:\s*20px\s+20px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s*[;}]/,
+    );
+    expect(block).toMatch(/\.file-item\s*>\s*\.file-meta[^{]*\{[^}]*grid-area\s*:\s*2\s*\/\s*3/);
+    expect(block).toMatch(
+      /\.file-item\s*>\s*\.file-actions[^{]*\{[^}]*grid-area\s*:\s*3\s*\/\s*1\s*\/\s*4\s*\/\s*4/,
+    );
+
+    // The media rule and the base pins are both 0,2,0, so source order decides:
+    // the narrow-screen block must come after the base pins it overrides.
+    const mediaAt = styles.search(/@media\s*\(\s*max-width\s*:\s*600px\s*\)/);
+    const metaPinAt = styles.search(/\.file-item\s*>\s*\.file-meta[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+    const actionsPinAt = styles.search(
+      /\.file-item\s*>\s*\.file-actions[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/,
+    );
+    expect(metaPinAt).toBeGreaterThanOrEqual(0);
+    expect(actionsPinAt).toBeGreaterThanOrEqual(0);
+    expect(mediaAt).toBeGreaterThan(metaPinAt);
+    expect(mediaAt).toBeGreaterThan(actionsPinAt);
+  });
+});
+
 describe('per-file skip in the file browser', () => {
   const SKIP = 'Skip this file in backups';
   const INCLUDE = 'Include in backups';

@@ -629,7 +629,7 @@ if (typeof module !== 'undefined') {
     const widths = [55, 70, 45, 80, 60, 50];
     const fragment = document.createDocumentFragment();
     for (let i = 0; i < count; i++) {
-      const li = make('li', undefined, { class: 'skeleton-row' });
+      const li = make('li', undefined, { class: 'skeleton-row list-row grid-span' });
       li.appendChild(make('span', undefined, { class: 'skeleton skeleton-icon' }));
       const line = make('span', undefined, { class: 'skeleton skeleton-line' });
       line.style.maxWidth = widths[i % widths.length] + '%';
@@ -675,7 +675,7 @@ if (typeof module !== 'undefined') {
     const listEl = document.getElementById('file-list');
     if (!listEl) return;
     listEl.textContent = '';
-    const li = make('li', undefined, { class: 'file-item file-empty' });
+    const li = make('li', undefined, { class: 'file-item file-empty list-row grid-span' });
     li.appendChild(make('span', 'Folder is not available.', { class: 'file-list-error-msg' }));
     const retry = make('button', 'Retry');
     retry.addEventListener('click', async function () {
@@ -821,7 +821,7 @@ if (typeof module !== 'undefined') {
     } catch (err) {
       console.error('[Files] renderView error:', err);
       listEl.textContent = '';
-      const li = make('li', undefined, { class: 'file-item file-empty' });
+      const li = make('li', undefined, { class: 'file-item file-empty list-row grid-span' });
       li.appendChild(make('span', 'Something went wrong rendering the file list', {
         class: 'file-list-error-msg',
       }));
@@ -863,7 +863,7 @@ if (typeof module !== 'undefined') {
     if (Object.keys(viewNode.children).length === 0) {
       listEl.appendChild(buildEmptyRow('Empty folder', 'No files here yet.'));
     } else if (_searchQuery && Object.keys(filteredChildren).length === 0) {
-      const li = make('li', undefined, { class: 'file-item file-empty' });
+      const li = make('li', undefined, { class: 'file-item file-empty list-row grid-span' });
       li.appendChild(make('span', 'No files match "' + _searchQuery + '"', {
         class: 'file-search-empty',
       }));
@@ -874,7 +874,7 @@ if (typeof module !== 'undefined') {
   }
 
   function buildEmptyRow(title, body) {
-    const li = make('li', undefined, { class: 'file-item file-empty file-item-empty-wrap' });
+    const li = make('li', undefined, { class: 'file-item file-empty file-item-empty-wrap list-row grid-span' });
     const wrap = make('div', undefined, { class: 'empty-state empty-state--compact' });
     wrap.appendChild(make('div', '📂', { class: 'empty-state-icon' }));
     wrap.appendChild(make('h3', title, { class: 'empty-state-title' }));
@@ -1024,7 +1024,7 @@ if (typeof module !== 'undefined') {
 
   function buildDirectoryRow(name, entry, node, relPath) {
     const isOpen = expandedPaths.has(relPath);
-    const li = make('li', undefined, { class: 'file-item is-dir' });
+    const li = make('li', undefined, { class: 'file-item is-dir list-row' });
 
     const toggle = make('button', undefined, {
       class: 'tree-toggle', 'aria-label': isOpen ? 'Collapse' : 'Expand',
@@ -1079,7 +1079,7 @@ if (typeof module !== 'undefined') {
     const skipped = skippedFiles.has(relPath);
     const status = uploadStatus.get(relPath);
     const li = make('li', undefined, {
-      class: 'file-item'
+      class: 'file-item list-row'
         + (isCloudOnly ? ' cloud-only' : '')
         + (status === 'outdated' ? ' outdated-file' : '')
         + (skipped ? ' skipped-file' : ''),

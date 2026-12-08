@@ -15,6 +15,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
 const { DEVICE_NAME, OLD_LAPTOP_TOKEN } = require('./consts');
 
 const SESSION_ID = 1;
@@ -27,6 +28,72 @@ function comparePath(a, b) {
   return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
+// ---- Failure injection -----------------------------------------------------
+
+// The scenario file names real routes, not HTTP details, so a rule reads the
+// same as a flow's comment. A request that is not one of these routes cannot
+// match a rule.
+function scenarioInfo(req, url) {
+  const p = url.pathname.slice(API.length);
+  const q = url.searchParams;
+  const content = /^folders\/(\d+)\/file\/content$/.exec(p);
+  if (content && req.method === 'PUT') {
+    return { route: 'put-file-content', path: q.get('path') || '', version_id: null };
+  }
+  if (content && req.method === 'GET') {
+    return { route: 'get-file-content', path: q.get('path') || '', version_id: q.get('version_id') };
+  }
+  const file = /^folders\/(\d+)\/file$/.exec(p);
+  if (file && req.method === 'GET') {
+    return { route: 'get-file', path: q.get('path') || '', version_id: null };
+  }
+  return null;
+}
+
+function ruleMatches(match, info) {
+  if (!match || typeof match !== 'object') return false;
+  if (match.route !== undefined && match.route !== info.route) return false;
+  if (match.path !== undefined && match.path !== info.path) return false;
+  if (match.version_id !== undefined
+    && String(match.version_id) !== String(info.version_id)) return false;
+  return true;
+}
+
+// Reads the rules afresh on every request. A missing or unparseable file means
+// "serve normally": a broken scenario must never turn into a 500.
+function readScenarioRules(scenarioFile) {
+  if (!scenarioFile) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
+  } catch {
+    return [];
+  }
+  return parsed && Array.isArray(parsed.rules) ? parsed.rules : [];
+}
+
+// Returns the action of the first matching rule that still has uses left, and
+// counts the use. `consumed` is per process, so a fresh harness starts clean.
+// The key is the rule's content plus how many identical rules precede it: a
+// changed rule restarts its count, an identical one keeps it even if it moves.
+function applyScenario(rules, info, consumed) {
+  const seen = new Map();
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule || !ruleMatches(rule.match, info)) continue;
+    const json = JSON.stringify(rule);
+    const ordinal = seen.get(json) || 0;
+    seen.set(json, ordinal + 1);
+    const limit = Number.isInteger(rule.count) ? rule.count : 1;
+    const key = json + '#' + ordinal;
+    const used = consumed.get(key) || 0;
+    if (used >= limit) continue;
+    consumed.set(key, used + 1);
+    return rule.action && typeof rule.action === 'object' ? rule.action : null;
+  }
+  return null;
+}
+
 function page(items, after, limit) {
   const rest = items.filter((item) => comparePath(item, after) > 0);
   const slice = rest.slice(0, limit);
@@ -36,7 +103,7 @@ function page(items, after, limit) {
   };
 }
 
-function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME }) {
+function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME, scenarioFile = null }) {
   const now = Date.now();
   const folders = new Map();
   const files = new Map(); // path -> versions, oldest first
@@ -51,6 +118,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
   let nextTrashId = 1;
   let nextFolderId = 7;
   let nextDeviceId = SESSION_ID + 2;
+  const scenarioConsumed = new Map(); // rule index -> times fired
 
   // Sessions and devices are one thing here: a token names one device. The real
   // server keeps a session row per device and deletes it on logout, which is the
@@ -257,7 +325,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
     }
   }
 
-  async function route(req, res, url, body, who) {
+  async function route(req, res, url, body, who, action) {
     const p = url.pathname.slice(API.length);
     const q = url.searchParams;
     const m = req.method;
@@ -352,7 +420,12 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
       const filePath = q.get('path') || '';
       const file = fileObject(filePath);
       if (!file) return json(res, 404, { error: 'not found' });
-      const versions = [...files.get(filePath)].reverse().map((v) => ({ ...v }));
+      let versions = [...files.get(filePath)].reverse().map((v) => ({ ...v }));
+      // Drops ids from the list only, so file.current still names one of them.
+      if (action && action.type === 'hideVersions') {
+        const hidden = new Set((Array.isArray(action.ids) ? action.ids : []).map(String));
+        versions = versions.filter((v) => !hidden.has(String(v.id)));
+      }
       return json(res, 200, { file, versions });
     }
     if (rest === 'file' && m === 'DELETE') {
@@ -371,7 +444,11 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
         version = current(filePath);
       }
       if (!version) return json(res, 404, { error: 'not found' });
-      const data = content.get(version.id) || Buffer.alloc(0);
+      let data = content.get(version.id) || Buffer.alloc(0);
+      if (action && action.type === 'corrupt' && data.length > 0) {
+        data = Buffer.from(data);
+        data[Math.floor(data.length / 2)] ^= 0xff;
+      }
       res.writeHead(200, {
         'content-type': 'application/octet-stream',
         'content-length': data.length,
@@ -482,10 +559,31 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
     const who = callerOf(req);
     if (!who) return json(res, 401, { error: 'authentication required' });
     const body = await readBody(req);
+    // A rule is matched from the real route, after the body is read. A respond
+    // therefore fires before any state changes (a PUT never reaches addVersion).
+    const info = scenarioInfo(req, url);
+    const action = info
+      ? applyScenario(readScenarioRules(scenarioFile), info, scenarioConsumed)
+      : null;
+    if (action && action.type === 'respond') {
+      // A trusted file, but a bad status would throw in writeHead outside the
+      // route try/catch, so treat it as no rule rather than crash the harness.
+      const status = action.status;
+      if (Number.isInteger(status) && status >= 100 && status <= 599) {
+        return json(res, status, { error: action.error });
+      }
+      console.error('[harness] scenario ignored: bad status ' + JSON.stringify(status));
+    }
+    // Destroy only after the whole body is read, so the client saw its request
+    // sent and now sees a request error, not a truncated-body error.
+    if (action && action.type === 'reset') {
+      req.socket.destroy();
+      return undefined;
+    }
     const parsed = req.method === 'PUT' ? body : parseJSON(body);
     if (parsed === null) return json(res, 400, { error: 'invalid request body' });
     try {
-      await route(req, res, url, parsed, who);
+      await route(req, res, url, parsed, who, action);
     } catch (err) {
       console.error('[fake-server]', err);
       json(res, 500, { error: 'internal_error' });

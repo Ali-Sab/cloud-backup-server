@@ -10,14 +10,6 @@ const sha256 = require('../../sha256');
 const NEW_TEXT = 'Smoke backup payload.\n';
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-async function folderLastBackup(t, folderId) {
-  const res = await t.api('GET', 'folders');
-  if (res.status !== 200) t.fail('GET folders answered ' + res.status);
-  const folder = (res.body.folders || []).find((f) => f.id === folderId);
-  if (!folder) t.fail('folder ' + folderId + ' is not on the server');
-  return folder.last_backup_at;
-}
-
 function newestVersion(t, res, label) {
   if (res.status !== 200) t.fail('GET file ' + label + ' answered ' + res.status);
   const versions = (res.body && res.body.versions) || [];
@@ -32,7 +24,7 @@ module.exports = {
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
     const folderId = await t.folderId();
-    const before = await folderLastBackup(t, folderId);
+    const before = (await t.folder(folderId)).last_backup_at;
     if (typeof before !== 'number') t.fail('the seeded folder has no last_backup_at');
 
     // Written before the folder opens, so the first listing sees them whether
@@ -75,7 +67,7 @@ module.exports = {
     if (emptyVersion.size !== 0) t.fail('smoke-empty.bin size is ' + emptyVersion.size);
     if (emptyVersion.sha256 !== EMPTY_SHA) t.fail('smoke-empty.bin sha is ' + emptyVersion.sha256);
 
-    const after = await folderLastBackup(t, folderId);
+    const after = (await t.folder(folderId)).last_backup_at;
     if (!(typeof after === 'number' && after > before)) {
       t.fail('last_backup_at did not increase: ' + before + ' -> ' + after);
     }

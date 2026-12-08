@@ -151,6 +151,24 @@ class SmokeClient {
     return this.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent(name));
   }
 
+  /** The folder's row from GET folders; fails when the server does not list it. */
+  async folder(folderId) {
+    const res = await this.api('GET', 'folders');
+    if (res.status !== 200) this.fail('GET folders answered ' + res.status);
+    const found = (res.body && res.body.folders || []).find((f) => f.id === folderId);
+    if (!found) this.fail('folder ' + folderId + ' is not on the server');
+    return found;
+  }
+
+  /** The version whose public number is `number`; fails when the file lacks it. */
+  async versionByNumber(folderId, name, number) {
+    const res = await this.fileResponse(folderId, name);
+    if (res.status !== 200) this.fail('GET ' + name + ' answered ' + res.status);
+    const found = ((res.body && res.body.versions) || []).find((v) => v.version === number);
+    if (!found) this.fail(name + ' has no v' + number + ' on the server');
+    return found;
+  }
+
   /** Page JS for the row whose .file-name text is exactly `name`. */
   rowJs(name) {
     return `Array.from(document.querySelectorAll('#file-list li.file-item')).find((li) => {
@@ -267,6 +285,64 @@ class SmokeClient {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     throw new Error('timed out waiting for index pendingRestore[' + relPath + '] to clear');
+  }
+
+  /** Like waitIndexNoPending, but waits for the marker to be present and returns it. */
+  async waitIndexPending(folderId, relPath, timeoutMs = 10000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const index = this.index(folderId);
+      if (index && index.entries && index.entries[relPath] && index.pendingRestore
+        && Object.prototype.hasOwnProperty.call(index.pendingRestore, relPath)) {
+        return index.pendingRestore[relPath];
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error('timed out waiting for index pendingRestore[' + relPath + ']');
+  }
+
+  /** Writes the fake server's per-flow failure rules. Re-read on every request. */
+  writeScenario(rules) {
+    const file = path.join(this.root, 'scenario.json');
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ rules }));
+    fs.renameSync(tmp, file);
+  }
+
+  /** Drops the scenario file, so the fake server serves normally again. */
+  clearScenario() {
+    fs.rmSync(path.join(this.root, 'scenario.json'), { force: true });
+  }
+
+  /** Creates <root>/files/<relPath> as a directory (and any parents). */
+  mkdirLocal(relPath) {
+    fs.mkdirSync(this.filesPath(relPath), { recursive: true });
+  }
+
+  /** Names in <root>/files/<relPath>, sorted, or null when the dir is absent. */
+  listLocalDir(relPath) {
+    try {
+      return fs.readdirSync(this.filesPath(relPath)).sort();
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Opens `fileName`'s version history (if it is not already open) and clicks
+   * Restore on version `versionNo`. Keeps an open modal intact so a flow can
+   * change the server between opening the list and clicking restore.
+   */
+  async clickVersionRestore(fileName, versionNo) {
+    const open = await this.eval(
+      `!!document.querySelector('#metadata-modal .backup-history-item')`,
+    );
+    if (!open) {
+      await this.clickRowButton(fileName, '.file-info-btn');
+      await this.wait("document.querySelector('#metadata-modal .backup-history-item')");
+    }
+    await this.clickVersionButton('v' + versionNo, '.version-restore-btn');
   }
 }
 

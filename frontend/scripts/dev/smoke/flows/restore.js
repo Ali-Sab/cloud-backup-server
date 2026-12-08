@@ -22,10 +22,7 @@ module.exports = {
     const folderId = await t.folderId();
 
     // The version whose public number is 1 (the list is newest first, so not versions[0]).
-    const before = await t.fileResponse(folderId, 'readme.txt');
-    if (before.status !== 200) t.fail('GET readme.txt answered ' + before.status);
-    const v1 = ((before.body && before.body.versions) || []).find((v) => v.version === 1);
-    if (!v1) t.fail('readme.txt has no v1 on the server');
+    const v1 = await t.versionByNumber(folderId, 'readme.txt', 1);
 
     await t.clickRowButton('readme.txt', '.file-info-btn');
     await t.wait("document.querySelector('#metadata-modal .backup-history-list .backup-history-item')");

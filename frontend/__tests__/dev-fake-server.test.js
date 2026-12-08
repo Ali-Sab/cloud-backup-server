@@ -5,6 +5,9 @@
 // shorter or mismatched one, and an accepted zero-byte upload.
 
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { createFakeServer } = require('../scripts/dev/fake-server');
 const { TOKEN, OLD_LAPTOP_TOKEN, DEVICE_NAME } = require('../scripts/dev/consts');
 
@@ -28,13 +31,13 @@ afterEach(async () => {
   await fake.close();
 });
 
-function url(pathAndQuery) {
-  return 'http://127.0.0.1:' + port + '/backup/api/' + pathAndQuery;
+function url(pathAndQuery, atPort = port) {
+  return 'http://127.0.0.1:' + atPort + '/backup/api/' + pathAndQuery;
 }
 
-function uploadInto(folderId, filePath, body, headers = {}) {
+function uploadInto(folderId, filePath, body, headers = {}, atPort = port) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
-  return fetch(url('folders/' + folderId + '/file/content?path=' + encodeURIComponent(filePath)), {
+  return fetch(url('folders/' + folderId + '/file/content?path=' + encodeURIComponent(filePath), atPort), {
     method: 'PUT',
     headers: {
       authorization: 'Bearer ' + TOKEN,
@@ -57,11 +60,15 @@ async function getFolders() {
   return (id) => body.folders.find((f) => f.id === id);
 }
 
-async function getFile(filePath) {
-  const res = await fetch(url('folders/' + folder.id + '/file?path=' + encodeURIComponent(filePath)), {
+async function getFileAt(folderId, filePath, atPort = port) {
+  const res = await fetch(url('folders/' + folderId + '/file?path=' + encodeURIComponent(filePath), atPort), {
     headers: { authorization: 'Bearer ' + TOKEN },
   });
   return { status: res.status, body: res.status === 200 ? await res.json() : null };
+}
+
+function getFile(filePath) {
+  return getFileAt(folder.id, filePath);
 }
 
 describe('upload headers', () => {
@@ -338,3 +345,203 @@ describe('folder missing_count', () => {
     expect(get(other.id).missing_count).toBe(0);
   });
 });
+
+describe('scenario injection', () => {
+  let scenarioDir;
+  let scenarioFile;
+  let scenarioFake;
+  let scenarioPort;
+  let scenarioFolder;
+
+  beforeEach(async () => {
+    scenarioDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbs-scenario-'));
+    scenarioFile = path.join(scenarioDir, 'scenario.json');
+    scenarioFake = createFakeServer({
+      accountId: 'a'.repeat(32), subject: 'Harness User', token: TOKEN, scenarioFile,
+    });
+    scenarioFolder = scenarioFake.addFolder('Documents');
+    scenarioPort = await scenarioFake.listen();
+  });
+
+  afterEach(async () => {
+    await scenarioFake.close();
+    fs.rmSync(scenarioDir, { recursive: true, force: true });
+  });
+
+  function scenarioUrl(pathAndQuery) {
+    return url(pathAndQuery, scenarioPort);
+  }
+
+  function writeScenario(rules) {
+    fs.writeFileSync(scenarioFile, JSON.stringify({ rules }));
+  }
+
+  function scenarioUpload(filePath, body) {
+    return uploadInto(scenarioFolder.id, filePath, body, {}, scenarioPort);
+  }
+
+  function scenarioGetFile(filePath) {
+    return getFileAt(scenarioFolder.id, filePath, scenarioPort);
+  }
+
+  async function scenarioGetContent(filePath, versionId) {
+    const res = await fetch(scenarioUrl('folders/' + scenarioFolder.id + '/file/content?path='
+      + encodeURIComponent(filePath) + '&version_id=' + versionId), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+  }
+
+  test('no scenario file serves normally', async () => {
+    const res = await scenarioUpload('normal.txt', 'body');
+    expect(res.status).toBe(200);
+    expect((await scenarioGetFile('normal.txt')).body.versions).toHaveLength(1);
+  });
+
+  test('a respond rule answers the exact 507 body and adds no version', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'full.txt' },
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    }]);
+    const res = await scenarioUpload('full.txt', 'body');
+    expect(res.status).toBe(507);
+    expect(await res.json()).toEqual({ error: 'insufficient storage' });
+    expect((await scenarioGetFile('full.txt')).status).toBe(404);
+  });
+
+  test('an invalid respond status is ignored, not fatal', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'odd.txt' },
+      action: { type: 'respond', status: 'bad', error: 'nonsense' },
+    }]);
+    const res = await scenarioUpload('odd.txt', 'body');
+    expect(res.status).toBe(200);
+    expect((await scenarioGetFile('odd.txt')).body.versions).toHaveLength(1);
+  });
+
+  test('a rule does not fire on a different path', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'hit.txt' },
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    }]);
+    expect((await scenarioUpload('miss.txt', 'body')).status).toBe(200);
+    expect((await scenarioGetFile('miss.txt')).body.versions).toHaveLength(1);
+    // The rule is still armed for its own path.
+    expect((await scenarioUpload('hit.txt', 'body')).status).toBe(507);
+  });
+
+  test('a version_id rule does not fire on another version', async () => {
+    await scenarioUpload('versions.txt', 'one');
+    await scenarioUpload('versions.txt', 'two');
+    const file = (await scenarioGetFile('versions.txt')).body;
+    const v1 = file.versions.find((v) => v.version === 1);
+    writeScenario([{
+      match: { route: 'get-file-content', path: 'versions.txt', version_id: v1.id },
+      action: { type: 'corrupt' },
+    }]);
+    const v2 = file.versions.find((v) => v.version === 2);
+    const untouched = await scenarioGetContent('versions.txt', v2.id);
+    expect(untouched.body.toString()).toBe('two');
+    const flipped = await scenarioGetContent('versions.txt', v1.id);
+    expect(flipped.body.toString()).not.toBe('one');
+  });
+
+  test('a rule is consumed after its count', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'once.txt' },
+      count: 1,
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    }]);
+    expect((await scenarioUpload('once.txt', 'body')).status).toBe(507);
+    expect((await scenarioUpload('once.txt', 'body')).status).toBe(200);
+  });
+
+  test('rewriting a spent rule with new content re-arms it', async () => {
+    const rule = (error) => ({
+      match: { route: 'put-file-content', path: 'rearm.txt' },
+      action: { type: 'respond', status: 507, error },
+    });
+    writeScenario([rule('first')]);
+    expect((await scenarioUpload('rearm.txt', 'body')).status).toBe(507);
+
+    // Same index, different content: the count belongs to the old rule.
+    writeScenario([rule('second')]);
+    const res = await scenarioUpload('rearm.txt', 'body');
+    expect(res.status).toBe(507);
+    expect((await res.json()).error).toBe('second');
+  });
+
+  test('rewriting an identical rule keeps it spent, even at another index', async () => {
+    const spent = {
+      match: { route: 'put-file-content', path: 'spent.txt' },
+      count: 1,
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    };
+    writeScenario([spent]);
+    expect((await scenarioUpload('spent.txt', 'body')).status).toBe(507);
+
+    // Identical content, now second: the rule must still be spent.
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'other.txt' },
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    }, spent]);
+    expect((await scenarioUpload('spent.txt', 'body')).status).toBe(200);
+  });
+
+  test('reset rejects the fetch and adds no version', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'cut.txt' },
+      action: { type: 'reset' },
+    }]);
+    await expect(scenarioUpload('cut.txt', 'body')).rejects.toThrow();
+    expect((await scenarioGetFile('cut.txt')).status).toBe(404);
+  });
+
+  test('corrupt flips exactly one byte of the downloaded body', async () => {
+    const body = Buffer.from('abcdefghij');
+    expect((await scenarioUpload('flip.txt', body)).status).toBe(200);
+    const version = (await scenarioGetFile('flip.txt')).body.versions[0];
+
+    writeScenario([{
+      match: { route: 'get-file-content', path: 'flip.txt', version_id: version.id },
+      action: { type: 'corrupt' },
+    }]);
+    const res = await scenarioGetContent('flip.txt', version.id);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(body.length);
+    const diffs = [];
+    for (let i = 0; i < body.length; i += 1) if (res.body[i] !== body[i]) diffs.push(i);
+    expect(diffs).toEqual([Math.floor(body.length / 2)]);
+  });
+
+  test('hideVersions drops the id from the list but leaves file.current', async () => {
+    await scenarioUpload('hide.txt', 'one');
+    await scenarioUpload('hide.txt', 'two');
+    const versions = (await scenarioGetFile('hide.txt')).body.versions;
+    const newest = versions.find((v) => v.version === 2);
+    const oldest = versions.find((v) => v.version === 1);
+
+    writeScenario([{
+      match: { route: 'get-file', path: 'hide.txt' },
+      action: { type: 'hideVersions', ids: [oldest.id] },
+    }]);
+    const hidden = await scenarioGetFile('hide.txt');
+    expect(hidden.body.versions.map((v) => v.id)).toEqual([newest.id]);
+    expect(hidden.body.file.current.id).toBe(newest.id);
+  });
+
+  test('an unparseable scenario file serves normally', async () => {
+    fs.writeFileSync(scenarioFile, '{ this is not json');
+    expect((await scenarioUpload('broken.txt', 'body')).status).toBe(200);
+  });
+
+  test('deleting the scenario file mid-run serves normally', async () => {
+    writeScenario([{
+      match: { route: 'put-file-content', path: 'gone.txt' },
+      action: { type: 'respond', status: 507, error: 'insufficient storage' },
+    }]);
+    fs.rmSync(scenarioFile, { force: true });
+    expect((await scenarioUpload('gone.txt', 'body')).status).toBe(200);
+  });
+});
+

@@ -134,7 +134,10 @@ async function main() {
   }
   seedFiles();
 
-  fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
+  fake = createFakeServer({
+    accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN,
+    scenarioFile: path.join(ROOT, 'scenario.json'),
+  });
   const folder = fake.addFolder('Documents');
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,

@@ -90,6 +90,48 @@ real regression is a defect in the flow.
 | `delete-cloud` | deletes `readme.txt` from the cloud | the API answers 404, the row turns local-only, the local bytes are untouched |
 | `revoke-device` | revokes `old-laptop` from Account | both tokens answer before the click; afterwards the device list has one row, `old-laptop` answers 401 and the current token still answers 200 |
 | `signout-signin` | signs out from the avatar menu, then signs in again | sign-out sends `POST auth/logout` (the old token answers 401), the app reports signed out then signed in, and the old token stays 401 |
+| `quota-507` | the fake answers 507 to a new file's upload, then the quota clears | the storage-full toast, no server version, a local-only row with no marker, then a normal upload with the right sha/size and a later `last_backup_at` |
+| `version-gone-restore` | v1 is in the open history but hidden from `get-file` | the "could not find this version" toast, unchanged local bytes, no marker, then v2 restores on the same modal |
+| `checksum-mismatch-download` | v1's download body is corrupted by one byte | the download-error toast, unchanged local bytes, no `.cbtmp-` file, no marker, then a clean v1 restore as v4 with its sha and provenance |
+| `unreachable-mid-restore` | the server drops the socket on the restore's re-upload | the "not backed up yet" toast, restored local bytes, a surviving `pendingRestore` marker, the server still at three versions, then one backup restores the provenance |
+| `double-click-backup` | two Backup clicks in one synchronous eval | the disabled button delivers one click, and the server has one version and one history item |
+| `large-file` | a 5 MiB deterministic file is backed up (180 s budget) | one version with the exact size and sha; a dropped chunk fails the fake's checksum |
+| `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
+
+### Failure injection
+
+A flow can make the fake server fail on purpose with `<HARNESS_ROOT>/scenario.json`
+(written by `t.writeScenario(rules)`, removed by `t.clearScenario()`). The fake
+re-reads the file on every request and keeps the use count in memory, so one
+rule fires `count` times (default 1) and no new HTTP route is added.
+
+```json
+{
+  "rules": [
+    {
+      "match": { "route": "put-file-content", "path": "smoke-quota.txt" },
+      "count": 1,
+      "action": { "type": "respond", "status": 507, "error": "insufficient storage" }
+    }
+  ]
+}
+```
+
+`match` may name `route`, `path` and, for `get-file-content`, `version_id`; every
+field that is present must match. Routes are `put-file-content`,
+`get-file-content` and `get-file`.
+
+| `action.type` | Fields | Effect |
+|---|---|---|
+| `respond` | `status`, `error` | answers `status` with `{error}` and changes no state; on PUT it runs before `addVersion` |
+| `reset` | — | reads the whole body, then destroys the socket (the client sees a network error, not a response) |
+| `corrupt` | — | answers the download with the body's middle byte flipped |
+| `hideVersions` | `ids` | removes those ids from the `versions` array of `get-file`; `file.current` is untouched |
+
+A missing or unparseable scenario file means "no rules, serve normally". A rule
+that names an impossible status (or an unknown action) is ignored and the
+request is served normally; the scenario channel never crashes the harness.
+
 
 ### Token model
 
@@ -125,6 +167,14 @@ assert fires, revert. All of these are recorded here.
 | `revoke-device` | return from `revoke` before `API.revokeDevice` | `timed out waiting for the server to drop old-laptop` |
 | `signout-signin` | make `signOut` skip `postLogout` | `session with the signed-out token answered 200, expected 401` |
 | `signout-signin` | make `fakeSignIn` always return `TOKEN` | `timed out waiting for: (() => { … dashboard … })()` (the revoked token cannot serve the session) |
+| `quota-507` | create the version before answering the 507 in the fake | `GET smoke-quota.txt answered 200 after a 507, expected 404` |
+| `version-gone-restore` | save a `pendingRestore` marker before `pickTarget` | `timed out waiting for index pendingRestore[readme.txt] to clear` |
+| `checksum-mismatch-download` | remove the temp-file `unlink` in `restoreUnlocked` | `restore temp file left behind: …/.readme.txt.cbtmp-…` |
+| `checksum-mismatch-download` | remove the download sha check in `download()` | `readme.txt local bytes changed after a corrupt download` |
+| `unreachable-mid-restore` | skip the marker save in `uploadWithPendingMarker` | `timed out waiting for index pendingRestore[readme.txt]` |
+| `double-click-backup` | remove the synchronous `btn.disabled = true` in `backupNow` | `the backup button delivered 2 clicks, expected 1` |
+| `large-file` | drop the first PUT chunk in the fake's `readBody` | `timed out waiting for: (Array.from(document.querySelectorAll('#file-list li.file-item')).find(…).querySelector('.backup-status.done')` |
+| `empty-folder` | drop dir entries from the fake's scan batch | `smoke-empty-folder is not in the server dirs list` |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds

@@ -21,10 +21,6 @@
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
-    if (node.tagName === 'BUTTON' && typeof window !== 'undefined' && window.UI
-      && typeof window.UI.splitIconLabel === 'function') {
-      window.UI.splitIconLabel(node);
-    }
     for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
     return node;
   }
@@ -112,7 +108,7 @@
     const panel = make('div', undefined, { class: 'account-panel' });
 
     const header = make('div', undefined, { class: 'view-header account-panel-header' });
-    header.appendChild(action('← Back', hide, { class: 'view-back-btn', 'aria-label': 'Back' }));
+    header.appendChild(action('Back', hide, { class: 'view-back-btn', 'aria-label': 'Back' }));
     header.appendChild(make('h2', 'Account', { class: 'view-title' }));
     panel.appendChild(header);
 

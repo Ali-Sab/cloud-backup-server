@@ -16,10 +16,6 @@
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
-    if (node.tagName === 'BUTTON' && typeof window !== 'undefined' && window.UI
-      && typeof window.UI.splitIconLabel === 'function') {
-      window.UI.splitIconLabel(node);
-    }
     for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
     return node;
   }
@@ -65,7 +61,7 @@
     const card = make('div', undefined, { class: 'card history-card' });
 
     const header = make('div', undefined, { class: 'view-header history-header' });
-    const backBtn = make('button', '← Back', {
+    const backBtn = make('button', 'Back', {
       id: 'history-back-btn', class: 'view-back-btn',
     });
     backBtn.addEventListener('click', hide);

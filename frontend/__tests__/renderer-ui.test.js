@@ -11,6 +11,13 @@ const RENDERER = path.join(__dirname, '../src/renderer');
 const HTML = fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8');
 const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\S]*?<\/script>/g, '');
 
+const SCRIPTS = [
+  'api-client.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
+  'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
+];
+const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
+const allSources = () => SCRIPTS.map(sourceOf).join('\n');
+
 const SERVER = 'https://backup.example';
 const XSS = '<img src=x onerror=1>';
 const PANELS = ['dashboard', 'file-browser', 'history', 'account', 'settings'];
@@ -876,13 +883,6 @@ describe('settings', () => {
 });
 
 describe('U7: the page files', () => {
-  const SCRIPTS = [
-    'api-client.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
-    'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
-  ];
-  const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
-  const allSources = () => SCRIPTS.map(sourceOf).join('\n');
-
   /** Values that need a runtime expression (a variable, a `+`, or `${`). */
   function innerHtmlIssues(source) {
     const issues = [];
@@ -1886,7 +1886,7 @@ describe('version compare', () => {
 
   async function openCompare(env, name = 'a.txt') {
     const modal = await openVersions(env, name);
-    await click(btnIn(versionRow(modal, 1), '⇄ Compare'));
+    await click(btnIn(versionRow(modal, 1), 'Compare'));
     return compareModal();
   }
 
@@ -1928,7 +1928,7 @@ describe('version compare', () => {
     const row = versionRow(modal, 1);
     const compareBtn = row.querySelector('.version-compare-btn');
     expect(compareBtn).toBeTruthy();
-    expect(text(compareBtn)).toBe('⇄ Compare');
+    expect(text(compareBtn)).toBe('Compare');
     expect(compareBtn.getAttribute('aria-label')).toBe('Compare v1 with current');
     expect(compareBtn.getAttribute('title')).toBe('Compare this version with the current one');
 
@@ -2648,5 +2648,109 @@ describe('the history button and error text', () => {
     env.routes['GET /backup/api/session'] = () => fail('network');
     await check();
     expect(text(card().querySelector('p'))).toBe('Could not reach the server.');
+  });
+});
+
+describe('post-rebuild button labels', () => {
+  test('no renderer source references the icon/label split machinery', () => {
+    // Scan the source text, not the DOM: load() stubs window.UI, so a DOM sweep
+    // would never see the removed helpers. No glyph sweep either, because
+    // "+ Add Folder" is legitimate ASCII.
+    expect(HTML + '\n' + allSources()).not.toMatch(/splitIconLabel|btn-label|btn-icon/);
+  });
+
+  test('the file browser text buttons are words only and the sort toggle flips', async () => {
+    const env = load({});
+    await openFiles(env);
+    expect($('#all-folders-btn').textContent).toBe('All Folders');
+    expect(text($('#file-sort-dir-btn'))).toBe('Asc');
+    await click($('#file-sort-dir-btn'));
+    expect(text($('#file-sort-dir-btn'))).toBe('Desc');
+    await click($('#file-sort-dir-btn'));
+    expect(text($('#file-sort-dir-btn'))).toBe('Asc');
+  });
+
+  test('the metadata modal action buttons are words only', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    const modal = $('#metadata-modal');
+    expect(modal.querySelector('.modal-action-preview').textContent).toBe('Preview');
+    expect(modal.querySelector('.modal-action-archive').textContent).toBe('Move to Cloud Only');
+  });
+
+  test('the cloud-only metadata modal download button is words only', async () => {
+    const env = load({});
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [
+      { path: 'gone/doc.pdf', missing_since: 1, current: { size: 1234, mtime_ms: 12 } },
+    ]));
+    await openFiles(env);
+    await click(rowFor('doc.pdf').querySelector('.file-info-btn'));
+    expect($('#metadata-modal .modal-action-download').textContent).toBe('Download to Local');
+  });
+
+  test('the breadcrumb Back button is words only', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('notes')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+    await click(rowFor('notes').querySelector('.file-name'));
+    expect($('#breadcrumb .breadcrumb-back').textContent).toBe('Back');
+  });
+
+  test('the version Restore and Compare buttons are words only', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.routes['GET /backup/api/folders/1/file?path=a.txt'] = () => http(200, {
+      file: { current: { id: 11, version: 2 }, missing_since: null },
+      versions: [
+        { id: 11, version: 2, created_at: 2, size: 2, device_name: 'My PC' },
+        { id: 10, version: 1, created_at: 1, size: 1, device_name: 'Old laptop' },
+      ],
+    });
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    await settle();
+
+    const badge = [...$('#metadata-modal').querySelectorAll('.version-badge')]
+      .find((b) => text(b) === 'v1');
+    const row = badge.closest('li');
+    expect(text(row.querySelector('.version-restore-btn'))).toBe('Restore');
+    expect(text(row.querySelector('.version-compare-btn'))).toBe('Compare');
+  });
+
+  test('the dashboard backup button is words only', async () => {
+    await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    const backupBtn = folderCard('Docs').querySelector('.backup-folder-btn');
+    expect(text(backupBtn)).toBe('Backup');
+  });
+
+  test('the settings buttons are words only', async () => {
+    await start({ signedIn: true, account: 'jane.doe' });
+    window.Settings.show();
+    await settle();
+    expect(text($('#settings-close-btn'))).toBe('Back');
+    expect(text($('#theme-dark-btn'))).toBe('Dark');
+    expect(text($('#theme-light-btn'))).toBe('Light');
+  });
+
+  test('the history and account back buttons are words only', async () => {
+    await start({ signedIn: true, account: 'jane.doe' });
+    await click($('#history-nav-btn'));
+    expect(text($('#history-back-btn'))).toBe('Back');
+
+    await window.Account.show('jane.doe');
+    await settle();
+    expect(text($('#account .view-back-btn'))).toBe('Back');
+  });
+
+  test('the header buttons are words only and keep their aria-labels', async () => {
+    load({ signedIn: true, account: 'jane.doe' });
+    expect(text($('#history-nav-btn'))).toBe('Activity');
+    expect(text($('#avatar-dropdown-account'))).toBe('Account');
+    expect(text($('#avatar-dropdown-settings'))).toBe('Settings');
+    expect($('#history-nav-btn').getAttribute('aria-label')).toBe('Activity log');
   });
 });

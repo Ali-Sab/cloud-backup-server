@@ -1,67 +1,104 @@
 'use strict';
 
-// The icon label splitter used by every renderer module's make().
+// Guards the UI.toast surface and its rules.
 
-const { UI } = require('../src/renderer/ui');
-
-function button(text) {
-  const b = document.createElement('button');
-  b.textContent = text;
-  return b;
+/** A fresh module and an empty DOM, so the dedupe window starts clean. */
+function loadUI() {
+  jest.resetModules();
+  document.body.innerHTML = '';
+  return require('../src/renderer/ui').UI;
 }
 
-describe('UI.splitIconLabel', () => {
-  test('moves a leading symbol into a span and keeps the words', () => {
-    const b = button('↑ Backup');
-    UI.splitIconLabel(b);
-    expect(b.querySelector('.btn-icon').textContent).toBe('↑');
-    expect(b.querySelector('.btn-label').textContent).toBe('Backup');
-    // Tests and callers read the label as text, so it must not change.
-    expect(b.textContent).toBe('↑ Backup');
+const toastNodes = () => [...document.querySelectorAll('#toast-container .toast')];
+const toastTexts = () => toastNodes().map((t) => t.querySelector('.toast-text').textContent);
+const toastFor = (message) => toastNodes().find(
+  (t) => t.querySelector('.toast-text').textContent === message,
+);
+
+describe('UI module surface', () => {
+  test('exposes toast and nothing else', () => {
+    const UI = loadUI();
+    expect(typeof UI.toast).toBe('function');
+    expect(Object.keys(UI)).toEqual(['toast']);
+  });
+});
+
+describe('UI.toast', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
   });
 
-  test('keeps a variation selector with its symbol', () => {
-    const b = button('☀️ Light');
-    UI.splitIconLabel(b);
-    expect(b.querySelector('.btn-icon').textContent).toBe('☀️');
-    expect(b.querySelector('.btn-label').textContent).toBe('Light');
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
   });
 
-  test('keeps a symbol that has no space and no words as it is', () => {
-    const b = button('ⓘ');
-    UI.splitIconLabel(b);
-    expect(b.querySelector('.btn-icon')).toBeNull();
-    expect(b.textContent).toBe('ⓘ');
+  test('shows the message in a toast node', () => {
+    const UI = loadUI();
+    UI.toast('Path saved');
+    expect(toastTexts()).toEqual(['Path saved']);
   });
 
-  test('leaves a plain label alone', () => {
-    const b = button('Backup Now');
-    UI.splitIconLabel(b);
-    expect(b.querySelector('.btn-icon')).toBeNull();
-    expect(b.textContent).toBe('Backup Now');
+  test('an error toast carries its type class', () => {
+    const UI = loadUI();
+    UI.toast('Something failed', 'error');
+    expect(toastNodes()[0].classList.contains('toast-error')).toBe(true);
   });
 
-  test('leaves a label that starts with a digit alone', () => {
-    const b = button('2 folders added');
-    UI.splitIconLabel(b);
-    expect(b.querySelector('.btn-icon')).toBeNull();
+  test('the toast node has role="status" and aria-live="polite"', () => {
+    const UI = loadUI();
+    UI.toast('Path saved');
+    const el = toastNodes()[0];
+    expect(el.getAttribute('role')).toBe('status');
+    expect(el.getAttribute('aria-live')).toBe('polite');
   });
 
-  test('does not split the same button twice', () => {
-    const b = button('↓ Restore');
-    UI.splitIconLabel(b);
-    UI.splitIconLabel(b);
-    expect(b.querySelectorAll('.btn-icon')).toHaveLength(1);
-    expect(b.textContent).toBe('↓ Restore');
+  test('identical (message, type) calls within 1.5 s make one toast', () => {
+    const UI = loadUI();
+    UI.toast('Path saved');
+    UI.toast('Path saved');
+    expect(toastNodes()).toHaveLength(1);
+
+    jest.advanceTimersByTime(1500);
+    UI.toast('Path saved');
+    expect(toastNodes()).toHaveLength(2);
   });
 
-  test('splits every button under a root', () => {
-    const root = document.createElement('div');
-    root.appendChild(button('← Back'));
-    root.appendChild(button('☁  Move to Cloud Only'));
-    root.appendChild(button('Save'));
-    UI.splitIconLabels(root);
-    expect(root.querySelectorAll('.btn-icon')).toHaveLength(2);
-    expect(root.querySelector('.btn-icon').textContent).toBe('←');
+  test('the same message with a different type is not a duplicate', () => {
+    const UI = loadUI();
+    UI.toast('Path saved', 'success');
+    UI.toast('Path saved', 'error');
+    expect(toastNodes()).toHaveLength(2);
+  });
+
+  test('different messages both render', () => {
+    const UI = loadUI();
+    UI.toast('First');
+    UI.toast('Second');
+    expect(toastTexts()).toEqual(['First', 'Second']);
+  });
+
+  test('clicking the dismiss button removes the toast', () => {
+    const UI = loadUI();
+    UI.toast('Path saved');
+    const el = toastNodes()[0];
+
+    el.querySelector('.toast-close').click();
+    // Dismiss removes the node when the exit transition finishes.
+    el.dispatchEvent(new Event('transitionend'));
+
+    expect(toastNodes()).toHaveLength(0);
+  });
+
+  test('dismissing one toast leaves the others', () => {
+    const UI = loadUI();
+    UI.toast('First');
+    UI.toast('Second');
+
+    const first = toastFor('First');
+    first.querySelector('.toast-close').click();
+    first.dispatchEvent(new Event('transitionend'));
+
+    expect(toastTexts()).toEqual(['Second']);
   });
 });

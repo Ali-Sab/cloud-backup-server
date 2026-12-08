@@ -44,7 +44,7 @@
     el.innerHTML = `
       <div class="settings-panel">
         <div class="view-header settings-panel-header">
-          <button id="settings-close-btn" class="view-back-btn" aria-label="Close settings">← Back</button>
+          <button id="settings-close-btn" class="view-back-btn" aria-label="Close settings">Back</button>
           <h2 class="view-title">Settings</h2>
         </div>
 
@@ -56,8 +56,8 @@
               <span class="settings-row-hint">Dark or light color scheme</span>
             </div>
             <div class="settings-toggle-group" role="group" aria-label="Theme">
-              <button class="settings-toggle-btn ${currentTheme !== 'light' ? 'active' : ''}" data-theme="dark" id="theme-dark-btn">🌙 Dark</button>
-              <button class="settings-toggle-btn ${currentTheme === 'light' ? 'active' : ''}" data-theme="light" id="theme-light-btn">☀️ Light</button>
+              <button class="settings-toggle-btn ${currentTheme !== 'light' ? 'active' : ''}" data-theme="dark" id="theme-dark-btn">Dark</button>
+              <button class="settings-toggle-btn ${currentTheme === 'light' ? 'active' : ''}" data-theme="light" id="theme-light-btn">Light</button>
             </div>
           </div>
         </section>
@@ -107,9 +107,6 @@
         </section>
       </div>
     `;
-    if (window.UI && typeof window.UI.splitIconLabels === 'function') {
-      window.UI.splitIconLabels(el);
-    }
 
     document.getElementById('settings-close-btn').addEventListener('click', hide);
     document.getElementById('theme-dark-btn').addEventListener('click', function () { applyTheme('dark'); });

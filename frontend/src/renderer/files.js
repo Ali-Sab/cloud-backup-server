@@ -427,10 +427,6 @@ if (typeof module !== 'undefined') {
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
-    if (node.tagName === 'BUTTON' && typeof window !== 'undefined' && window.UI
-      && typeof window.UI.splitIconLabel === 'function') {
-      window.UI.splitIconLabel(node);
-    }
     for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
     return node;
   }
@@ -530,7 +526,7 @@ if (typeof module !== 'undefined') {
     card.appendChild(track);
 
     const header = make('div', undefined, { class: 'view-header file-browser-header' });
-    const allBtn = make('button', '← All Folders', { id: 'all-folders-btn', class: 'view-back-btn' });
+    const allBtn = make('button', 'All Folders', { id: 'all-folders-btn', class: 'view-back-btn' });
     allBtn.addEventListener('click', function () {
       hide();
       window.Dashboard.show();
@@ -579,7 +575,7 @@ if (typeof module !== 'undefined') {
     sortSelect.value = _sortField;
     controls.appendChild(sortSelect);
 
-    const sortDirBtn = make('button', _sortDir === 'asc' ? '↑ Asc' : '↓ Desc', {
+    const sortDirBtn = make('button', _sortDir === 'asc' ? 'Asc' : 'Desc', {
       id: 'file-sort-dir-btn', class: 'file-sort-dir-btn', type: 'button',
       title: 'Toggle sort direction',
     });
@@ -615,7 +611,7 @@ if (typeof module !== 'undefined') {
     });
     sortDirBtn.addEventListener('click', function () {
       _sortDir = _sortDir === 'asc' ? 'desc' : 'asc';
-      sortDirBtn.textContent = _sortDir === 'asc' ? '↑ Asc' : '↓ Desc';
+      sortDirBtn.textContent = _sortDir === 'asc' ? 'Asc' : 'Desc';
       renderView();
     });
   }
@@ -894,14 +890,14 @@ if (typeof module !== 'undefined') {
     nav.setAttribute('aria-label', 'Folder navigation');
 
     if (viewStack.length > 0) {
-      const back = make('button', '← Back', {
+      const back = make('button', 'Back', {
         class: 'breadcrumb-back', 'aria-label': 'Go up one level',
       });
       back.addEventListener('click', function () { navigateTo(viewStack.length - 1); });
       nav.appendChild(back);
     }
 
-    const rootBtn = make('button', '📁 ' + rootName, {
+    const rootBtn = make('button', rootName, {
       class: 'breadcrumb-seg breadcrumb-root' + (viewStack.length === 0 ? ' active' : ''),
       title: currentPath,
     });
@@ -1521,7 +1517,7 @@ if (typeof module !== 'undefined') {
       const actions = make('div', undefined, { class: 'modal-actions' });
 
       if (!entry.link && previewType(entry.name)) {
-        const previewBtn = make('button', '🔍  Preview', {
+        const previewBtn = make('button', 'Preview', {
           class: 'modal-action-btn modal-action-preview',
         });
         previewBtn.addEventListener('click', function () {
@@ -1532,7 +1528,7 @@ if (typeof module !== 'undefined') {
       }
 
       if (entry.isCloudOnly) {
-        const dlBtn = make('button', '↓  Download to Local', {
+        const dlBtn = make('button', 'Download to Local', {
           class: 'modal-action-btn modal-action-download',
         });
         dlBtn.addEventListener('click', function () {
@@ -1541,7 +1537,7 @@ if (typeof module !== 'undefined') {
         });
         actions.appendChild(dlBtn);
       } else if (!entry.link && !entry.neverBackedUp) {
-        const archiveBtn = make('button', '☁  Move to Cloud Only', {
+        const archiveBtn = make('button', 'Move to Cloud Only', {
           class: 'modal-action-btn modal-action-archive',
           title: 'Upload if needed, then delete the local copy',
         });
@@ -1625,7 +1621,7 @@ if (typeof module !== 'undefined') {
 
       const currentVersion = data.file && data.file.current;
       if (currentVersion && v.id !== currentVersion.id) {
-        const compareBtn = make('button', '⇄ Compare', {
+        const compareBtn = make('button', 'Compare', {
           class: 'version-compare-btn', type: 'button',
           'aria-label': 'Compare v' + v.version + ' with current',
           title: 'Compare this version with the current one',
@@ -1636,7 +1632,7 @@ if (typeof module !== 'undefined') {
         actions.appendChild(compareBtn);
       }
 
-      const restoreBtn = make('button', '↓ Restore', {
+      const restoreBtn = make('button', 'Restore', {
         class: 'version-restore-btn', type: 'button',
         title: 'Restore this version locally and back it up immediately',
       });

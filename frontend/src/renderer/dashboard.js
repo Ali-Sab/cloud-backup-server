@@ -122,10 +122,6 @@ if (typeof module !== 'undefined') {
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
-    if (node.tagName === 'BUTTON' && typeof window !== 'undefined' && window.UI
-      && typeof window.UI.splitIconLabel === 'function') {
-      window.UI.splitIconLabel(node);
-    }
     for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
     return node;
   }
@@ -325,7 +321,7 @@ if (typeof module !== 'undefined') {
 
     const actions = make('div', undefined, { class: 'folder-card-actions' });
     if (linked) {
-      const backupBtn = make('button', '↑ Backup', {
+      const backupBtn = make('button', 'Backup', {
         class: 'backup-folder-btn', title: 'Back up this folder now',
       });
       backupBtn.addEventListener('click', function () { handleBackupFolder(folder, card); });

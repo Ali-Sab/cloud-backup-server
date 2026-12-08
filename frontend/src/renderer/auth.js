@@ -62,10 +62,6 @@
     function make(tag, text, attrs) {
       const node = document.createElement(tag);
       if (text !== undefined) node.textContent = text;
-      if (node.tagName === 'BUTTON' && typeof window !== 'undefined' && window.UI
-        && typeof window.UI.splitIconLabel === 'function') {
-        window.UI.splitIconLabel(node);
-      }
       for (const name of Object.keys(attrs || {})) node.setAttribute(name, attrs[name]);
       return node;
     }

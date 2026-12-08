@@ -330,7 +330,7 @@ if (typeof module !== 'undefined') {
       const openBtn = make('button', 'Open', { class: 'open-folder-btn' });
       openBtn.addEventListener('click', function () {
         hide();
-        window.Files.show(folder.id, folder.path);
+        window.Files.show(folder.id, folder.path, folder.name);
       });
       actions.appendChild(openBtn);
     }

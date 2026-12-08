@@ -11,6 +11,10 @@
   --color-border:    #2e3347;
   --color-primary:   #4f8ef7;
   --color-primary-h: #3a75e0;
+  /* Filled surfaces need a darker blue: white text on #4f8ef7 is 3.2:1. */
+  --color-primary-fill:   #2f6fdc;
+  --color-primary-fill-h: #2762c4;
+  --color-warning:   #f59e0b;
   --color-text:      #e2e8f0;
   --color-muted:     #8892a4;
   --color-error:     #f87171;
@@ -205,22 +209,22 @@ button[type="button"]:disabled:hover  { background: transparent; border-color: v
 
 button[type="submit"],
 button#logout-btn {
-  background: var(--color-primary);
+  background: var(--color-primary-fill);
   color: #fff;
 }
 
 button[type="submit"]:hover,
 button#logout-btn:hover {
-  background: var(--color-primary-h);
+  background: var(--color-primary-fill-h);
 }
 
-button[type="button"] {
+button[type="button"]:not(.rel-time-btn) {
   background: transparent;
   border: 1px solid var(--color-border);
   color: var(--color-muted);
 }
 
-button[type="button"]:hover {
+button[type="button"]:not(.rel-time-btn):hover {
   border-color: var(--color-primary);
   color: var(--color-primary);
 }
@@ -234,9 +238,9 @@ button[type="button"]:hover {
 #backup-now-btn,
 .backup-folder-btn,
 .folder-save-btn {
-  background: var(--color-primary);
+  background: var(--color-primary-fill);
   color: #fff;
-  border: 1px solid var(--color-primary);
+  border: 1px solid var(--color-primary-fill);
   font-weight: 600;
 }
 .btn-primary:hover,
@@ -244,8 +248,8 @@ button[type="button"]:hover {
 #backup-now-btn:hover,
 .backup-folder-btn:hover,
 .folder-save-btn:hover {
-  background: var(--color-primary-h);
-  border-color: var(--color-primary-h);
+  background: var(--color-primary-fill-h);
+  border-color: var(--color-primary-fill-h);
   color: #fff;
 }
 
@@ -545,7 +549,7 @@ input.input-error:focus {
   font-weight: 600;
 }
 .backup-status.done       { color: var(--color-success); }
-.backup-status.outdated   { color: #f59e0b; }
+.backup-status.outdated   { color: var(--color-warning); }
 .backup-status.error      { color: var(--color-error); }
 .backup-status.local-only { color: var(--color-border); }
 
@@ -615,12 +619,12 @@ input.input-error:focus {
   border-radius: 4px;
   width: 32px;
   height: 24px;
-  color: #f59e0b;
+  color: var(--color-warning);
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
 .cloud-archive-btn:hover {
-  border-color: #f59e0b;
+  border-color: var(--color-warning);
   background: rgba(245, 158, 11, 0.1);
 }
 
@@ -772,7 +776,7 @@ input.input-error:focus {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: var(--color-primary);
+  background: var(--color-primary-fill);
   color: #fff;
   font-size: 0.78rem;
   font-weight: 700;
@@ -788,7 +792,7 @@ input.input-error:focus {
 }
 .header-avatar:hover {
   opacity: 0.8;
-  background: var(--color-primary-h);
+  background: var(--color-primary-fill-h);
 }
 .header-email {
   font-size: 0.83rem;
@@ -897,7 +901,7 @@ input.input-error:focus {
   transition: width 0.4s ease;
 }
 .folder-freshness-fill.health-green  { background: var(--color-success); }
-.folder-freshness-fill.health-amber  { background: #f59e0b; }
+.folder-freshness-fill.health-amber  { background: var(--color-warning); }
 .folder-freshness-fill.health-red    { background: var(--color-error); }
 
 /* ---- Empty state (#17) ---- */
@@ -956,7 +960,7 @@ input.input-error:focus {
 
 /* ---- Outdated file row (#20) ---- */
 .file-item.outdated-file {
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--color-warning);
   padding-left: 6px;
 }
 
@@ -1085,7 +1089,7 @@ input.input-error:focus {
   flex-shrink: 0;
 }
 .folder-health-dot.health-green  { background: var(--color-success); }
-.folder-health-dot.health-amber  { background: #f59e0b; }
+.folder-health-dot.health-amber  { background: var(--color-warning); }
 .folder-health-dot.health-red    { background: var(--color-error); }
 
 /* ---- Backup progress bar (#8) ---- */
@@ -1235,8 +1239,8 @@ input.input-error:focus {
 
 .modal-action-archive {
   background: transparent;
-  color: #f59e0b;
-  border-color: #f59e0b;
+  color: var(--color-warning);
+  border-color: var(--color-warning);
 }
 .modal-action-archive:hover {
   background: rgba(245, 158, 11, 0.12);
@@ -1266,8 +1270,11 @@ html[data-theme="light"] {
   --color-border:    #d1d5db;
   --color-primary:   #2563eb;
   --color-primary-h: #1d4ed8;
+  --color-primary-fill:   #2563eb;
+  --color-primary-fill-h: #1d4ed8;
+  --color-warning:   #b45309;
   --color-text:      #111827;
-  --color-muted:     #6b7280;
+  --color-muted:     #5b6472;
   --color-error:     #dc2626;
   --color-success:   #059669;
 }
@@ -1409,6 +1416,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   padding: 0;
   border-radius: 3px;
   text-decoration: underline dotted;
+  text-underline-offset: 3px;
   transition: color 0.15s;
 }
 .rel-time-btn:hover { color: var(--color-primary); }
@@ -1687,16 +1695,16 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   margin: 0 0 14px;
 }
 .btn-danger {
-  background: var(--color-error);
-  color: #fff;
-  border: none;
+  background: transparent;
+  color: var(--color-error);
+  border: 1px solid var(--color-error);
   border-radius: 6px;
   padding: 8px 16px;
   font-size: 0.88rem;
   cursor: pointer;
-  transition: opacity 0.15s;
+  transition: background 0.15s;
 }
-.btn-danger:hover { opacity: 0.85; }
+.btn-danger:hover { background: rgba(248, 113, 113, 0.12); }
 
 .modal-password-label {
   display: flex;

@@ -203,7 +203,7 @@
     document.getElementById('settings').classList.add('hidden');
     const cur = window.Files.getCurrent();
     if (_returnToFiles && cur.folderId != null) {
-      window.Files.show(cur.folderId, cur.folderPath);
+      window.Files.show(cur.folderId, cur.folderPath, cur.folderName);
     } else {
       window.Dashboard.show();
     }

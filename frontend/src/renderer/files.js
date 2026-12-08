@@ -323,6 +323,7 @@ if (typeof module !== 'undefined') {
   const DIFF_CONTEXT_RUN = 3;
 
   let currentFolderId = null;
+  let currentFolderName = null;
   let currentPath = null;
   let _keyHandler = null;
   let currentCompare = null;
@@ -441,11 +442,12 @@ if (typeof module !== 'undefined') {
 
   // ---- Public interface ---------------------------------------------------
 
-  async function show(folderId, folderPath) {
+  async function show(folderId, folderPath, folderName) {
     // A pending retry for this folder must not survive a fresh view of it.
     cancelAutoBackup(folderId);
     currentFolderId = folderId;
     currentPath = folderPath;
+    currentFolderName = folderName || null;
     viewStack = [];
     expandedPaths.clear();
     uploadStatus.clear();
@@ -503,6 +505,7 @@ if (typeof module !== 'undefined') {
     el.innerHTML = '';
     currentFolderId = null;
     currentPath = null;
+    currentFolderName = null;
     allEntries = [];
     viewStack = [];
     expandedPaths.clear();
@@ -893,7 +896,10 @@ if (typeof module !== 'undefined') {
       return;
     }
 
-    const rootName = currentPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Root';
+    // The dashboard and activity name the folder "Documents"; the path's last
+    // segment is only a fallback when the display name is unknown.
+    const rootName = currentFolderName
+      || currentPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Root';
 
     const nav = make('nav', undefined, { class: 'breadcrumb' });
     nav.setAttribute('aria-label', 'Folder navigation');
@@ -1271,6 +1277,9 @@ if (typeof module !== 'undefined') {
   // ---- Cloud archive (local → cloud only) ---------------------------------
 
   async function moveToCloudOnly(entry) {
+    const name = (entry && entry.name) || (entry && entry.relativePath) || 'this file';
+    if (!window.confirm('Remove "' + name + '" from this PC? It stays on the server '
+      + 'and can be downloaded again.')) return;
     closeMetadataModal();
     let r;
     try {
@@ -1557,7 +1566,7 @@ if (typeof module !== 'undefined') {
         });
         actions.appendChild(dlBtn);
       } else if (!entry.link && !entry.neverBackedUp) {
-        const archiveBtn = make('button', 'Move to Cloud Only', {
+        const archiveBtn = make('button', 'Make cloud-only (removes local copy)', {
           class: 'modal-action-btn modal-action-archive',
           title: 'Upload if needed, then delete the local copy',
         });
@@ -2319,7 +2328,9 @@ if (typeof module !== 'undefined') {
     previewCloudFile,
     previewType,
     engineSummaryToast,
-    getCurrent: function () { return { folderId: currentFolderId, folderPath: currentPath }; },
+    getCurrent: function () {
+      return { folderId: currentFolderId, folderPath: currentPath, folderName: currentFolderName };
+    },
   };
 
 })();

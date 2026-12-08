@@ -32,6 +32,8 @@ module.exports = {
       'cloud-archive-btn',
     );
 
+    // Archiving now asks before it removes the local copy.
+    await t.autoConfirm();
     await t.clickRowButton('smoke-move.txt', '.cloud-archive-btn');
     await t.waitToast('Archived to cloud: smoke-move.txt', 20000);
 

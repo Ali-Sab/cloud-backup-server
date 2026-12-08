@@ -1325,7 +1325,7 @@ describe('dashboard on the engine', () => {
     expect(env.bridge.backupFolder).toHaveBeenCalledWith(1);
 
     await click(btnIn(cardEl, 'Open'));
-    expect(filesShow).toHaveBeenCalledWith(1, '/home/u/Docs');
+    expect(filesShow).toHaveBeenCalledWith(1, '/home/u/Docs', 'NewDocs');
 
     // LOGIC-2: Remove after the rename must use the NEW name everywhere.
     await click(btnIn(cardEl, 'Remove'));
@@ -1349,6 +1349,19 @@ describe('dashboard on the engine', () => {
 });
 
 describe('file browser on the engine', () => {
+  test('F0: the breadcrumb root uses the folder display name', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await window.Files.show(1, '/home/u/Docs', 'Documents');
+    await settle();
+    expect($('.breadcrumb-root').textContent).toBe('Documents');
+    // Without a display name the path's last segment is still the fallback.
+    await window.Files.show(1, '/home/u/Docs');
+    await settle();
+    expect($('.breadcrumb-root').textContent).toBe('Docs');
+  });
+
   test('F1: a failed listing shows the error, skips statuses, and Retry loads them', async () => {
     const env = load({});
     env.bridge.readDirectory.mockResolvedValue(fail('unavailable'));
@@ -3079,7 +3092,7 @@ describe('account and settings return to the open file view', () => {
     ['S1: Settings Close goes to the dashboard when no file view is open', 'Settings', 'Back', false],
   ])('%s', async (_label, panel, backLabel, filesOpen) => {
     const show = await openPanelAndReturn({ panel, backLabel, filesOpen });
-    if (filesOpen) expect(show).toHaveBeenCalledWith(1, '/home/u/Docs');
+    if (filesOpen) expect(show).toHaveBeenCalledWith(1, '/home/u/Docs', null);
     else expect(show).toHaveBeenCalled();
   });
 });
@@ -3127,7 +3140,8 @@ describe('post-rebuild button labels', () => {
     await click(rowFor('a.txt').querySelector('.file-info-btn'));
     const modal = $('#metadata-modal');
     expect(modal.querySelector('.modal-action-preview').textContent).toBe('Preview');
-    expect(modal.querySelector('.modal-action-archive').textContent).toBe('Move to Cloud Only');
+    expect(modal.querySelector('.modal-action-archive').textContent)
+      .toBe('Make cloud-only (removes local copy)');
   });
 
   test('the cloud-only metadata modal download button is words only', async () => {

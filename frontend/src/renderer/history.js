@@ -44,7 +44,7 @@
     document.getElementById('history').textContent = '';
     if (_returnTo === 'files') {
       const cur = window.Files.getCurrent();
-      window.Files.show(cur.folderId, cur.folderPath);
+      window.Files.show(cur.folderId, cur.folderPath, cur.folderName);
     } else {
       window.Dashboard.show();
     }

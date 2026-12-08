@@ -16,7 +16,7 @@
  * Navigation model
  * ────────────────
  * Two independent interactions on directory rows:
- *   • Click the ▶/▼ toggle arrow  → expand/collapse the folder inline (tree stays)
+ *   • Click the chevron toggle    → expand/collapse the folder inline (tree stays)
  *   • Click the folder name        → drill into the folder (view resets to that subtree)
  */
 
@@ -424,6 +424,14 @@ if (typeof module !== 'undefined') {
 
   // ---- Small DOM helpers ---------------------------------------------------
 
+  // icons.js may be missing (older install); fall back to the glyph so the
+  // browser still works.
+  function setIconButton(btn, name, size, glyph) {
+    if (window.Icons) return window.Icons.setButtonIcon(btn, name, size);
+    btn.textContent = glyph;
+    return btn;
+  }
+
   function make(tag, text, attrs) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -558,10 +566,11 @@ if (typeof module !== 'undefined') {
       placeholder: 'Search files… (/)', autocomplete: 'off',
     });
     searchInput.setAttribute('aria-label', 'Filter files');
-    const clearBtn = make('button', '×', {
+    const clearBtn = make('button', undefined, {
       id: 'file-search-clear', class: 'file-search-clear hidden', type: 'button',
     });
     clearBtn.setAttribute('aria-label', 'Clear search');
+    setIconButton(clearBtn, 'x', 'md', '×');
     searchWrap.appendChild(searchInput);
     searchWrap.appendChild(clearBtn);
     controls.appendChild(searchWrap);
@@ -989,19 +998,23 @@ if (typeof module !== 'undefined') {
   }
 
   // One status mark in its fixed-width slot. Unknown statuses show as not backed up.
+  // The span is kept because its class carries the colour and its aria-label
+  // carries every badge() selector.
   const STATUS_VIEWS = {
-    skipped: { mark: '⊘', className: 'skipped', label: 'Skipped' },
-    done: { mark: '✓', className: 'done', label: 'Backed up' },
-    outdated: { mark: '↑', className: 'outdated', label: 'Local file has changed — backup outdated' },
-    new: { mark: '○', className: 'local-only', label: 'Not backed up' },
+    skipped: { icon: 'circle-slash', glyph: '⊘', className: 'skipped', label: 'Skipped' },
+    done: { icon: 'circle-check', glyph: '✓', className: 'done', label: 'Backed up' },
+    outdated: { icon: 'arrow-up', glyph: '↑', className: 'outdated', label: 'Local file has changed — backup outdated' },
+    new: { icon: 'circle', glyph: '○', className: 'local-only', label: 'Not backed up' },
   };
 
   function buildStatusSlot(status, opts = {}) {
     const view = STATUS_VIEWS[status] || STATUS_VIEWS.new;
-    const statusEl = make('span', view.mark, {
+    const statusEl = make('span', undefined, {
       class: 'backup-status ' + view.className,
       'aria-label': opts.label || view.label,
     });
+    if (window.Icons) statusEl.appendChild(window.Icons.icon(view.icon, 'md'));
+    else statusEl.textContent = view.glyph;
     const slot = make('button', undefined, {
       class: 'icon-slot', type: 'button', tabindex: '-1',
     });
@@ -1013,9 +1026,10 @@ if (typeof module !== 'undefined') {
     const isOpen = expandedPaths.has(relPath);
     const li = make('li', undefined, { class: 'file-item is-dir' });
 
-    const toggle = make('button', isOpen ? '▼' : '▶', {
+    const toggle = make('button', undefined, {
       class: 'tree-toggle', 'aria-label': isOpen ? 'Collapse' : 'Expand',
     });
+    setIconButton(toggle, isOpen ? 'chevron-down' : 'chevron-right', 'sm', isOpen ? '▼' : '▶');
     li.appendChild(toggle);
     li.appendChild(make('span', '📁', { class: 'file-icon' }));
 
@@ -1046,7 +1060,7 @@ if (typeof module !== 'undefined') {
     toggle.addEventListener('click', function () {
       const open = !childUl.classList.contains('hidden');
       childUl.classList.toggle('hidden', open);
-      toggle.textContent = open ? '▶' : '▼';
+      setIconButton(toggle, open ? 'chevron-right' : 'chevron-down', 'sm', open ? '▶' : '▼');
       toggle.setAttribute('aria-label', open ? 'Expand' : 'Collapse');
       if (open) expandedPaths.delete(relPath);
       else expandedPaths.add(relPath);
@@ -1109,22 +1123,25 @@ if (typeof module !== 'undefined') {
     const actions = make('span', undefined, { class: 'file-actions' });
 
     if (isCloudOnly) {
-      const dlBtn = make('button', '☁', {
+      const dlBtn = make('button', undefined, {
         class: 'cloud-download-btn', title: 'Download from cloud',
       });
+      setIconButton(dlBtn, 'cloud-download', 'md', '☁');
       dlBtn.addEventListener('click', function () { downloadCloudFile(relPath); });
       actions.appendChild(dlBtn);
 
-      const delBtn = make('button', '🗑', { class: 'cloud-delete-btn', title: 'Delete from cloud' });
+      const delBtn = make('button', undefined, { class: 'cloud-delete-btn', title: 'Delete from cloud' });
+      setIconButton(delBtn, 'trash', 'md', '🗑');
       delBtn.addEventListener('click', function () { deleteCloudBackup(relPath); });
       actions.appendChild(delBtn);
     } else if (!isLink) {
       actions.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
 
       if (!neverBackedUp) {
-        const archiveBtn = make('button', '☁', {
+        const archiveBtn = make('button', undefined, {
           class: 'cloud-archive-btn', title: 'Archive to cloud and remove local copy',
         });
+        setIconButton(archiveBtn, 'cloud-upload', 'md', '☁');
         archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
         actions.appendChild(archiveBtn);
       }
@@ -1364,10 +1381,11 @@ if (typeof module !== 'undefined') {
   // ---- Helpers ------------------------------------------------------------
 
   function buildInfoButton(entry) {
-    const btn = make('button', 'ⓘ', {
+    const btn = make('button', undefined, {
       class: 'file-info-btn', type: 'button', 'aria-label': 'View details',
     });
     btn.setAttribute('data-tooltip', 'Details');
+    setIconButton(btn, 'info', 'md', 'ⓘ');
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
       openMetadataModal(entry);
@@ -1376,10 +1394,11 @@ if (typeof module !== 'undefined') {
   }
 
   function buildPreviewButton(entry) {
-    const btn = make('button', '🔍', {
+    const btn = make('button', undefined, {
       class: 'file-preview-btn', type: 'button', 'aria-label': 'Preview ' + entry.name,
     });
     btn.setAttribute('data-tooltip', 'Preview');
+    setIconButton(btn, 'eye', 'md', '🔍');
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
       openPreviewModal(entry);
@@ -1425,7 +1444,8 @@ if (typeof module !== 'undefined') {
     header.appendChild(make('span', entry.isDirectory ? '📁' : '📄', { class: 'modal-title-icon' }));
     header.appendChild(make('h3', entry.name, { class: 'modal-title' }));
 
-    const closeBtn = make('button', '×', { class: 'modal-close', 'aria-label': 'Close' });
+    const closeBtn = make('button', undefined, { class: 'modal-close', 'aria-label': 'Close' });
+    setIconButton(closeBtn, 'x', 'md', '×');
     closeBtn.addEventListener('click', closeMetadataModal);
     header.appendChild(closeBtn);
 
@@ -1754,7 +1774,8 @@ if (typeof module !== 'undefined') {
 
     const header = make('div', undefined, { class: 'modal-header' });
     header.appendChild(make('h3', entry.name, { class: 'modal-title' }));
-    const closeBtn = make('button', '×', { class: 'modal-close', 'aria-label': 'Close preview' });
+    const closeBtn = make('button', undefined, { class: 'modal-close', 'aria-label': 'Close preview' });
+    setIconButton(closeBtn, 'x', 'md', '×');
     closeBtn.addEventListener('click', closePreviewModal);
     header.appendChild(closeBtn);
 
@@ -1952,9 +1973,10 @@ if (typeof module !== 'undefined') {
     header.appendChild(make('h3', 'Compare v' + v.version + ' with current', {
       class: 'modal-title',
     }));
-    const closeBtn = make('button', '×', {
+    const closeBtn = make('button', undefined, {
       class: 'modal-close', 'aria-label': 'Close compare',
     });
+    setIconButton(closeBtn, 'x', 'md', '×');
     header.appendChild(closeBtn);
 
     const body = make('div', undefined, { class: 'preview-body compare-body' });

@@ -236,6 +236,38 @@ const dirEntry = (name, extra) => ({ ...fileEntry(name), isDirectory: true, ...e
 
 const badge = (name, label) => rowFor(name).querySelector(`.backup-status[aria-label="${label}"]`);
 
+// A status mark: the span keeps its class and label and holds one 16 px icon.
+const expectStatusMark = (el, statusClass, label, iconName) => {
+  const { ICONS } = require('../src/renderer/icons');
+  expect(el).toBeTruthy();
+  expect(el.classList.contains('backup-status')).toBe(true);
+  expect(el.classList.contains(statusClass)).toBe(true);
+  expect(el.getAttribute('aria-label')).toBe(label);
+  expect(el.textContent).toBe('');
+  const svgs = el.querySelectorAll('svg.icon');
+  expect(svgs).toHaveLength(1);
+  expect(svgs[0].getAttribute('width')).toBe('16');
+  expect(svgs[0].getAttribute('height')).toBe('16');
+  expect(svgs[0].querySelector('path').getAttribute('d')).toBe(ICONS[iconName]);
+};
+
+// An icon-only button: no text, one square icon at the given size, a name.
+// Pass iconName to also pin which icon it holds.
+const expectIconButton = (el, size = '16', iconName) => {
+  expect(el).toBeTruthy();
+  expect(el.textContent).toBe('');
+  const svgs = el.querySelectorAll('svg.icon');
+  expect(svgs).toHaveLength(1);
+  expect(svgs[0].getAttribute('width')).toBe(size);
+  expect(svgs[0].getAttribute('height')).toBe(size);
+  const name = el.getAttribute('aria-label') || el.getAttribute('title');
+  expect(name && name.trim()).toBeTruthy();
+  if (iconName !== undefined) {
+    const { ICONS } = require('../src/renderer/icons');
+    expect(svgs[0].querySelector('path').getAttribute('d')).toBe(ICONS[iconName]);
+  }
+};
+
 const backupRow = (modal) => {
   const label = [...modal.querySelectorAll('dt')].find((dt) => text(dt) === 'Backup');
   return label ? text(label.nextElementSibling) : null;
@@ -946,6 +978,27 @@ describe('theme without the icon module', () => {
     expect(localStorage.getItem('theme')).toBe('dark');
     expect(toggle().querySelector('svg.icon')).toBeNull();
   });
+
+  // No-icons fallback for the header toggle (auth.js), not the file-row slice.
+  test('the header toggle flips the dark glyph to light with no icons', async () => {
+    load({}, { theme: 'dark' }, { icons: false });
+    expect(glyph()).toBe('🌙');
+
+    await click(toggle());
+    expect(glyph()).toBe('☀️');
+    expect(localStorage.getItem('theme')).toBe('light');
+    expect(toggle().querySelector('svg.icon')).toBeNull();
+  });
+
+  test('the header toggle flips the light glyph to dark with no icons', async () => {
+    load({}, { theme: 'light' }, { icons: false });
+    expect(glyph()).toBe('☀️');
+
+    await click(toggle());
+    expect(glyph()).toBe('🌙');
+    expect(localStorage.getItem('theme')).toBe('dark');
+    expect(toggle().querySelector('svg.icon')).toBeNull();
+  });
 });
 
 describe('U7: the page files', () => {
@@ -1316,11 +1369,14 @@ describe('file browser on the engine', () => {
     });
     await openFiles(env);
     const list = $('#file-list');
-    expect(list.querySelector('.backup-status[aria-label="Backed up"]')).toBeTruthy();
-    expect(list.querySelector(
-      '.backup-status[aria-label="Local file has changed — backup outdated"]',
-    )).toBeTruthy();
-    expect(list.querySelector('.backup-status[aria-label="Not backed up"]')).toBeTruthy();
+    expectStatusMark(badge('a.txt', 'Backed up'), 'done', 'Backed up', 'circle-check');
+    expectStatusMark(
+      badge('b.txt', 'Local file has changed — backup outdated'),
+      'outdated',
+      'Local file has changed — backup outdated',
+      'arrow-up',
+    );
+    expectStatusMark(badge('c.txt', 'Not backed up'), 'local-only', 'Not backed up', 'circle');
     expect(text(list)).toContain('doc.pdf');
     expect(text(list)).toContain('12.1 KB');
 
@@ -2518,8 +2574,7 @@ describe('per-file skip in the file browser', () => {
     expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
     expect(rowFor('new.txt').classList.contains('skipped-file')).toBe(true);
     const skippedBadge = badge('new.txt', 'Skipped');
-    expect(skippedBadge).toBeTruthy();
-    expect(text(skippedBadge)).toBe('⊘');
+    expectStatusMark(skippedBadge, 'skipped', 'Skipped', 'circle-slash');
   });
 
   test('K2: a skipped row offers Include, and the reload restores its status', async () => {
@@ -2543,8 +2598,7 @@ describe('per-file skip in the file browser', () => {
     expect(env.bridge.setSkipFile).toHaveBeenCalledWith(1, 'a.txt', false);
     expect(rowFor('a.txt').classList.contains('skipped-file')).toBe(false);
     const doneBadge = badge('a.txt', 'Backed up');
-    expect(doneBadge).toBeTruthy();
-    expect(text(doneBadge)).toBe('✓');
+    expectStatusMark(doneBadge, 'done', 'Backed up', 'circle-check');
   });
 
   test('K3: skip_limit_reached shows the limit toast and keeps the old state', async () => {
@@ -2687,8 +2741,7 @@ describe('directories in the file browser', () => {
     await openFiles(env);
 
     const tick = badge('photos', 'Folder backed up');
-    expect(tick).toBeTruthy();
-    expect(text(tick)).toBe('✓');
+    expectStatusMark(tick, 'done', 'Folder backed up', 'circle-check');
   });
 
   test('D2: a directory without status shows the empty circle', async () => {
@@ -2698,8 +2751,7 @@ describe('directories in the file browser', () => {
     await openFiles(env);
 
     const circle = badge('photos', 'Folder not backed up yet');
-    expect(circle).toBeTruthy();
-    expect(text(circle)).toBe('○');
+    expectStatusMark(circle, 'local-only', 'Folder not backed up yet', 'circle');
     expect(badge('photos', 'Folder backed up')).toBeNull();
   });
 
@@ -3010,6 +3062,130 @@ describe('theme toggle icon button', () => {
 
     expect(themePath()).toBe(ICONS[name]);
     expect($('#theme-toggle-btn').getAttribute('aria-label')).toBe('Toggle dark/light mode');
+  });
+});
+
+describe('file row icon buttons', () => {
+  const localRow = () => rowFor('a.txt');
+  const cloudRow = () => rowFor('doc.pdf');
+
+  async function openRows() {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      [{ path: 'a.txt', status: 'done' }],
+      [{ path: 'gone/doc.pdf', missing_since: 1, current: { size: 1234, mtime_ms: 12 } }],
+    ));
+    await openFiles(env);
+    return env;
+  }
+
+  test('I1: the row actions are text-free 16px icon buttons with an accessible name', async () => {
+    await openRows();
+
+    expectIconButton(cloudRow().querySelector('.cloud-download-btn'), '16', 'cloud-download');
+    expectIconButton(cloudRow().querySelector('.cloud-delete-btn'), '16', 'trash');
+    expectIconButton(localRow().querySelector('.cloud-archive-btn'), '16', 'cloud-upload');
+    expectIconButton(localRow().querySelector('.file-info-btn'), '16', 'info');
+    expectIconButton(localRow().querySelector('.file-preview-btn'), '16', 'eye');
+    expectIconButton($('#file-search-clear'), '16', 'x');
+  });
+
+  test('I2: a modal close button is a text-free 16px icon button', async () => {
+    await openRows();
+    await click(localRow().querySelector('.file-info-btn'));
+    expectIconButton($('#metadata-modal .modal-close'), '16', 'x');
+  });
+});
+
+describe('file tree chevron toggle', () => {
+  const toggle = () => rowFor('photos').querySelector('.tree-toggle');
+  const togglePath = () => toggle().querySelector('svg.icon path').getAttribute('d');
+
+  test('I3: a folder chevron swaps on each click and never carries text', async () => {
+    const { ICONS } = require('../src/renderer/icons');
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    expect(toggle().textContent).toBe('');
+    expect(toggle().getAttribute('aria-label')).toBe('Expand');
+    expect(togglePath()).toBe(ICONS['chevron-right']);
+
+    await click(toggle());
+    expect(toggle().textContent).toBe('');
+    expect(toggle().getAttribute('aria-label')).toBe('Collapse');
+    expect(togglePath()).toBe(ICONS['chevron-down']);
+
+    await click(toggle());
+    expect(toggle().textContent).toBe('');
+    expect(toggle().getAttribute('aria-label')).toBe('Expand');
+    expect(togglePath()).toBe(ICONS['chevron-right']);
+  });
+});
+
+describe('file browser without the icon module', () => {
+  const STATUS_GLYPHS = ['⊘', '✓', '↑', '○'];
+
+  // A text fallback button: non-empty glyph, no SVG.
+  function textGlyphButton(el) {
+    expect(el).toBeTruthy();
+    expect(el.querySelector('svg.icon')).toBeNull();
+    expect(text(el)).not.toBe('');
+    return text(el);
+  }
+
+  async function openNoIcons() {
+    const env = load({}, {}, { icons: false });
+    expect(window.Icons).toBeUndefined();
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('a.txt'), fileEntry('b.txt'), fileEntry('c.txt'), fileEntry('d.txt'),
+      dirEntry('photos'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      [
+        { path: 'a.txt', status: 'done' },
+        { path: 'b.txt', status: 'outdated' },
+        { path: 'c.txt', status: 'new' },
+      ],
+      [{ path: 'gone/doc.pdf', missing_since: 1, current: { size: 1234, mtime_ms: 12 } }],
+      { skippedPaths: ['d.txt'] },
+    ));
+    // Must not throw when window.Icons is absent (LOGIC-5).
+    await expect(window.Files.show(1, '/home/u/Docs')).resolves.toBeUndefined();
+    await settle();
+    return env;
+  }
+
+  test('I4: the file browser falls back to text glyphs and does not throw with no icon module', async () => {
+    await openNoIcons();
+
+    // Status marks keep their fallback glyph and hold no SVG.
+    for (const mark of document.querySelectorAll('#file-list .backup-status')) {
+      expect(mark.querySelector('svg.icon')).toBeNull();
+      expect(STATUS_GLYPHS).toContain(text(mark));
+    }
+    expect(text(badge('a.txt', 'Backed up'))).toBe('✓');
+    expect(text(badge('b.txt', 'Local file has changed — backup outdated'))).toBe('↑');
+    expect(text(badge('c.txt', 'Not backed up'))).toBe('○');
+    expect(text(badge('d.txt', 'Skipped'))).toBe('⊘');
+
+    // The folder chevron is a text glyph, and clicking it keeps the text path.
+    const toggle = rowFor('photos').querySelector('.tree-toggle');
+    expect(text(toggle)).toBe('▶');
+    expect(toggle.querySelector('svg.icon')).toBeNull();
+    await click(toggle);
+    expect(text(toggle)).toBe('▼');
+    expect(toggle.querySelector('svg.icon')).toBeNull();
+
+    // Row actions and the search clear fall back to their glyphs.
+    expect(textGlyphButton(rowFor('doc.pdf').querySelector('.cloud-download-btn'))).toBe('☁');
+    expect(textGlyphButton(rowFor('doc.pdf').querySelector('.cloud-delete-btn'))).toBe('🗑');
+    expect(textGlyphButton(rowFor('a.txt').querySelector('.cloud-archive-btn'))).toBe('☁');
+    expect(textGlyphButton(rowFor('a.txt').querySelector('.file-info-btn'))).toBe('ⓘ');
+    expect(textGlyphButton(rowFor('a.txt').querySelector('.file-preview-btn'))).toBe('🔍');
+    expect(textGlyphButton($('#file-search-clear'))).toBe('×');
   });
 });
 

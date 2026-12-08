@@ -97,6 +97,7 @@ real regression is a defect in the flow.
 | `double-click-backup` | two Backup clicks in one synchronous eval | the disabled button delivers one click, and the server has one version and one history item |
 | `large-file` | a 5 MiB deterministic file is backed up (180 s budget) | one version with the exact size and sha; a dropped chunk fails the fake's checksum |
 | `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
+| `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
 
 ### Failure injection
 
@@ -175,6 +176,7 @@ assert fires, revert. All of these are recorded here.
 | `double-click-backup` | remove the synchronous `btn.disabled = true` in `backupNow` | `the backup button delivered 2 clicks, expected 1` |
 | `large-file` | drop the first PUT chunk in the fake's `readBody` | `timed out waiting for: (Array.from(document.querySelectorAll('#file-list li.file-item')).find(…).querySelector('.backup-status.done')` |
 | `empty-folder` | drop dir entries from the fake's scan batch | `smoke-empty-folder is not in the server dirs list` |
+| `folder-status` | derive the folder mark from the folder's own dir row only | `timed out waiting for: … .querySelector('.backup-status.done')` (the seeded `notes` dir row is not live until a backup) |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds

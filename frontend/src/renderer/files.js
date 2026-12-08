@@ -363,6 +363,25 @@ if (typeof module !== 'undefined') {
   const _autoBackupTimers = new Map();
   const AUTO_BACKUP_DEBOUNCE_MS = 5000;
 
+  // One save can raise a burst of fs.watch events; coalesce their status reload.
+  let _statusReloadTimer = null;
+  const STATUS_RELOAD_DEBOUNCE_MS = 150;
+
+  function cancelStatusReload() {
+    if (_statusReloadTimer) {
+      clearTimeout(_statusReloadTimer);
+      _statusReloadTimer = null;
+    }
+  }
+
+  function scheduleStatusReload() {
+    cancelStatusReload();
+    _statusReloadTimer = setTimeout(function () {
+      _statusReloadTimer = null;
+      loadBackupStatuses();
+    }, STATUS_RELOAD_DEBOUNCE_MS);
+  }
+
   function autoBackupEnabled() {
     try { return localStorage.getItem('settings_auto_backup') !== 'false'; }
     catch { return true; }
@@ -400,6 +419,9 @@ if (typeof module !== 'undefined') {
   electronAPI.onDirectoryChange(function (data) {
     if (!currentFolderId || !data || data.folderId !== currentFolderId) return;
     refreshDirectory();
+    // A local edit changes the file status too. One save can send many watch
+    // events, so coalesce the status reload instead of calling the engine each time.
+    scheduleStatusReload();
     scheduleAutoBackup();
   });
 
@@ -445,6 +467,7 @@ if (typeof module !== 'undefined') {
   async function show(folderId, folderPath, folderName) {
     // A pending retry for this folder must not survive a fresh view of it.
     cancelAutoBackup(folderId);
+    cancelStatusReload();
     currentFolderId = folderId;
     currentPath = folderPath;
     currentFolderName = folderName || null;
@@ -496,6 +519,7 @@ if (typeof module !== 'undefined') {
 
   function hide() {
     cancelAutoBackup();
+    cancelStatusReload();
     if (_keyHandler) {
       document.removeEventListener('keydown', _keyHandler);
       _keyHandler = null;
@@ -690,13 +714,18 @@ if (typeof module !== 'undefined') {
   }
 
   async function loadBackupStatuses() {
-    if (!currentFolderId) return;
+    const folderId = currentFolderId;
+    if (!folderId) return;
     let r;
     try {
-      r = await electronAPI.localStatus(currentFolderId);
+      r = await electronAPI.localStatus(folderId);
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
     }
+
+    // The user can open another folder while the status request is in flight.
+    // Drop the result so it cannot paint or toast over the folder open now.
+    if (currentFolderId !== folderId) return;
 
     if (!r || !r.ok) {
       const code = (r && r.error && r.error.code) || 'internal_error';
@@ -1028,6 +1057,53 @@ if (typeof module !== 'undefined') {
     return slot;
   }
 
+  // A folder is only as backed up as its worst path: an unbacked path makes it
+  // new, a changed one makes it outdated. The walk is over the listed subtree,
+  // so a child the scan could not read has no status and still makes it new.
+  // An empty folder falls back to its own dir row, so it is done only once the
+  // server has that row.
+  const FOLDER_STATUS_LABELS = {
+    done: 'Folder backed up',
+    outdated: 'Folder has changes not backed up',
+    new: 'Folder not backed up yet',
+  };
+
+  function folderStatus(relPath, node) {
+    let outdated = false;
+    let hasContent = false;
+    const stack = node ? [node] : [];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const name of Object.keys(cur.children)) {
+        const child = cur.children[name];
+        const entry = child.entry;
+        if (entry) {
+          const path = entry.relativePath;
+          // A skipped or unbackable entry is never uploaded, so it cannot make a
+          // folder look unbacked. Statuses already exclude skipped paths.
+          if (!skippedFiles.has(path) && entry.link !== true && entry.neverBackedUp !== true) {
+            if (entry.isCloudOnly) {
+              // Its bytes are on the server already.
+              hasContent = true;
+            } else {
+              const status = uploadStatus.get(path);
+              if (status !== 'done' && status !== 'outdated') return 'new';
+              hasContent = true;
+              if (status === 'outdated') outdated = true;
+            }
+          }
+        }
+        stack.push(child);
+      }
+    }
+    if (!hasContent) {
+      const own = uploadStatus.get(relPath);
+      if (own === 'done' || own === 'outdated') return own;
+      return 'new';
+    }
+    return outdated ? 'outdated' : 'done';
+  }
+
   function buildDirectoryRow(name, entry, node, relPath) {
     const isOpen = expandedPaths.has(relPath);
     const li = make('li', undefined, { class: 'file-item is-dir list-row' });
@@ -1049,12 +1125,10 @@ if (typeof module !== 'undefined') {
       const actions = make('span', undefined, { class: 'file-actions' });
       // An ignored name (such as .git) is never backed up, so it gets no status slot.
       if (entry.link !== true && entry.neverBackedUp !== true) {
-        const done = uploadStatus.get(relPath) === 'done';
-        actions.appendChild(buildStatusSlot(done ? 'done' : 'new', {
-          label: done ? 'Folder backed up' : 'Folder not backed up yet',
-        }));
+        const status = folderStatus(relPath, node);
+        actions.appendChild(buildStatusSlot(status, { label: FOLDER_STATUS_LABELS[status] }));
       }
-      actions.appendChild(buildInfoButton(entry));
+      actions.appendChild(buildInfoButton(entry, node));
       li.appendChild(actions);
     }
 
@@ -1389,7 +1463,7 @@ if (typeof module !== 'undefined') {
 
   // ---- Helpers ------------------------------------------------------------
 
-  function buildInfoButton(entry) {
+  function buildInfoButton(entry, node) {
     const btn = make('button', undefined, {
       class: 'file-info-btn', type: 'button', 'aria-label': 'View details',
     });
@@ -1397,7 +1471,7 @@ if (typeof module !== 'undefined') {
     setIconButton(btn, 'info', 'md', 'ⓘ');
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
-      openMetadataModal(entry);
+      openMetadataModal(entry, node);
     });
     return btn;
   }
@@ -1417,7 +1491,7 @@ if (typeof module !== 'undefined') {
 
   // ---- Metadata modal -----------------------------------------------------
 
-  function openMetadataModal(entry) {
+  function openMetadataModal(entry, node) {
     closeMetadataModal();
 
     const sep = '/';
@@ -1431,7 +1505,8 @@ if (typeof module !== 'undefined') {
     if (entry.created && entry.created > 0) rows.push(['Created', formatDate(entry.created)]);
 
     if (entry.isDirectory) {
-      rows.push(['Backup', formatBackupStatusLabel(uploadStatus.get(entry.relativePath))]);
+      // Same aggregate as the row, so the modal cannot say "Backed up" over changed children.
+      rows.push(['Backup', formatBackupStatusLabel(folderStatus(entry.relativePath, node))]);
     } else {
       if (skippedFiles.has(entry.relativePath)) rows.push(['Backup', 'Skipped']);
       else if (entry.isCloudOnly) rows.push(['Backup', 'Cloud only — not present locally']);

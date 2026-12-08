@@ -1874,6 +1874,8 @@ describe('file browser on the engine', () => {
       await flushTimers();
       env.dirChange({ folderId: 2 });
       await flushTimers();
+      // The status reload is debounced, so let it fire before counting the two auto timers.
+      await flushTimers(150);
       expect(jest.getTimerCount()).toBe(2);
       window.Files.hide();
       await flushTimers();
@@ -2960,6 +2962,107 @@ describe('directories in the file browser', () => {
     expect(badge('photos', 'Folder backed up')).toBeNull();
   });
 
+  test('D2b: an outdated child makes the folder row outdated', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'), fileEntry('notes/todo.md'), fileEntry('notes/done.md'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([
+      { path: 'notes', status: 'done' },
+      { path: 'notes/todo.md', status: 'outdated' },
+      { path: 'notes/done.md', status: 'done' },
+    ]));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder has changes not backed up');
+    expectStatusMark(mark, 'outdated', 'Folder has changes not backed up', 'arrow-up');
+    expect(badge('notes', 'Folder backed up')).toBeNull();
+  });
+
+  test('D2c: a new child makes the folder row new, even next to an outdated one', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'), fileEntry('notes/todo.md'), fileEntry('notes/new.md'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([
+      { path: 'notes', status: 'done' },
+      { path: 'notes/todo.md', status: 'outdated' },
+      { path: 'notes/new.md', status: 'new' },
+    ]));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder not backed up yet');
+    expectStatusMark(mark, 'local-only', 'Folder not backed up yet', 'circle');
+    expect(badge('notes', 'Folder has changes not backed up')).toBeNull();
+  });
+
+  test('D2d: all done children keep the folder row backed up', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'),
+      fileEntry('notes/todo.md'),
+      fileEntry('notes/long name with spaces.doc.txt'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([
+      { path: 'notes', status: 'done' },
+      { path: 'notes/todo.md', status: 'done' },
+      { path: 'notes/long name with spaces.doc.txt', status: 'done' },
+    ]));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder backed up');
+    expectStatusMark(mark, 'done', 'Folder backed up', 'circle-check');
+    expect(badge('notes', 'Folder not backed up yet')).toBeNull();
+  });
+
+  test('D2e: a skipped descendant does not make the folder row unbacked', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'), fileEntry('notes/secret.txt'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      [{ path: 'notes', status: 'done' }], [], { skippedPaths: ['notes/secret.txt'] },
+    ));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder backed up');
+    expectStatusMark(mark, 'done', 'Folder backed up', 'circle-check');
+    expect(badge('notes', 'Folder not backed up yet')).toBeNull();
+  });
+
+  test('D2f: a cloud-only descendant counts as backed up', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('notes')]));
+    // No live dir row for notes: its only content is already in the cloud.
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], [
+      { path: 'notes/cloud.pdf', current: { size: 1, mtime_ms: 1 } },
+    ]));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder backed up');
+    expectStatusMark(mark, 'done', 'Folder backed up', 'circle-check');
+    expect(badge('notes', 'Folder not backed up yet')).toBeNull();
+  });
+
+  test('D2g: a sibling with a common prefix is not counted', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'), fileEntry('notes/todo.md'),
+      dirEntry('notes2'), fileEntry('notes2/todo.md'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([
+      { path: 'notes', status: 'done' },
+      { path: 'notes/todo.md', status: 'done' },
+      { path: 'notes2', status: 'done' },
+      { path: 'notes2/todo.md', status: 'new' },
+    ]));
+    await openFiles(env);
+
+    const mark = badge('notes', 'Folder backed up');
+    expectStatusMark(mark, 'done', 'Folder backed up', 'circle-check');
+    expect(badge('notes', 'Folder not backed up yet')).toBeNull();
+  });
+
   test('D3: the metadata modal shows Backed up for a done directory', async () => {
     const env = load({});
     env.bridge.readDirectory.mockResolvedValue(entriesResponse([dirEntry('photos')]));
@@ -2968,6 +3071,21 @@ describe('directories in the file browser', () => {
 
     await click(rowFor('photos').querySelector('.file-info-btn'));
     expect(backupRow($('#metadata-modal'))).toBe('Backed up ✓');
+  });
+
+  test('D3a: the metadata modal for a directory uses the aggregate status', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      dirEntry('notes'), fileEntry('notes/todo.md'),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([
+      { path: 'notes', status: 'done' },
+      { path: 'notes/todo.md', status: 'outdated' },
+    ]));
+    await openFiles(env);
+
+    await click(rowFor('notes').querySelector('.file-info-btn'));
+    expect(backupRow($('#metadata-modal'))).toBe('Changed since last backup');
   });
 
   test('D4: the metadata modal shows Not backed up for a directory without status', async () => {

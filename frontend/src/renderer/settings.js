@@ -67,7 +67,7 @@
           <div class="settings-row">
             <div class="settings-row-label">
               <span>Auto-backup on file change</span>
-              <span class="settings-row-hint">Upload changed files automatically a few seconds after they change</span>
+              <span class="settings-row-hint">Upload changed files in the open folder automatically a few seconds after they change</span>
             </div>
             <label class="settings-switch" aria-label="Enable auto-backup">
               <input type="checkbox" id="auto-backup-toggle" ${autoBackupEnabled ? 'checked' : ''} />

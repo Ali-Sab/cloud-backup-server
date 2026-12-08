@@ -860,6 +860,11 @@ describe('settings', () => {
     }
   });
 
+  test('the auto-backup hint says it applies to the open folder', async () => {
+    await openSettings();
+    expect(settingsText()).toContain('in the open folder');
+  });
+
   test('the close button returns to home', async () => {
     await openSettings();
     await click(buttons($('#settings')).find((b) => text(b).includes('Back')));

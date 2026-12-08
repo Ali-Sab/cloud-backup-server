@@ -39,6 +39,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 
 - `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
+- `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button: the SVG must be square, 14/16/20 px, non-zero and centred in its button. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
 ## What the fake server holds
 

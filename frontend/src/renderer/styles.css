@@ -623,6 +623,13 @@ input.input-error:focus {
   border-color: #f59e0b;
   background: rgba(245, 158, 11, 0.1);
 }
+
+/* These are fixed 32x24 icon boxes. The global button padding would leave no
+   room for the icon, and the SVG shrinks to zero. */
+.icon-slot,
+.cloud-download-btn,
+.cloud-delete-btn,
+.cloud-archive-btn { padding: 0; }
 .backup-status.uploading {
   display: inline-block;
   width: 12px;

@@ -12,7 +12,7 @@ const HTML = fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8');
 const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\S]*?<\/script>/g, '');
 
 const SCRIPTS = [
-  'api-client.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
+  'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
   'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
 ];
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
@@ -43,13 +43,19 @@ function deferred() {
   return { promise, resolve };
 }
 
-/** Loads the page and the scripts. `state` changes what getAppState reports. */
-function load(state = {}) {
+/**
+ * Loads the page and the scripts. `state` changes what getAppState reports;
+ * `storage` seeds localStorage after the clear and before the scripts run.
+ * `options.icons: false` leaves window.Icons absent, as it is when icons.js
+ * is missing at boot.
+ */
+function load(state = {}, storage = {}, options = {}) {
   jest.resetModules();
   document.body.innerHTML = BODY;
   localStorage.clear();
+  for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
   delete window._testMode;
-  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff']) delete window[name];
+  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons']) delete window[name];
 
   const env = {
     app: {
@@ -122,6 +128,7 @@ function load(state = {}) {
   window.API = require('../src/renderer/api').API;
   // Under Jest `module` is defined, so diff.js never sets window.Diff itself.
   window.Diff = require('../src/renderer/diff');
+  if (options.icons !== false) window.Icons = require('../src/renderer/icons').Icons;
   require('../src/renderer/dashboard');
   require('../src/renderer/files');
   require('../src/renderer/history');
@@ -880,6 +887,65 @@ describe('settings', () => {
     expect(settingsText()).toContain(message);
     expect(isHidden('settings')).toBe(false);
   });
+
+  test('applying a theme updates the header icon, storage and the active toggle', async () => {
+    const { ICONS } = require('../src/renderer/icons');
+    const headerPath = () => $('#theme-toggle-btn').querySelector('svg.icon path').getAttribute('d');
+    await openSettings();
+
+    await click($('#theme-light-btn'));
+    expect(headerPath()).toBe(ICONS.sun);
+    expect(localStorage.getItem('theme')).toBe('light');
+    expect($('#theme-light-btn').classList.contains('active')).toBe(true);
+    expect($('#theme-dark-btn').classList.contains('active')).toBe(false);
+
+    await click($('#theme-dark-btn'));
+    expect(headerPath()).toBe(ICONS.moon);
+    expect(localStorage.getItem('theme')).toBe('dark');
+    expect($('#theme-dark-btn').classList.contains('active')).toBe(true);
+    expect($('#theme-light-btn').classList.contains('active')).toBe(false);
+  });
+});
+
+// icons.js can be missing at boot. The renderer must then fall back to text
+// glyphs and must still assign window.Auth after the theme toggle runs.
+describe('theme without the icon module', () => {
+  const toggle = () => $('#theme-toggle-btn');
+  const glyph = () => text(toggle());
+
+  test.each([
+    ['light', '☀️'],
+    ['dark', '🌙'],
+  ])('a saved %s theme shows %s with no svg.icon', (theme, expected) => {
+    load({}, { theme }, { icons: false });
+    expect(window.Icons).toBeUndefined();
+    expect(glyph()).toBe(expected);
+    expect(toggle().querySelector('svg.icon')).toBeNull();
+  });
+
+  test('the boot still defines window.Auth when window.Icons is absent', () => {
+    load({}, {}, { icons: false });
+    expect(window.Icons).toBeUndefined();
+    expect(window.Auth).toBeDefined();
+    expect(typeof window.Auth.checkSession).toBe('function');
+  });
+
+  test('the settings theme buttons update the text glyph and do not throw', async () => {
+    load({ signedIn: true, account: 'jane.doe' }, { theme: 'dark' }, { icons: false });
+    expect(glyph()).toBe('🌙');
+
+    window.Settings.show();
+    await settle();
+    await click($('#theme-light-btn'));
+    expect(glyph()).toBe('☀️');
+    expect(localStorage.getItem('theme')).toBe('light');
+    expect(toggle().querySelector('svg.icon')).toBeNull();
+
+    await click($('#theme-dark-btn'));
+    expect(glyph()).toBe('🌙');
+    expect(localStorage.getItem('theme')).toBe('dark');
+    expect(toggle().querySelector('svg.icon')).toBeNull();
+  });
 });
 
 describe('U7: the page files', () => {
@@ -922,7 +988,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the eleven listed scripts, in order', () => {
+  test('the page loads exactly the twelve listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
@@ -2894,5 +2960,64 @@ describe('post-rebuild button labels', () => {
     expect(text($('#avatar-dropdown-account'))).toBe('Account');
     expect(text($('#avatar-dropdown-settings'))).toBe('Settings');
     expect($('#history-nav-btn').getAttribute('aria-label')).toBe('Activity log');
+  });
+});
+
+describe('theme toggle icon button', () => {
+  const themePath = () => {
+    const path = $('#theme-toggle-btn').querySelector('svg.icon path');
+    return path && path.getAttribute('d');
+  };
+
+  test('T1: renders a 20px SVG with no text and keeps the accessible label', () => {
+    load();
+
+    const btn = $('#theme-toggle-btn');
+    const svg = btn.querySelector('svg.icon');
+    expect(svg).toBeTruthy();
+    expect(svg instanceof window.SVGSVGElement).toBe(true);
+    expect(svg.getAttribute('width')).toBe('20');
+    expect(svg.getAttribute('height')).toBe('20');
+    expect(btn.textContent).toBe('');
+    expect(btn.classList.contains('icon-btn')).toBe(true);
+    expect(btn.getAttribute('aria-label')).toBe('Toggle dark/light mode');
+    expect(btn.getAttribute('title')).toBe('Toggle dark/light mode');
+  });
+
+  test('T2: clicking swaps between the sun and moon paths', async () => {
+    const { ICONS } = require('../src/renderer/icons');
+    load();
+
+    const first = themePath();
+    expect([ICONS.sun, ICONS.moon]).toContain(first);
+
+    const btn = $('#theme-toggle-btn');
+    await click(btn);
+    expect(themePath()).toBe(first === ICONS.sun ? ICONS.moon : ICONS.sun);
+
+    await click(btn);
+    expect(themePath()).toBe(first);
+    expect(btn.textContent).toBe('');
+    expect(btn.getAttribute('aria-label')).toBe('Toggle dark/light mode');
+  });
+
+  test.each([
+    ['light', 'sun'],
+    ['dark', 'moon'],
+  ])('T3: a saved %s theme starts with the %s icon', (theme, name) => {
+    const { ICONS } = require('../src/renderer/icons');
+    load({}, { theme });
+
+    expect(themePath()).toBe(ICONS[name]);
+    expect($('#theme-toggle-btn').getAttribute('aria-label')).toBe('Toggle dark/light mode');
+  });
+});
+
+describe('icon stylesheet contract', () => {
+  test('declares the block icon and the centred icon button', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.icon\s*\{[^}]*display\s*:\s*block/);
+    expect(styles).toMatch(/\.icon-btn\s*\{[^}]*align-items\s*:\s*center/);
+    expect(styles).toMatch(/\.icon-btn\s*\{[^}]*justify-content\s*:\s*center/);
   });
 });

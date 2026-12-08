@@ -101,4 +101,34 @@ describe('UI.toast', () => {
 
     expect(toastTexts()).toEqual(['Second']);
   });
+
+  test('uses window.Icons for the close button when it is present', () => {
+    const UI = loadUI();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon');
+    svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+    window.Icons = {
+      setButtonIcon: jest.fn((btn) => {
+        btn.textContent = '';
+        btn.appendChild(svg);
+      }),
+    };
+
+    try {
+      UI.toast('Path saved');
+      const el = toastNodes()[0];
+      const closeBtn = el.querySelector('.toast-close');
+
+      expect(closeBtn.querySelectorAll('svg.icon')).toHaveLength(1);
+      expect(closeBtn.textContent).toBe('');
+      expect(closeBtn.getAttribute('aria-label')).toBe('Dismiss');
+      expect(window.Icons.setButtonIcon).toHaveBeenCalledWith(closeBtn, 'x', 'sm');
+
+      closeBtn.click();
+      el.dispatchEvent(new Event('transitionend'));
+      expect(toastNodes()).toHaveLength(0);
+    } finally {
+      delete window.Icons;
+    }
+  });
 });

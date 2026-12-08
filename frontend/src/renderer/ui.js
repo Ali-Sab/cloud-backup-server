@@ -63,7 +63,8 @@
     const closeBtn = document.createElement('button');
     closeBtn.className = 'toast-close';
     closeBtn.setAttribute('aria-label', 'Dismiss');
-    closeBtn.textContent = '×';
+    if (window.Icons) window.Icons.setButtonIcon(closeBtn, 'x', 'sm');
+    else closeBtn.textContent = '×';
 
     el.appendChild(icon);
     el.appendChild(text);

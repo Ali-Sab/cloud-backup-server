@@ -276,6 +276,10 @@ button[type="button"]:hover {
   color: #fff;
 }
 
+/* ---- Inline SVG icons ---- */
+.icon { display: block; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+
 /* ---- Error text ---- */
 .form-error {
   color: var(--color-error);
@@ -660,9 +664,9 @@ input.input-error:focus {
   flex-shrink: 0;
   background: transparent;
   border: none;
-  font-size: 1.1rem;
   line-height: 1;
   padding: 0 2px;
+  font-size: 1.1rem;
   cursor: pointer;
   opacity: 0.6;
   transition: opacity 0.15s;
@@ -1527,9 +1531,9 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 1.1rem;
   padding: 4px 6px;
   border-radius: 6px;
+  font-size: 1.1rem;
   color: var(--color-text);
   opacity: 0.7;
   transition: opacity 0.15s, background 0.15s;

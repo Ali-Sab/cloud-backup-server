@@ -130,7 +130,10 @@
 
     // Keep the header theme toggle button in sync.
     const headerBtn = document.getElementById('theme-toggle-btn');
-    if (headerBtn) headerBtn.textContent = theme === 'light' ? '☀️' : '🌙';
+    if (headerBtn) {
+      if (window.Icons) window.Icons.setButtonIcon(headerBtn, theme === 'light' ? 'sun' : 'moon', 'lg');
+      else headerBtn.textContent = theme === 'light' ? '☀️' : '🌙';
+    }
 
     // Re-render the toggle buttons to reflect new active state.
     const darkBtn  = document.getElementById('theme-dark-btn');

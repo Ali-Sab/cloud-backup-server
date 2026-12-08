@@ -1119,6 +1119,24 @@ describe('U7: the page files', () => {
   });
 });
 
+describe('folderHealthStatus with missing items', () => {
+  const health = (lastBackupAt, missingCount) =>
+    require('../src/renderer/dashboard').folderHealthStatus(lastBackupAt, missingCount);
+  const HOUR = 60 * 60 * 1000;
+
+  test('a recent backup with missing items is amber, not green', () => {
+    expect(health(Date.now() - HOUR, 2)).toBe('amber');
+  });
+
+  test('no backup with missing items is red', () => {
+    expect(health(null, 2)).toBe('red');
+  });
+
+  test('a recent backup with nothing missing is green', () => {
+    expect(health(Date.now() - HOUR, 0)).toBe('green');
+  });
+});
+
 describe('dashboard on the engine', () => {
   test('D1: linked and unlinked cards show the path, the link text and actions', async () => {
     await signedInHome(
@@ -1135,9 +1153,39 @@ describe('dashboard on the engine', () => {
     expect(btnIn(unlinked, 'Open')).toBeFalsy();
   });
 
-  test('D2: the card shows the missing-count badge', async () => {
-    await signedInHome([folder(1, 'Docs', { missing_count: 2 })], { 1: '/home/u/Docs' });
-    expect(text(folderCard('Docs'))).toContain('2 missing on this PC');
+  test('D2: missing items turn the dot amber and show the attention control', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { missing_count: 2, last_backup_at: Date.now() - 60000 })],
+      { 1: '/home/u/Docs' },
+    );
+    const card = folderCard('Docs');
+    const control = card.querySelector('.folder-attention');
+    expect(control).toBeTruthy();
+    expect(text(control)).toBe('2 items missing on this PC');
+    expect(control.title).toContain('still on the server');
+    const dot = card.querySelector('.folder-health-dot');
+    expect(dot.classList.contains('health-green')).toBe(false);
+    expect(dot.title).toBe('2 items missing on this PC');
+    // The freshness bar follows the backup age only, not the missing state.
+    const fill = card.querySelector('.folder-freshness-fill');
+    expect(fill.classList.contains('health-green')).toBe(true);
+    expect(fill.classList.contains('health-amber')).toBe(false);
+
+    await click(control);
+    expect(isHidden('file-browser')).toBe(false);
+    expect(env.bridge.watchDirectory).toHaveBeenCalledWith(1);
+  });
+
+  test('D2b: one missing item uses the singular wording', async () => {
+    await signedInHome([folder(1, 'Docs', { missing_count: 1 })], { 1: '/home/u/Docs' });
+    const card = folderCard('Docs');
+    expect(text(card.querySelector('.folder-attention'))).toBe('1 item missing on this PC');
+    expect(card.querySelector('.folder-health-dot').title).toBe('1 item missing on this PC');
+  });
+
+  test('D2c: nothing missing shows no attention control', async () => {
+    await signedInHome([folder(1, 'Docs', { missing_count: 0 })], { 1: '/home/u/Docs' });
+    expect(folderCard('Docs').querySelector('.folder-attention')).toBeNull();
   });
 
   test('D3: Backup calls backupFolder(id) and toasts the engine summary', async () => {

@@ -116,6 +116,17 @@ class SmokeClient {
     fs.writeFileSync(abs, data);
   }
 
+  /** Deletes <root>/files/<relPath>; fails clearly when it was not there. */
+  removeLocal(relPath) {
+    const abs = this.filesPath(relPath);
+    try {
+      fs.unlinkSync(abs);
+    } catch (err) {
+      throw new Error('could not remove local file ' + relPath + ': '
+        + (err && err.code ? err.code : err && err.message ? err.message : err));
+    }
+  }
+
   /** Parsed <root>/userdata/index/<id>.json, or null when missing. */
   index(folderId) {
     try {

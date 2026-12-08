@@ -14,13 +14,16 @@
 'use strict';
 
 /**
- * Compute folder health status from the last backup timestamp.
+ * Compute folder health status from the last backup and the missing count.
  * Pure function — no DOM or IPC dependencies.
  * @param {number|null} lastBackupAt  Unix ms (folders.last_backup_at)
- * @returns {'green'|'amber'|'red'}  red when null; green within 24 h; else amber
+ * @param {number} [missingCount]    folders.missing_count
+ * @returns {'green'|'amber'|'red'}  red when null; green within 24 h and
+ *   nothing missing; else amber
  */
-function folderHealthStatus(lastBackupAt) {
+function folderHealthStatus(lastBackupAt, missingCount) {
   if (!lastBackupAt) return 'red';
+  if (missingCount > 0) return 'amber';
   const ageMs = Date.now() - lastBackupAt;
   if (ageMs < 24 * 60 * 60 * 1000) return 'green';
   return 'amber';
@@ -269,14 +272,20 @@ if (typeof module !== 'undefined') {
   function buildFolderCard(folder) {
     const name = folder.name || lastSegment(folder.path || '');
     const linked = typeof folder.path === 'string';
-    const health = folderHealthStatus(folder.last_backup_at);
+    const missingCount = folder.missing_count || 0;
+    const health = folderHealthStatus(folder.last_backup_at, missingCount);
+    // The freshness bar shows the backup age only; a missing item must not
+    // paint a recent folder amber at full width. The dot carries that state.
+    const freshnessHealth = folderHealthStatus(folder.last_backup_at, 0);
     const freshPct = folderFreshnessPercent(folder.last_backup_at);
 
-    const healthTitle = health === 'green'
-      ? 'Backed up recently'
-      : health === 'amber'
-        ? 'Backup is more than 24 hours old'
-        : 'Never backed up';
+    const healthTitle = missingCount > 0
+      ? missingLabel(missingCount)
+      : health === 'green'
+        ? 'Backed up recently'
+        : health === 'amber'
+          ? 'Backup is more than 24 hours old'
+          : 'Never backed up';
 
     const card = make('div', undefined, { class: 'folder-card' });
     card.dataset.folderId = folder.id;
@@ -310,10 +319,17 @@ if (typeof module !== 'undefined') {
     }
     info.appendChild(statsEl);
 
-    if (folder.missing_count > 0) {
-      info.appendChild(make('span', folder.missing_count + ' missing on this PC', {
-        class: 'folder-missing-badge',
-      }));
+    if (linked && missingCount > 0) {
+      const label = missingLabel(missingCount);
+      const note = missingCount === 1
+        ? 'This item is still on the server. Open the folder to restore it.'
+        : 'These items are still on the server. Open the folder to restore them.';
+      const attention = make('button', label, {
+        class: 'folder-attention', type: 'button', title: note,
+      });
+      attention.setAttribute('aria-label', label + '. ' + note);
+      attention.addEventListener('click', function () { openFolderView(folder); });
+      info.appendChild(attention);
     }
 
     body.appendChild(info);
@@ -328,10 +344,7 @@ if (typeof module !== 'undefined') {
       actions.appendChild(backupBtn);
 
       const openBtn = make('button', 'Open', { class: 'open-folder-btn' });
-      openBtn.addEventListener('click', function () {
-        hide();
-        window.Files.show(folder.id, folder.path, folder.name);
-      });
+      openBtn.addEventListener('click', function () { openFolderView(folder); });
       actions.appendChild(openBtn);
     }
 
@@ -357,7 +370,7 @@ if (typeof module !== 'undefined') {
     const bar = make('div', undefined, {
       class: 'folder-freshness-bar', title: 'Backup freshness: ' + freshPct + '%',
     });
-    const fill = make('div', undefined, { class: 'folder-freshness-fill health-' + health });
+    const fill = make('div', undefined, { class: 'folder-freshness-fill health-' + freshnessHealth });
     fill.style.width = freshPct + '%';
     bar.appendChild(fill);
     card.appendChild(bar);
@@ -740,6 +753,15 @@ if (typeof module !== 'undefined') {
   }
 
   // ---- Helpers ------------------------------------------------------------
+
+  function openFolderView(folder) {
+    hide();
+    window.Files.show(folder.id, folder.path, folder.name);
+  }
+
+  function missingLabel(count) {
+    return count + ' item' + (count === 1 ? '' : 's') + ' missing on this PC';
+  }
 
   function lastSegment(path) {
     return path.replace(/\\/g, '/').split('/').filter(Boolean).pop() || path;

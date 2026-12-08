@@ -6,7 +6,7 @@
 
 const crypto = require('crypto');
 const { createFakeServer } = require('../scripts/dev/fake-server');
-const { TOKEN } = require('../scripts/dev/consts');
+const { TOKEN, OLD_LAPTOP_TOKEN, DEVICE_NAME } = require('../scripts/dev/consts');
 
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -188,6 +188,126 @@ describe('folder last_backup_at', () => {
     const get = await getFolders();
     expect(get(folder.id).last_backup_at).toBe(version.created_at);
     expect(get(other.id).last_backup_at).toBeNull();
+  });
+});
+
+describe('devices and tokens', () => {
+  test('GET devices lists both devices with one current and no token leak', async () => {
+    const res = await fetch(url('devices'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(OLD_LAPTOP_TOKEN);
+    const list = JSON.parse(text).devices;
+    expect(list.map((d) => d.device_name)).toEqual([DEVICE_NAME, 'old-laptop']);
+    expect(list.filter((d) => d.current)).toHaveLength(1);
+    expect(list.find((d) => d.current).device_name).toBe(DEVICE_NAME);
+  });
+
+  test('GET devices marks the caller device current', async () => {
+    const res = await fetch(url('devices'), {
+      headers: { authorization: 'Bearer ' + OLD_LAPTOP_TOKEN },
+    });
+    const list = (await res.json()).devices;
+    expect(list.filter((d) => d.current)).toHaveLength(1);
+    expect(list.find((d) => d.current).device_name).toBe('old-laptop');
+  });
+
+  test('GET session reports the caller device', async () => {
+    const current = await fetch(url('session'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(current.status).toBe(200);
+    expect(await current.json()).toMatchObject({ device_name: DEVICE_NAME, session_id: 1 });
+
+    const other = await fetch(url('session'), {
+      headers: { authorization: 'Bearer ' + OLD_LAPTOP_TOKEN },
+    });
+    expect(other.status).toBe(200);
+    expect(await other.json()).toMatchObject({ device_name: 'old-laptop', session_id: 2 });
+  });
+
+  test('DELETE a device revokes its token and keeps the other', async () => {
+    const res = await fetch(url('devices/2'), {
+      method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(res.status).toBe(204);
+
+    const old = await fetch(url('session'), {
+      headers: { authorization: 'Bearer ' + OLD_LAPTOP_TOKEN },
+    });
+    expect(old.status).toBe(401);
+    const current = await fetch(url('session'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(current.status).toBe(200);
+
+    const list = await (await fetch(url('devices'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    expect(list.devices).toHaveLength(1);
+    expect(list.devices[0].device_name).toBe(DEVICE_NAME);
+  });
+
+  test('DELETE an unknown device answers 404', async () => {
+    const res = await fetch(url('devices/99'), {
+      method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toBe('not found');
+  });
+
+  test('POST auth/logout revokes the Bearer token only', async () => {
+    const res = await fetch(url('auth/logout'), {
+      method: 'POST', headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(res.status).toBe(204);
+
+    const after = await fetch(url('session'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(after.status).toBe(401);
+    const other = await fetch(url('session'), {
+      headers: { authorization: 'Bearer ' + OLD_LAPTOP_TOKEN },
+    });
+    expect(other.status).toBe(200);
+
+    // The caller's device row goes too, as the real server deletes the session.
+    const list = await (await fetch(url('devices'), {
+      headers: { authorization: 'Bearer ' + OLD_LAPTOP_TOKEN },
+    })).json();
+    expect(list.devices).toHaveLength(1);
+    expect(list.devices[0].device_name).toBe('old-laptop');
+  });
+
+  test('DELETE devices is scoped to the caller account', async () => {
+    const foreign = fake.addForeignDevice();
+    const list = await (await fetch(url('devices'), {
+      headers: { authorization: 'Bearer ' + foreign },
+    })).json();
+    const own = list.devices.find((d) => d.current);
+    expect(own).toBeTruthy();
+
+    const res = await fetch(url('devices/' + own.id), {
+      method: 'DELETE', headers: { authorization: 'Bearer ' + foreign },
+    });
+    expect(res.status).toBe(404);
+    const after = await fetch(url('session'), { headers: { authorization: 'Bearer ' + foreign } });
+    expect(after.status).toBe(200);
+  });
+
+  test('issueToken mints a fresh device session', async () => {
+    const first = fake.issueToken();
+    const second = fake.issueToken();
+    expect(first).not.toBe(TOKEN);
+    expect(first).not.toBe(second);
+
+    const session = await fetch(url('session'), { headers: { authorization: 'Bearer ' + first } });
+    expect(session.status).toBe(200);
+    expect((await session.json()).device_name).toBe(DEVICE_NAME);
+
+    const list = await (await fetch(url('devices'), {
+      headers: { authorization: 'Bearer ' + first },
+    })).json();
+    // The two minted sessions plus old-laptop; the original TOKEN device is
+    // still there too, so current is the minted one only.
+    expect(list.devices).toHaveLength(4);
+    expect(list.devices.filter((d) => d.current)).toHaveLength(1);
+    expect(list.devices.find((d) => d.current).device_name).toBe(DEVICE_NAME);
   });
 });
 

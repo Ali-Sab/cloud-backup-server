@@ -8,9 +8,14 @@
 //
 // This is a development tool. If a route changes on the real server, change it
 // here too, or the harness will show behaviour the app cannot meet.
+//
+// Known simplification: the real server requires Origin to match the public
+// origin for non-GET cookie requests. This fake reads the cookie but does not
+// enforce that rule, so the Bearer path is the one the tests pin.
 
 const http = require('http');
-const { DEVICE_NAME } = require('./consts');
+const crypto = require('crypto');
+const { DEVICE_NAME, OLD_LAPTOP_TOKEN } = require('./consts');
 
 const SESSION_ID = 1;
 const API = '/backup/api/';
@@ -45,6 +50,37 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
   let nextScanId = 1;
   let nextTrashId = 1;
   let nextFolderId = 7;
+  let nextDeviceId = SESSION_ID + 2;
+
+  // Sessions and devices are one thing here: a token names one device. The real
+  // server keeps a session row per device and deletes it on logout, which is the
+  // same effect: the device leaves the list and a new sign-in gets a new id.
+  const devices = [
+    {
+      id: SESSION_ID, device_name: deviceName, account: accountId,
+      created_at: now, last_used_at: now,
+    },
+    {
+      id: SESSION_ID + 1, device_name: 'old-laptop', account: accountId,
+      created_at: now - 86_400_000, last_used_at: now - 86_400_000,
+    },
+  ];
+  const tokens = new Map([
+    [token, SESSION_ID],
+    [OLD_LAPTOP_TOKEN, SESSION_ID + 1],
+  ]);
+
+  /** A new live device session; the token is random, never derivable. */
+  function addSession(account) {
+    const id = nextDeviceId++;
+    const value = crypto.randomBytes(16).toString('hex');
+    devices.push({
+      id, device_name: deviceName, account,
+      created_at: Date.now(), last_used_at: Date.now(),
+    });
+    tokens.set(value, id);
+    return value;
+  }
 
   function addFolder(name) {
     const id = nextFolderId++;
@@ -178,11 +214,29 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
     res.end(data);
   }
 
-  function authorized(req) {
+  /** The token a request carries: the Bearer header first, then the session cookie. */
+  function requestToken(req) {
     const header = req.headers.authorization || '';
-    if (header === 'Bearer ' + token) return true;
+    const match = /^Bearer (.+)$/.exec(header);
+    if (match) return match[1];
     const cookie = req.headers.cookie || '';
-    return cookie.split(';').some((part) => part.trim() === 'cb_session=' + token);
+    for (const part of cookie.split(';')) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith('cb_session=')) return trimmed.slice('cb_session='.length);
+    }
+    return null;
+  }
+
+  /** The live token and its device, or null. A revoked token is no longer a member. */
+  function callerOf(req) {
+    const value = requestToken(req);
+    if (value === null || !tokens.has(value)) return null;
+    return { token: value, deviceId: tokens.get(value) };
+  }
+
+  function noContent(res) {
+    res.writeHead(204);
+    res.end();
   }
 
   function readBody(req) {
@@ -203,29 +257,46 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
     }
   }
 
-  async function route(req, res, url, body) {
+  async function route(req, res, url, body, who) {
     const p = url.pathname.slice(API.length);
     const q = url.searchParams;
     const m = req.method;
 
     if (p === 'session' && m === 'GET') {
+      const device = devices.find((d) => d.id === who.deviceId);
       return json(res, 200, {
-        subject, account_id: accountId, kind: 'device', device_name: deviceName, session_id: SESSION_ID,
+        subject, account_id: accountId, kind: 'device',
+        device_name: device.device_name, session_id: who.deviceId,
       });
     }
     if (p === 'devices' && m === 'GET') {
       return json(res, 200, {
-        devices: [
-          {
-            id: SESSION_ID, device_name: deviceName, created_at: now,
-            last_used_at: Date.now(), current: true,
-          },
-          {
-            id: SESSION_ID + 1, device_name: 'old-laptop', created_at: now - 86_400_000,
-            last_used_at: now - 86_400_000, current: false,
-          },
-        ],
+        devices: devices.map((d) => ({
+          id: d.id, device_name: d.device_name, created_at: d.created_at,
+          last_used_at: d.last_used_at, current: d.id === who.deviceId,
+        })),
       });
+    }
+    const deviceDelete = /^devices\/(\d+)$/.exec(p);
+    if (deviceDelete && m === 'DELETE') {
+      const id = Number(deviceDelete[1]);
+      const at = devices.findIndex((d) => d.id === id);
+      // Scoped to the caller's account. There is one account here, but an
+      // unscoped id lookup is the shape of an IDOR if this code is ever copied.
+      if (at === -1 || devices[at].account !== accountId) {
+        return json(res, 404, { error: 'not found' });
+      }
+      devices.splice(at, 1);
+      for (const [value, deviceId] of tokens) if (deviceId === id) tokens.delete(value);
+      return noContent(res);
+    }
+    if (p === 'auth/logout' && m === 'POST') {
+      // Only the caller's own token: a body cannot name another device. The
+      // device row goes too, as the real server deletes the session it named.
+      tokens.delete(who.token);
+      const at = devices.findIndex((d) => d.id === who.deviceId);
+      if (at !== -1) devices.splice(at, 1);
+      return noContent(res);
     }
     if (p === 'folders' && m === 'GET') {
       return json(res, 200, { folders: [...folders.values()].map(folderJSON) });
@@ -408,12 +479,13 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (!url.pathname.startsWith(API)) return json(res, 404, { error: 'not found' });
-    if (!authorized(req)) return json(res, 401, { error: 'authentication required' });
+    const who = callerOf(req);
+    if (!who) return json(res, 401, { error: 'authentication required' });
     const body = await readBody(req);
     const parsed = req.method === 'PUT' ? body : parseJSON(body);
     if (parsed === null) return json(res, 400, { error: 'invalid request body' });
     try {
-      await route(req, res, url, parsed);
+      await route(req, res, url, parsed, who);
     } catch (err) {
       console.error('[fake-server]', err);
       json(res, 500, { error: 'internal_error' });
@@ -433,6 +505,14 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME 
       if (folderId != null) dirFolder.set(dirPath, folderId);
     },
     markFileMissing: (filePath) => missing.set(filePath, now),
+    // A harness stand-in for POST device/token, never an HTTP route. The real
+    // route creates a session row and returns its id; here a session is a device
+    // row, so a fresh sign-in gets a new device id. The token is random so the
+    // pattern cannot be copied as a guessable session generator.
+    issueToken: () => addSession(accountId),
+    // A device that belongs to another account, so a test can prove DELETE is
+    // account-scoped. Dev-only, like issueToken.
+    addForeignDevice: () => addSession('foreign-' + accountId),
     listen: (port = 0) => new Promise((resolve) => {
       server.listen(port, '127.0.0.1', () => resolve(server.address().port));
     }),

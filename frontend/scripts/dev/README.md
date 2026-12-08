@@ -88,6 +88,24 @@ real regression is a defect in the flow.
 | `download` | downloads the cloud-only `server only.txt` | the bytes are written locally, the row stops being cloud-only, no restore marker is left |
 | `move-to-cloud` | archives a new local `smoke-move.txt` | the server holds the captured sha **before** the local copy is gone |
 | `delete-cloud` | deletes `readme.txt` from the cloud | the API answers 404, the row turns local-only, the local bytes are untouched |
+| `revoke-device` | revokes `old-laptop` from Account | both tokens answer before the click; afterwards the device list has one row, `old-laptop` answers 401 and the current token still answers 200 |
+| `signout-signin` | signs out from the avatar menu, then signs in again | sign-out sends `POST auth/logout` (the old token answers 401), the app reports signed out then signed in, and the old token stays 401 |
+
+### Token model
+
+The fake server holds two devices: `harness-pc` (`consts.TOKEN`) and
+`old-laptop` (`consts.OLD_LAPTOP_TOKEN`). A request is authorised by membership
+in the live token set; a revoked token is simply removed from it. The first
+harness sign-in receives `TOKEN`, and every later sign-in calls the fake's
+`issueToken()`, which mints a random token and a new device session. That
+mirrors the real `POST device/token` closely enough: here a session is a device
+row, so the real server's session id and the device id are one value.
+`issueToken` is a factory member only, never an HTTP route.
+
+Revoking a device removes its token. `POST auth/logout` revokes the caller's own
+token and removes that device row, as the real server deletes the session it
+named. The auth flows therefore prove the negative case (old token 401) as well
+as the positive one (current token 200).
 
 ### Negative checks
 
@@ -104,6 +122,9 @@ assert fires, revert. All of these are recorded here.
 | `download` | write a 0-byte file instead of the downloaded bytes | `local server only.txt is "", expected "This file is on the server, not on this PC.\n"` |
 | `move-to-cloud` | upload nothing, only unlink the local file | `GET smoke-move.txt answered 404` |
 | `delete-cloud` | show the toast without calling `API.deleteFile` | `GET readme.txt answered 200, expected 404` |
+| `revoke-device` | return from `revoke` before `API.revokeDevice` | `timed out waiting for the server to drop old-laptop` |
+| `signout-signin` | make `signOut` skip `postLogout` | `session with the signed-out token answered 200, expected 401` |
+| `signout-signin` | make `fakeSignIn` always return `TOKEN` | `timed out waiting for: (() => { … dashboard … })()` (the revoked token cannot serve the session) |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds

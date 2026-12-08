@@ -239,6 +239,20 @@ class SmokeClient {
   }
 
   /**
+   * Node-side poll: calls `check` every 200 ms until it returns a truthy value.
+   * Use it when the state is not in the page (server or disk).
+   */
+  async waitFor(check, what, timeoutMs = 20000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error('timed out waiting for ' + what);
+  }
+
+  /**
    * The index for the folder must exist and hold the file's entry, then its
    * pendingRestore key must be absent. A missing index would pass vacuously.
    */

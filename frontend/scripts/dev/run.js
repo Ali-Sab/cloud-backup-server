@@ -69,11 +69,20 @@ function seedConfig(port) {
   }, null, 2));
 }
 
+// The fake server, assigned in main(). fakeSignIn looks it up at call time.
+// The first sign-in returns the harness TOKEN. A later one cannot reuse it:
+// sign-out posts auth/logout, and the fake revokes that token, so the session
+// would 401 and the dashboard would never appear. Mint a fresh one instead.
+let fake = null;
+let signedInBefore = false;
+
 /** Sign-in without a browser: same result shape as the real flow. */
 function fakeSignIn() {
+  const token = signedInBefore ? fake.issueToken() : TOKEN;
+  signedInBefore = true;
   return {
     promise: Promise.resolve({
-      token: TOKEN, subject: SUBJECT, deviceName: DEVICE_NAME, accountId: ACCOUNT_ID,
+      token, subject: SUBJECT, deviceName: DEVICE_NAME, accountId: ACCOUNT_ID,
     }),
     cancel() {},
   };
@@ -125,7 +134,7 @@ async function main() {
   }
   seedFiles();
 
-  const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
+  fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
   const folder = fake.addFolder('Documents');
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,

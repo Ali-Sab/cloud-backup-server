@@ -2,6 +2,7 @@
 
 // Identity shared by the harness and the smoke suite: the same account, token
 // and device name, so a harness run and a smoke run see the same server state.
+// These are dev fixtures for a loopback fake; never reuse them as real secrets.
 
 module.exports = Object.freeze({
   TOKEN: 'harness-token',

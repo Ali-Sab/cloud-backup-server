@@ -1331,6 +1331,9 @@ describe('dashboard on the engine', () => {
     await click(btnIn(cardEl, 'Remove'));
     const renameModal = document.querySelector('.modal-overlay');
     expect(text(renameModal.querySelector('.modal-title'))).toBe('Remove "NewDocs"?');
+    // Red marks the server-delete path; stopping the local link is neutral.
+    expect(btnIn(renameModal, 'Delete from server…').classList.contains('modal-action-danger')).toBe(true);
+    expect(btnIn(renameModal, 'Stop backing up on this PC').classList.contains('modal-action-danger')).toBe(false);
     await click(btnIn(renameModal, 'Delete from server…'));
     const confirmModal = document.querySelector('.modal-overlay');
     const confirmInput = confirmModal.querySelector('input');

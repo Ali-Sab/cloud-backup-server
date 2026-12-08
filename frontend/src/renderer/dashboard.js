@@ -654,9 +654,11 @@ if (typeof module !== 'undefined') {
     first.body.appendChild(make('p', 'Files stay on the server.'));
 
     const stopBtn = make('button', 'Stop backing up on this PC', {
+      class: 'modal-action-btn',
+    });
+    const deleteBtn = make('button', 'Delete from server…', {
       class: 'modal-action-btn modal-action-danger',
     });
-    const deleteBtn = make('button', 'Delete from server…', { class: 'modal-action-btn' });
     const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn' });
 
     first.actions.appendChild(stopBtn);

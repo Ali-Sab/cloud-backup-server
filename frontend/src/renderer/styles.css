@@ -170,6 +170,16 @@ input {
   transition: border-color 0.15s;
 }
 
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 input:focus {
   border-color: var(--color-primary);
 }
@@ -1039,6 +1049,39 @@ input.input-error:focus {
 .folder-card-stats { font-size: 0.8rem; color: var(--color-muted); margin-top: 2px; }
 .folder-card-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
+/* A linked folder that is gone, or one sitting in the server bin. */
+.folder-card-message {
+  font-size: 0.86rem;
+  color: var(--color-text);
+  margin: 6px 0 12px;
+  max-width: 60ch;
+}
+.stop-backup-btn {
+  align-self: flex-start;
+  margin-bottom: 16px;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text);
+  font-size: 0.85rem;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.stop-backup-btn:hover { border-color: var(--color-error); color: var(--color-error); }
+.link-folder-btn {
+  background: transparent;
+  border: 1px solid var(--color-primary);
+  border-radius: 6px;
+  color: var(--color-primary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.link-folder-btn:hover { background: rgba(79, 142, 247, 0.12); }
+
 /* ---- File info button (#9 — always visible at low opacity) ---- */
 .file-info-btn {
   flex-shrink: 0;
@@ -1302,6 +1345,17 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   gap: 8px;
   margin-bottom: 10px;
   flex-wrap: wrap;
+}
+
+.incomplete-banner {
+  margin: 4px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-warning);
+  border-left: 3px solid var(--color-warning);
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--color-text);
+  font-size: 0.86rem;
 }
 
 .file-search-wrap {

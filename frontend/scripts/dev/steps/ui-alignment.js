@@ -109,5 +109,53 @@ module.exports = [
         listRight: Math.round(listRight * 10) / 10,
       };
     })()` },
+  { eval: `(() => {
+      const list = document.querySelector('.backup-history-list');
+      const cur = list.querySelector('.version-current');
+      if (!cur) throw new Error('no Current pill in the version history');
+      const row = cur.closest('.backup-history-item');
+      const badge = row.querySelector('.version-badge');
+      const group = badge.closest('.version-badge-group');
+      const date = row.querySelector('.backup-history-item-date');
+      if (!group) throw new Error('the current badge has no .version-badge-group wrapper');
+      if (!date) throw new Error('the current row has no date cell');
+      // The group must own the badge column. A re-pin to the date column
+      // (grid-area: 1 / 2) lands the whole group in the date's cell, so
+      // badge and pill stay adjacent and every relative check below stays
+      // green — the computed column and the group/date non-overlap are the
+      // asserts that catch it. Without any pin the computed value is
+      // 'auto', so a removed rule fails here too.
+      const colStart = getComputedStyle(group).gridColumnStart;
+      if (colStart !== '1') {
+        throw new Error('badge group gridColumnStart is ' + colStart + ', expected 1');
+      }
+      const cb = badge.getBoundingClientRect();
+      const cp = cur.getBoundingClientRect();
+      const cg = group.getBoundingClientRect();
+      const cd = date.getBoundingClientRect();
+      if (cg.right > cd.left + 0.5) {
+        throw new Error('badge group overlaps the date: group right ' + cg.right
+          + ' > date left ' + cd.left);
+      }
+      const badgeCenter = (cb.top + cb.bottom) / 2;
+      const pillCenter = (cp.top + cp.bottom) / 2;
+      if (Math.abs(badgeCenter - pillCenter) > 0.5) {
+        throw new Error('Current pill centre ' + pillCenter + ' is not on the badge line ' + badgeCenter);
+      }
+      if (cp.left < cb.right - 0.5) {
+        throw new Error('Current pill overlaps the badge: left ' + cp.left + ' < badge right ' + cb.right);
+      }
+      if (cp.left - cb.right > 10) {
+        throw new Error('Current pill is detached from the badge: left ' + cp.left
+          + ' > badge right ' + cb.right + ' + 10');
+      }
+      if (cur.scrollWidth > cur.clientWidth + 1) {
+        throw new Error('Current pill text is clipped');
+      }
+      return { pillLeft: Math.round(cp.left * 10) / 10,
+        badgeRight: Math.round(cb.right * 10) / 10,
+        groupRight: Math.round(cg.right * 10) / 10,
+        dateLeft: Math.round(cd.left * 10) / 10 };
+    })()` },
   { shot: '/tmp/opencode/harness-ui-alignment.png' },
 ];

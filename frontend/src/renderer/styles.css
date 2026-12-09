@@ -1359,7 +1359,7 @@ html[data-theme="light"] {
   --color-text:      #111827;
   --color-muted:     #5b6472;
   --color-error:     #dc2626;
-  --color-success:   #059669;
+  --color-success:   #047857;
 }
 html[data-theme="light"] .skeleton {
   background: linear-gradient(90deg, #d1d5db 25%, #e5e7eb 50%, #d1d5db 75%);
@@ -1546,6 +1546,11 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 /* The list owns the tracks and each row adopts them, so badge, date, size and
    device start at the same x on every version. */
 .backup-history-item > .version-badge { grid-area: 1 / 1; justify-self: start; }
+/* The current version's badge and its Current pill share cell 1/1 through a
+   wrapper span; older rows keep the plain badge, so every badge's text stays
+   exactly 'v<n>' and the shared tracks keep the columns aligned. */
+.backup-history-item > .version-badge-group { grid-area: 1 / 1;
+  justify-self: start; display: flex; align-items: center; gap: 6px; }
 .backup-history-item > .backup-history-item-date { grid-area: 1 / 2;
   color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .backup-history-item > .backup-history-item-size { grid-area: 1 / 3;
@@ -1573,6 +1578,19 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   font-size: 0.72rem;
   color: var(--color-primary);
   font-weight: 600;
+  flex-shrink: 0;
+}
+/* Same shape and colour as the Account page's .device-current pill: one green
+   outlined pill that says "this one is current" in both lists. The word is
+   the mark, not the colour. */
+.version-current {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--color-success);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 .version-actions button {

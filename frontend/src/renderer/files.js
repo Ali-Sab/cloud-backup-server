@@ -1668,12 +1668,27 @@ if (typeof module !== 'undefined') {
   function populateVersionRows(ul, data, entry) {
     ul.textContent = '';
     const versionById = new Map((data.versions || []).map(function (v) { return [v.id, v.version]; }));
+    const currentVersion = data.file && data.file.current;
 
     (data.versions || []).forEach(function (v) {
       const li = make('li', undefined, { class: 'backup-history-item list-row' });
       const actions = make('span', undefined, { class: 'version-actions' });
+      const isCurrent = Boolean(currentVersion) && v.id === currentVersion.id;
 
-      li.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+      if (isCurrent) {
+        // The badge and its Current pill share cell 1/1 through a wrapper
+        // span, so the badge keeps its own exact text ('v3') for the row
+        // lookups that match on it.
+        const group = make('span', undefined, { class: 'version-badge-group' });
+        group.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+        group.appendChild(make('span', 'Current', {
+          class: 'version-current',
+          title: 'This is the file\'s current version — the newest backup',
+        }));
+        li.appendChild(group);
+      } else {
+        li.appendChild(make('span', 'v' + v.version, { class: 'version-badge' }));
+      }
       li.appendChild(make('span', formatDate(v.created_at), { class: 'backup-history-item-date' }));
       li.appendChild(make('span', formatSize(v.size || 0), { class: 'backup-history-item-size' }));
       if (v.device_name) {
@@ -1699,7 +1714,6 @@ if (typeof module !== 'undefined') {
         actions.appendChild(previewBtn);
       }
 
-      const currentVersion = data.file && data.file.current;
       if (currentVersion && v.id !== currentVersion.id) {
         const compareBtn = make('button', 'Compare', {
           class: 'version-compare-btn', type: 'button',
@@ -1712,14 +1726,20 @@ if (typeof module !== 'undefined') {
         actions.appendChild(compareBtn);
       }
 
-      const restoreBtn = make('button', 'Restore', {
-        class: 'version-restore-btn', type: 'button',
-        title: 'Restore this version locally and back it up immediately',
-      });
-      restoreBtn.addEventListener('click', function () {
-        restoreVersion(v, entry, ul);
-      });
-      actions.appendChild(restoreBtn);
+      // Restoring the current version is a no-op when the local file matches
+      // it (the engine answers 'already'), so the current row offers no
+      // Restore. Move to bin stays: the server rolls its current back to the
+      // newest live version and never touches the local copy.
+      if (!isCurrent) {
+        const restoreBtn = make('button', 'Restore', {
+          class: 'version-restore-btn', type: 'button',
+          title: 'Restore this version locally and back it up immediately',
+        });
+        restoreBtn.addEventListener('click', function () {
+          restoreVersion(v, entry, ul);
+        });
+        actions.appendChild(restoreBtn);
+      }
 
       const deleteBtn = make('button', 'Move to bin', { class: 'version-delete-btn', type: 'button' });
       deleteBtn.addEventListener('click', function () {

@@ -37,7 +37,7 @@ node scripts/dev/drive.js run scripts/dev/steps/example.js
 A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 `run` executes them in order and prints each `eval` result.
 
-- `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
+- `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width, and the Current pill sits beside the badge on the same line, unclipped, with the badge group owning the badge column (computed `gridColumnStart === '1'`) and never overlapping the date. It throws on a regression.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows, the event column shares one right edge, and each header label lines up with the row cell it names; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
@@ -122,6 +122,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `signout-signin` | signs out from the avatar menu, then signs in again | sign-out sends `POST auth/logout` (the old token answers 401), the app reports signed out then signed in, and the old token stays 401 |
 | `quota-507` | the fake answers 507 to a new file's upload, then the quota clears | the storage-full toast, no server version, a local-only row with no marker, then a normal upload with the right sha/size and a later `last_backup_at` |
 | `version-gone-restore` | v1 is in the open history but hidden from `get-file` | the "could not find this version" toast, unchanged local bytes, no marker, then v2 restores on the same modal |
+| `version-current` | opens `readme.txt`'s history, hides the current version from `get-file`, restores v1, then bins the new current | the current row is marked `Current` in a word and offers no Restore (Preview and Move to bin stay), older rows keep every action, the mark follows the server's `file.current` and not the first row (a hidden current marks nothing), after a restore the pill moves to the new v4 and the old current v3 regains Restore, and binning the current rolls the server's current back to v3 without touching the local bytes |
 | `checksum-mismatch-download` | v1's download body is corrupted by one byte | the download-error toast, unchanged local bytes, no `.cbtmp-` file, no marker, then a clean v1 restore as v4 with its sha and provenance |
 | `unreachable-mid-restore` | the server drops the socket on the restore's re-upload | the "not backed up yet" toast, restored local bytes, a surviving `pendingRestore` marker, the server still at three versions, then one backup restores the provenance |
 | `double-click-backup` | two Backup clicks in one synchronous eval | the disabled button delivers one click, and the server has one version and one history item |
@@ -272,6 +273,20 @@ assert fires, revert. All of these are recorded here.
 | `main-scheduler` Jest | emit `watch_failed` on every failed watch retry | `S19: one watch_failed per failure streak, reset by a successful watch` — `Expected length: 1, Received length: 2` |
 | `auto-backup-migrate` | return from `migrateAutoBackup` when the legacy key is absent | `timed out waiting for the migrated, on setting` |
 | `auto-backup-setting` | make the toggle handler write `localStorage` only (drop `setSettings`) | `GET settings-on.txt answered 404` (flow removed in DR-2 slice 1b) |
+| `version-current` | mark the first row instead of `file.current` (`isCurrent = v.id === data.versions[0].id`) | `timed out waiting for:` the hidden-current poll (it requires zero pills while a first-row mark paints v1) |
+| `version-current` | drop the `if (!isCurrent)` guard so the current row offers Restore again | `timed out waiting for:` the first current-row poll (`!row.querySelector('.version-restore-btn')`) |
+| `version-current` | make `isCurrent` true for every row | `timed out waiting for:` the first current-row poll (`pills.length !== 1` never turns true) |
+| `version-current` | remove the `version-current` pill append | `timed out waiting for:` the first pill poll (`pills.length !== 1`) |
+| `version-current` | relabel the pill to `Latest` | `timed out waiting for:` the first pill poll (`pill.textContent !== 'Current'`) |
+| `version-current` | build the pill as `make('button', …)` | `timed out waiting for:` the first pill poll (`pill.tagName !== 'SPAN'`) |
+| `version-current` | set `.version-current { color: var(--color-border) }` | `current version pill contrast is 1.47:1, expected at least 4.5:1` |
+| `version-current` | make `deleteVersion` skip `reloadVersionList` | `timed out waiting for:` the post-bin DOM poll (the stale list still shows the binned v4) |
+| `version-current` | skip `API.deleteVersion` in the renderer but still toast (a synthetic ok response) | `timed out waiting for readme.txt to have 3 versions after the bin` |
+| `version-current` | make the fake's version-delete answer 200 without splicing the version out | `timed out waiting for readme.txt to have 3 versions after the bin` |
+| `version-current` | make the fake's version-delete leave `file.current` pointing at the removed id | `server current after the bin is id 19, expected v3 (id 3)` (ids differ per run) |
+| `ui-alignment` | re-pin `.backup-history-item > .version-badge-group` to `1 / 2` in `styles.css` | `badge group gridColumnStart is 2, expected 1` |
+| `ui-alignment` | remove `.backup-history-item > .version-badge-group { grid-area: 1 / 1 }` | `badge group gridColumnStart is auto, expected 1`; Jest `V8`: `Expected pattern: /\.backup-history-item\s*>\s*\.version-badge-group\s*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/` |
+| Jest `V8` | restore the light `--color-success` to `#059669` | `Expected pattern: /html\[data-theme="light"\]\s*\{[^}]*--color-success\s*:\s*#047857/` |
 | `dashboard-live-state` | make `folderLiveLine` return `null` for every record | `timed out waiting for the Documents running live line` |
 | `dashboard-live-state` | remove the `emit(id, 'done')` from the scheduler's `applyResult` | `timed out waiting for the boot catch-up to settle` |
 | `dashboard-live-state` | remove the `scheduleTerminalReload()` call in `dashboard.js`'s scheduler listener | `timed out waiting for the Projects card to report 1 file` |

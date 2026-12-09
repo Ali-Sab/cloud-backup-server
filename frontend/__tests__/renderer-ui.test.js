@@ -2094,13 +2094,13 @@ describe('file browser on the engine', () => {
 
   test('F8: a restore toasts the result and reloads statuses', async () => {
     const env = load({});
-    const row = await restoreRow(env, 2, { status: 'restored', preserved: false });
+    const row = await restoreRow(env, 1, { status: 'restored', preserved: false });
     const before = env.bridge.localStatus.mock.calls.length;
     await click(btnIn(row, 'Restore'));
     expect(env.bridge.restoreVersion).toHaveBeenCalledWith({
-      folderId: 1, path: 'a.txt', versionId: 11,
+      folderId: 1, path: 'a.txt', versionId: 10,
     });
-    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v1');
     expect(toast).toBeTruthy();
     expect(toast[1]).toBe('success');
     expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(before);
@@ -2126,6 +2126,9 @@ describe('file browser on the engine', () => {
       versions: [{
         id: 11, version: 2, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
         created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+      }, {
+        id: 10, version: 1, sha256: 'c'.repeat(64), size: 1024, mtime_ms: 1,
+        created_at: 1600000000000, restored_from_version_id: null, device_name: 'PC',
       }],
     });
     await openFiles(env);
@@ -2139,7 +2142,7 @@ describe('file browser on the engine', () => {
 
   test('F8b: uploaded:false shows the pending text and keeps the row not done', async () => {
     const env = load({});
-    const row = await restoreRow(env, 2,
+    const row = await restoreRow(env, 1,
       { status: 'restored', preserved: false, uploaded: false }, 'outdated');
     // A later status report must not mask the row's state: keep it failing so only the
     // restore's own update can change what the row shows.
@@ -2149,7 +2152,7 @@ describe('file browser on the engine', () => {
     await flushTimers();
 
     const toast = env.toast.mock.calls.find((c) => c[0]
-      === 'Restored v2. It is not backed up yet — the next backup will retry.');
+      === 'Restored v1. It is not backed up yet — the next backup will retry.');
     expect(toast).toBeTruthy();
     expect(toast[1]).toBe('info');
     expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
@@ -2157,16 +2160,16 @@ describe('file browser on the engine', () => {
     expect(env.bridge.backupFolder).not.toHaveBeenCalled();
   });
 
-  test('F8b: a current target shows success and marks the row done', async () => {
+  test('F8b: a successful restore shows success and marks the row done', async () => {
     const env = load({});
-    const row = await restoreRow(env, 2,
+    const row = await restoreRow(env, 1,
       { status: 'restored', preserved: false, uploaded: true });
     const backupsBefore = env.bridge.backupFolder.mock.calls.length;
 
     btnIn(row, 'Restore').click();
     await flushTimers();
 
-    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v1');
     expect(toast).toBeTruthy();
     expect(toast[1]).toBe('success');
     expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
@@ -2812,10 +2815,10 @@ describe('version history subgrid', () => {
   });
 
   test('V3: the Refreshing row is a spanning list row', async () => {
-    const { env, modal } = await openVersions([version(11, 2)]);
+    const { env, modal } = await openVersions([version(11, 2), version(10, 1)]);
     const gate = deferred();
     env.routes['GET ' + FILE_URL] = () => gate.promise;
-    await click(btnIn(versionRow(modal, 2), 'Restore'));
+    await click(btnIn(versionRow(modal, 1), 'Restore'));
 
     const row = messageRow(modal, 'Refreshing…');
     expect(row).toBeTruthy();
@@ -2827,9 +2830,9 @@ describe('version history subgrid', () => {
   });
 
   test('V3b: the failed reload row is a spanning list row', async () => {
-    const { env, modal } = await openVersions([version(11, 2)]);
+    const { env, modal } = await openVersions([version(11, 2), version(10, 1)]);
     env.routes['GET ' + FILE_URL] = () => http(500, {});
-    await click(btnIn(versionRow(modal, 2), 'Restore'));
+    await click(btnIn(versionRow(modal, 1), 'Restore'));
 
     const row = messageRow(modal, 'Could not load versions.');
     expect(row).toBeTruthy();
@@ -2875,6 +2878,84 @@ describe('version history subgrid', () => {
     expect(row.querySelector('.version-badge')).toBeTruthy();
     expect(btnIn(row, 'Restore')).toBeTruthy();
     expect(row.classList.contains('list-row')).toBe(true);
+  });
+
+  test('V7: the current row is marked Current and offers no Restore or Compare', async () => {
+    const { modal } = await openVersions([version(11, 2), version(10, 1)]);
+    const row = versionRow(modal, 2);
+    const group = row.querySelector('.version-badge-group');
+    expect(group).toBeTruthy();
+    expect(childClasses(row)).toEqual([
+      'version-badge-group',
+      'backup-history-item-date',
+      'backup-history-item-size',
+      'version-device',
+      'version-actions',
+    ]);
+    expect(childClasses(group)).toEqual(['version-badge', 'version-current']);
+    const badge = group.querySelector('.version-badge');
+    expect(text(badge)).toBe('v2');
+    const pill = group.querySelector('.version-current');
+    expect(pill.tagName).toBe('SPAN');
+    expect(text(pill)).toBe('Current');
+    expect(pill.getAttribute('title'))
+      .toBe("This is the file's current version — the newest backup");
+    expect(row.querySelector('.version-restore-btn')).toBeNull();
+    expect(row.querySelector('.version-compare-btn')).toBeNull();
+    expect(btnIn(row, 'Move to bin')).toBeTruthy();
+    expect(btnIn(row, 'Preview')).toBeTruthy();
+
+    const old = versionRow(modal, 1);
+    expect(old.querySelector('.version-current')).toBeNull();
+    expect(childClasses(old)).toEqual([
+      'version-badge',
+      'backup-history-item-date',
+      'backup-history-item-size',
+      'version-device',
+      'version-actions',
+    ]);
+    expect(btnIn(old, 'Restore')).toBeTruthy();
+    expect(btnIn(old, 'Compare')).toBeTruthy();
+    expect(btnIn(old, 'Move to bin')).toBeTruthy();
+  });
+
+  test('V7b: the current row keeps its provenance note beside the pill', async () => {
+    const { modal } = await openVersions([
+      version(11, 2, { restored_from_version_id: 10 }),
+      version(10, 1),
+    ]);
+    const row = versionRow(modal, 2);
+    expect(row.querySelector('.version-current')).toBeTruthy();
+    const prov = row.querySelector('.version-provenance');
+    expect(prov).toBeTruthy();
+    expect(text(prov)).toBe('restored from v1');
+  });
+
+  test('V8: the stylesheet pins the badge group, the pill and the light success token', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(
+      /\.backup-history-item\s*>\s*\.version-badge-group\s*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/,
+    );
+    expect(styles).toMatch(/\.version-current\s*\{[^}]*color\s*:\s*var\(--color-success\)/);
+    expect(styles).toMatch(/\.version-current\s*\{[^}]*white-space\s*:\s*nowrap/);
+    expect(styles).toMatch(/html\[data-theme="light"\]\s*\{[^}]*--color-success\s*:\s*#047857/);
+  });
+
+  test('V9: without a current version no row is marked and every row offers Restore', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
+    env.routes['GET ' + FILE_URL] = () => http(200, {
+      file: { current: null, missing_since: null },
+      versions: [version(11, 2), version(10, 1)],
+    });
+    await openFiles(env);
+    await click(rowFor('a.txt').querySelector('.file-info-btn'));
+    await settle();
+    const modal = $('#metadata-modal');
+    expect(modal.querySelectorAll('.version-current')).toHaveLength(0);
+    expect(btnIn(versionRow(modal, 2), 'Restore')).toBeTruthy();
+    expect(btnIn(versionRow(modal, 1), 'Restore')).toBeTruthy();
   });
 });
 

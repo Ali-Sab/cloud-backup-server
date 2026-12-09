@@ -77,6 +77,26 @@ module.exports = [
       return { stats: stats.length };
     })()` },
 
+  // The Last backup value toggles to an absolute date, which is much longer
+  // than "just now". The narrow layout must wrap or fit it, never clip it.
+  { click: '#summary-last-backup-val .rel-time-btn' },
+  { eval: `(() => {
+      ${round}
+      const cell = document.querySelector('#summary-last-backup-val');
+      const btn = cell && cell.querySelector('.rel-time-btn');
+      if (!cell || !btn) throw new Error('no Last backup value');
+      const text = btn.textContent;
+      if (text.indexOf('ago') !== -1 || text === 'just now') {
+        throw new Error('the Last backup value did not toggle to an absolute date: ' + text);
+      }
+      if (cell.scrollWidth > cell.clientWidth + 1) {
+        throw new Error('the absolute Last backup date is clipped: '
+          + cell.scrollWidth + ' > ' + cell.clientWidth);
+      }
+      return { value: text, width: round(cell.getBoundingClientRect().width) };
+    })()` },
+  { click: '#summary-last-backup-val .rel-time-btn' },
+
   // ---- Account: device rows ----
   { click: '#header-avatar' },
   { wait: "document.querySelector('#avatar-dropdown-account')" },

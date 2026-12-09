@@ -323,6 +323,7 @@ assert fires, revert. All of these are recorded here.
 | `narrow-layout` (560x520) | remove the `@media (max-width: 700px)` folder-card rule | `card 0 body is crushed to 0 px` |
 | `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` device rule | `device row 1 meta runs under the Revoke button` |
 | `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` summary rule | `summary stats overflow: 338 > 197` |
+| `narrow-layout` (320x620) | `white-space: nowrap` back on `.summary-stat-value` (the toggle's absolute date is then clipped) | `the absolute Last backup date is clipped: 130 > 87` |
 | `ui-alignment` | re-pin `.backup-history-item > .version-badge-group` to `1 / 2` in `styles.css` | `badge group gridColumnStart is 2, expected 1` |
 | `ui-alignment` | remove `.backup-history-item > .version-badge-group { grid-area: 1 / 1 }` | `badge group gridColumnStart is auto, expected 1`; Jest `V8`: `Expected pattern: /\.backup-history-item\s*>\s*\.version-badge-group\s*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/` |
 | Jest `V8` | restore the light `--color-success` to `#059669` | `Expected pattern: /html\[data-theme="light"\]\s*\{[^}]*--color-success\s*:\s*#047857/` |

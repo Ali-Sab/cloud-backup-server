@@ -318,6 +318,22 @@ class SmokeClient {
       })`;
   }
 
+  /** Page JS for the activity row whose file name reads exactly `name` and,
+   *  with `versionLabel` (e.g. 'v3'), whose version badge reads exactly that.
+   *  Omit `versionLabel` to match the first (newest) row of that name. */
+  historyRowJs(name, versionLabel) {
+    const versionCheck = versionLabel
+      ? `const v = li.querySelector('.history-item-version');
+         if (!v || v.textContent !== ${JSON.stringify(versionLabel)}) return false;`
+      : '';
+    return `Array.from(document.querySelectorAll('#history-list .history-item')).find((li) => {
+      const n = li.querySelector('.history-item-name');
+      if (!n || n.textContent !== ${JSON.stringify(name)}) return false;
+      ${versionCheck}
+      return true;
+    })`;
+  }
+
   /** Clicks `buttonSelector` inside the version-history row whose badge reads `label`. */
   async clickVersionButton(label, buttonSelector) {
     await this.clickInRow(this.versionRowJs(label), label, 'version row', buttonSelector);

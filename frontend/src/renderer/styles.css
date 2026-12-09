@@ -2166,7 +2166,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   overflow-y: auto;
   flex: 1;
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto auto auto minmax(0, auto);
+  grid-template-columns: 24px minmax(0, 1fr) auto auto auto auto minmax(0, auto);
   column-gap: 12px;
   align-items: center;
   align-content: start;
@@ -2196,15 +2196,41 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 }
 .history-item > .history-item-icon { grid-area: 1 / 1; }
 .history-item > .history-item-body { grid-area: 1 / 2; }
-.history-item > .history-item-time { grid-area: 1 / 3; justify-self: end; }
-.history-item > .history-item-size { grid-area: 1 / 4; justify-self: end; }
-.history-item > .history-item-version { grid-area: 1 / 5; }
-.history-item > .history-item-device { grid-area: 1 / 6; }
+.history-item > .history-item-event { grid-area: 1 / 3; justify-self: end; }
+.history-item > .history-item-time { grid-area: 1 / 4; justify-self: end; }
+.history-item > .history-item-size { grid-area: 1 / 5; justify-self: end; }
+.history-item > .history-item-version { grid-area: 1 / 6; }
+.history-item > .history-item-device { grid-area: 1 / 7; }
 
-.history-item > :is(.history-item-time, .history-item-size, .history-item-device) {
+.history-item > :is(.history-item-event, .history-item-time, .history-item-size, .history-item-device) {
   font-size: 0.78rem;
   color: var(--color-muted);
 }
+.history-item-event { white-space: nowrap; text-align: right; }
+
+/* The header row adopts the shared tracks, so its labels line up with the row
+   cells. It is a static first row: the list is not the scrollport (the document
+   scrolls), so a sticky header would need a bounded app scroll model (deferred
+   design decision). The surface colour stays opaque so it separates the labels
+   from the rows below. */
+.history-header-row {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  padding: 6px 0;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.history-header-row > .history-head-icon { grid-area: 1 / 1; }
+.history-header-row > .history-head-file { grid-area: 1 / 2; }
+.history-header-row > .history-head-event { grid-area: 1 / 3; justify-self: end; }
+.history-header-row > .history-head-time { grid-area: 1 / 4; justify-self: end; }
+.history-header-row > .history-head-size { grid-area: 1 / 5; justify-self: end; }
+.history-header-row > .history-head-version { grid-area: 1 / 6; text-align: center; }
+.history-header-row > .history-head-device { grid-area: 1 / 7; text-align: right; }
+
 .history-item-time { cursor: pointer; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 .history-item-time:hover { color: var(--color-text); }
 .history-item-size { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
@@ -2272,11 +2298,18 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
    Revoke button move to row 2. Full child combinators repeat here: a 0,1,0
    media rule loses to the 0,2,0 base pins. */
 @media (max-width: 600px) {
-  .history-list { grid-template-columns: 24px minmax(0, 1fr); }
-  .history-item > .history-item-time { grid-area: 2 / 2; justify-self: end; }
-  .history-item > .history-item-size { grid-area: 3 / 2; justify-self: end; }
-  .history-item > .history-item-version { grid-area: 4 / 2; justify-self: end; }
-  .history-item > .history-item-device { grid-area: 5 / 2; justify-self: end; }
+  .history-list { grid-template-columns: 24px minmax(0, 1fr) auto; }
+  .history-item > .history-item-event { grid-area: 1 / 3; justify-self: end; }
+  .history-item > .history-item-time { grid-area: 2 / 2 / 3 / 4; justify-self: end; }
+  .history-item > .history-item-size { grid-area: 3 / 2 / 4 / 4; justify-self: end; }
+  .history-item > .history-item-version { grid-area: 4 / 2 / 5 / 4; justify-self: end; }
+  .history-item > .history-item-device { grid-area: 5 / 2 / 6 / 4; justify-self: end; }
+
+  /* The rows stack, the header does not follow: `.list-row` subgrids the
+     columns only, so a re-pinned header would be a five-line sticky block
+     eating the narrow list. Line 1 labels itself (file plus event word);
+     time, size, badge and device stack under it — hide the legend instead. */
+  .history-header-row { display: none; }
 
   .device-list { grid-template-columns: minmax(0, 1fr) auto; }
   .device-item > .device-meta { grid-area: 2 / 1; justify-self: start; }

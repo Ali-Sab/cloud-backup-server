@@ -53,6 +53,51 @@ module.exports = [
 
       return { rows: rows.length, timeRights, sizeRights };
     })()` },
+  { eval: `(() => {
+      ${round}
+      ${spread}
+      const list = document.querySelector('#history-list');
+      const rows = Array.from(list.querySelectorAll('.history-item'));
+      const head = list.querySelector('.history-header-row');
+      if (!head) throw new Error('no header row in the activity list');
+
+      const eventRights = rows.map((row) => {
+        const el = row.querySelector('.history-item-event');
+        if (!el) throw new Error('an activity row has no event cell');
+        return round(el.getBoundingClientRect().right);
+      });
+      if (spread(eventRights) > 0.5) {
+        throw new Error('activity event column drifts: ' + eventRights.join(', '));
+      }
+
+      // Each header label shares the right edge of the row cell it names.
+      // The compare row is the first row that HAS the cell, not rows[0]:
+      // a row without a device cell must not turn the compare into a
+      // TypeError.
+      [['.history-head-event', '.history-item-event'],
+       ['.history-head-time', '.history-item-time'],
+       ['.history-head-size', '.history-item-size'],
+       ['.history-head-device', '.history-item-device']].forEach(([headCls, rowCls]) => {
+        const row = rows.find((r) => r.querySelector(rowCls));
+        if (!row) throw new Error('no activity row has a ' + rowCls + ' cell');
+        const h = round(head.querySelector(headCls).getBoundingClientRect().right);
+        const r = round(row.querySelector(rowCls).getBoundingClientRect().right);
+        if (Math.abs(h - r) > 0.5) {
+          throw new Error(headCls + ' right ' + h + ' does not line up with ' + rowCls + ' right ' + r);
+        }
+      });
+
+      // The Version header centres over the badge column.
+      const hv = head.querySelector('.history-head-version').getBoundingClientRect();
+      const versionRow = rows.find((r) => r.querySelector('.history-item-version'));
+      if (!versionRow) throw new Error('no activity row has a version badge');
+      const rv = versionRow.querySelector('.history-item-version').getBoundingClientRect();
+      if (Math.abs((hv.left + hv.right) / 2 - (rv.left + rv.right) / 2) > 0.5) {
+        throw new Error('the Version header centre does not line up with the badge column');
+      }
+
+      return { rows: rows.length, eventRights };
+    })()` },
   { shot: '/tmp/opencode/harness-list-activity.png' },
 
   // ---- Account -------------------------------------------------------------

@@ -38,7 +38,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 `run` executes them in order and prints each `eval` result.
 
 - `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
-- `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
+- `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows, the event column shares one right edge, and each header label lines up with the row cell it names; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
 ## Smoke suite
@@ -130,6 +130,7 @@ real regression is a defect in the flow.
 | `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
 | `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
 | `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock), the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
+| `activity-log` | opens Activity from the header, reads the seeded feed, toggles `server only.txt`'s time, and switches the folder filter to Projects and back | the header row names the columns and leads the list (a static first row, not sticky), every row states `Backup` or `Restore` matching the real history route in order, the seeded restore keeps its provenance title, the device column shows (and a version without one shows no cell), the time toggle round-trips, and the empty state shows no header |
 
 ### Tray probe
 
@@ -283,6 +284,20 @@ assert fires, revert. All of these are recorded here.
 | `main-scheduler` Jest | make `snapshot()` always list `running` (`running: [...running.keys()]`) | `S30: a stopped scheduler reports no running folder…` — `Expected: []`, received `[7]` |
 | `main-scheduler` Jest | drop the `if (!started \|\| held \|\| !enabled) return;` gate from `noteQueued` | `S29: a link made while auto-backup is off emits no queued record` — `Expected: []`, received a queued record for folder 9 |
 | `renderer-ui` Jest | make `liveHealth` always return `null` | `dashboard live state › an error record shows its retry time and a red dot` — `Expected: true`, received `false` (the dot never turns `health-red`) |
+| `activity-log` | remove the `ul.appendChild(_buildHeaderRow())` call in `_loadPage` | `timed out waiting for:` the header-leads poll (`firstElementChild !== head`) |
+| `activity-log` | label the event column `Action` in `_buildHeaderRow` | `timed out waiting for:` the same poll (the cell-text JSON compare) |
+| `activity-log` | make `_eventWord` return `'Backup'` unconditionally | `readme.txt v3 event is "Backup", expected "Restore"` |
+| `activity-log` | make the fake server's history route null out `restored_from_version_id` | `readme.txt v3 event is "Backup", expected "Restore"` (the DOM word assert fires before the server-honesty block) |
+| `activity-log` | append the header on the empty state too | `timed out waiting for:` the Projects empty poll (it requires no `.history-header-row`) |
+| `activity-log` | drop the `device_name` cell from `_buildRow` | `timed out waiting for:` the `alicomputer` device poll |
+| `activity-log` | make the time-toggle listener a no-op | `timed out waiting for:` the `textContent === title` poll |
+| `activity-log` | set the `:is` meta rule's `color` to `var(--color-border)` | `restore event word contrast is 1.47:1, expected at least 4.5:1` |
+| `activity-log` Jest `A7` | remove `.history-header-row { display: none; }` from the 600px block | `Expected pattern: /\.history-header-row\s*\{[^}]*display\s*:\s*none/` |
+| `activity-log` Jest `A7` | move the narrow `.history-item-event` pin off the name line (`grid-area: 2 / 2`) | `Expected pattern: /\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/` |
+| `activity-log` Jest `A6` | swap the base `.history-item-event` pin to `1 / 4` | `Expected pattern: /\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/` |
+| `activity-log` Jest `A9` | drop `.history-item-event` from the `:is` rule | `Expected substring: ".history-item-event"` |
+| `activity-log` Jest `H1` | make `_loadPage` append the header on every page | `expect(received).toHaveLength(expected)` — `Expected length: 1, Received length: 2` (needs the `before_id` route so the second page renders) |
+| `activity-log` `list-alignment` | re-pin `.history-head-event` to `1 / 4` in the base header block | `.history-head-event right 1020 does not line up with .history-item-event right 958.8` |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
@@ -297,7 +312,7 @@ Folder **Documents** (server folder `7`, linked to `scripts/dev/.harness/files`)
 
 | Item | On the PC | On the server |
 |---|---|---|
-| `readme.txt` | yes | 3 versions (one from `alicomputer`) |
+| `readme.txt` | yes | 3 versions (one from `alicomputer`; v3 is a restore of v1) |
 | `versions.txt` | yes | 12 versions (`v1`–`v12`; `v5` has no device name) |
 | `notes/todo.md` | yes | yes |
 | `notes/long name with spaces.doc.txt` | yes | yes |

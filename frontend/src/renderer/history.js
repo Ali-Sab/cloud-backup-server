@@ -162,6 +162,8 @@
         ul.appendChild(_buildEmptyState());
         _hasMore = false;
       } else {
+        // The header leads the list only when rows exist.
+        if (reset) ul.appendChild(_buildHeaderRow());
         items.forEach(function (item) { ul.appendChild(_buildRow(item)); });
         _hasMore = items.length === PAGE_SIZE;
         if (_hasMore && items.length > 0) {
@@ -191,6 +193,28 @@
   }
 
   // ---- Row builder ------------------------------------------------------------
+
+  // The feed carries only version creations; a version that a restore created
+  // is marked by restored_from_version_id (docs/api.md, History item). That
+  // field is the whole event vocabulary the API offers today.
+  function _eventWord(item) {
+    return item.restored_from_version_id != null ? 'Restore' : 'Backup';
+  }
+
+  // The header row rides the list's shared subgrid tracks, so its labels line
+  // up with the row cells. It is appended only when rows exist (see
+  // _loadPage): the skeleton, empty and error states show none.
+  function _buildHeaderRow() {
+    const li = make('li', undefined, { class: 'history-header-row list-row' });
+    li.appendChild(make('span', undefined, { class: 'history-head-icon', 'aria-hidden': 'true' }));
+    li.appendChild(make('span', 'File', { class: 'history-head-file' }));
+    li.appendChild(make('span', 'Event', { class: 'history-head-event' }));
+    li.appendChild(make('span', 'Time', { class: 'history-head-time' }));
+    li.appendChild(make('span', 'Size', { class: 'history-head-size' }));
+    li.appendChild(make('span', 'Version', { class: 'history-head-version' }));
+    li.appendChild(make('span', 'Device', { class: 'history-head-device' }));
+    return li;
+  }
 
   function _buildRow(item) {
     const li = make('li', undefined, { class: 'history-item list-row' });
@@ -228,6 +252,7 @@
 
     li.appendChild(icon);
     li.appendChild(body);
+    li.appendChild(make('span', _eventWord(item), { class: 'history-item-event' }));
     li.appendChild(time);
     li.appendChild(size);
     li.appendChild(ver);

@@ -3436,13 +3436,18 @@ describe('history on before_id paging', () => {
       ? item(i, { created_at: createdAt, restored_from_version_id: 999 })
       : item(i)));
     env.routes['GET /backup/api/history?limit=50'] = () => http(200, { items });
+    env.routes['GET /backup/api/history?before_id=951&limit=50'] = () => http(200, { items: [item(50)] });
     await openHistory();
 
     const list = $('#history-list');
     expect(text(list)).toContain('file-0.txt');
     expect(text(list)).toContain('PC');
     expect(text(list)).toContain('v2');
-    const first = [...list.querySelectorAll('.history-item')][0];
+    expect(list.firstElementChild.classList.contains('history-header-row')).toBe(true);
+    const historyRows = [...list.querySelectorAll('.history-item')];
+    const first = historyRows[0];
+    expect(first.querySelector('.history-item-event').textContent).toBe('Restore');
+    expect(historyRows[1].querySelector('.history-item-event').textContent).toBe('Backup');
     const badge = first.querySelector('.history-item-version');
     expect(badge.getAttribute('title'))
       .toBe('This version was created by restoring a previous version');
@@ -3457,6 +3462,9 @@ describe('history on before_id paging', () => {
     await click($('#history-load-more-btn'));
     const paths = env.bridge.apiRequest.mock.calls.map(([r]) => r.path);
     expect(paths).toContain('/backup/api/history?before_id=951&limit=50');
+    // Paging appends rows only: the header stays first and is still the only one.
+    expect(list.firstElementChild.classList.contains('history-header-row')).toBe(true);
+    expect(list.querySelectorAll('.history-header-row')).toHaveLength(1);
   });
 
   test('H1: a filter change resets paging and sends folder_id', async () => {
@@ -3846,8 +3854,9 @@ describe('activity subgrid', () => {
   });
 
   const PINNED = [
-    'history-item-icon', 'history-item-body', 'history-item-time',
-    'history-item-size', 'history-item-version', 'history-item-device',
+    'history-item-icon', 'history-item-body', 'history-item-event',
+    'history-item-time', 'history-item-size', 'history-item-version',
+    'history-item-device',
   ];
 
   async function openActivity(items) {
@@ -3864,13 +3873,14 @@ describe('activity subgrid', () => {
     expect(rows).toHaveLength(2);
 
     expect(childClasses(rows[0])).toEqual([
-      'history-item-icon', 'history-item-body', 'history-item-time',
-      'history-item-size', 'history-item-version', 'history-item-device',
+      'history-item-icon', 'history-item-body', 'history-item-event',
+      'history-item-time', 'history-item-size', 'history-item-version',
+      'history-item-device',
     ]);
-    // The device cell is optional; the other five are not.
+    // The device cell is optional; the other six are not.
     expect(childClasses(rows[1])).toEqual([
-      'history-item-icon', 'history-item-body', 'history-item-time',
-      'history-item-size', 'history-item-version',
+      'history-item-icon', 'history-item-body', 'history-item-event',
+      'history-item-time', 'history-item-size', 'history-item-version',
     ]);
 
     for (const row of rows) {
@@ -3890,6 +3900,7 @@ describe('activity subgrid', () => {
   test('A3: skeleton rows are spanning list rows', async () => {
     load({});
     window.History.show();
+    expect(document.querySelector('#history-list .history-header-row')).toBeNull();
     const rows = [...document.querySelectorAll('#history-list .skeleton-row')];
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
@@ -3907,6 +3918,7 @@ describe('activity subgrid', () => {
     expect(text(row)).toContain('No backup activity yet');
     expect(row.classList.contains('list-row')).toBe(true);
     expect(row.classList.contains('grid-span')).toBe(true);
+    expect(document.querySelector('#history-list .history-header-row')).toBeNull();
   });
 
   test('A5: the failed-load row is a spanning list row', async () => {
@@ -3919,6 +3931,7 @@ describe('activity subgrid', () => {
     expect(text(row)).toContain('Could not load activity');
     expect(row.classList.contains('list-row')).toBe(true);
     expect(row.classList.contains('grid-span')).toBe(true);
+    expect(document.querySelector('#history-list .history-header-row')).toBeNull();
   });
 
   test('A5b: clicking the time cell toggles relative and absolute text', async () => {
@@ -3939,40 +3952,69 @@ describe('activity subgrid', () => {
     expect(time.textContent).toBe(relative);
   });
 
-  test('A6: the stylesheet declares the tracks, the six pinned cells and the top-aligned rows', () => {
+  test('A6: the stylesheet declares the tracks, the pinned cells and the top-aligned rows', () => {
     const styles = sourceOf('styles.css');
-    expect(styles).toMatch(/\.history-list\s*\{[^}]*display\s*:\s*grid/);
-    expect(styles).toMatch(
-      /\.history-list\s*\{[^}]*grid-template-columns\s*:[^;}]*24px[^;}]*minmax\(\s*0\s*,\s*1fr\s*\)/,
+    const found = mediaBlocksOf(styles).find((b) => b.body.includes('.history-item'));
+    expect(found).toBeTruthy();
+    // The base rules only: the narrow block repeats the event pin, so a
+    // whole-file match would let a base regression hide behind it.
+    const base = styles.slice(0, found.start);
+    expect(base).toMatch(/\.history-list\s*\{[^}]*display\s*:\s*grid/);
+    expect(base).toMatch(
+      /\.history-list\s*\{[^}]*grid-template-columns\s*:[^;}]*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s+auto\s+auto\s+auto\s+auto\s+minmax\(\s*0\s*,\s*auto\s*\)/,
     );
-    expect(styles).toMatch(/\.history-list\s*\{[^}]*align-content\s*:\s*start/);
+    expect(base).toMatch(/\.history-list\s*\{[^}]*align-content\s*:\s*start/);
 
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-icon[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-body[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-time[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-size[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-version[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
-    expect(styles).toMatch(/\.history-item\s*>\s*\.history-item-device[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*6/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-icon[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-body[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-time[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-size[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-version[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*6/);
+    expect(base).toMatch(/\.history-item\s*>\s*\.history-item-device[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*7/);
+
+    // The header rides the same areas as the row cells it names.
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-icon[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-file[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*2/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-time[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*4/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-size[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*5/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-version[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*6/);
+    expect(base).toMatch(/\.history-header-row\s*>\s*\.history-head-device[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*7/);
+    expect(base).toMatch(/\.history-header-row\s*\{[^}]*background\s*:\s*var\(--color-surface\)/);
   });
 
-  test('A7: the 600 px block stacks the cells under the body with full combinators', () => {
+  test('A7: the 600 px block pins the event to the name line and stacks the rest', () => {
     const styles = sourceOf('styles.css');
     const found = mediaBlocksOf(styles).find((b) => b.body.includes('.history-item'));
     expect(found).toBeTruthy();
     const block = found.body;
-    // Exactly two tracks: the trailing auto tracks drop out when stacked, so
-    // any extra track would add a gap and pull the end-aligned cells in.
+    // Three tracks: icon, body, and the event word sharing the name line.
     expect(block).toMatch(
-      /\.history-list\s*\{[^}]*grid-template-columns\s*:\s*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s*[;}]/,
+      /\.history-list\s*\{[^}]*grid-template-columns\s*:\s*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s+auto\s*[;}]/,
     );
+
+    // The event word stays on row 1, in the trailing auto track.
+    expect(block).toMatch(
+      /\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/,
+    );
+    expect(block).toMatch(
+      /\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*justify-self\s*:\s*end/,
+    );
+
+    // Time, size, badge and device stack under the name line, each spanning
+    // both content tracks so the row keeps the full end edge.
     const stackedRows = {};
     for (const cell of ['time', 'size', 'version', 'device']) {
       const rule = new RegExp(
-        '\\.history-item\\s*>\\s*\\.history-item-' + cell + '[^{]*\\{[^}]*grid-area\\s*:\\s*(\\d+)\\s*/\\s*2',
+        '\\.history-item\\s*>\\s*\\.history-item-' + cell
+          + '[^{]*\\{[^}]*grid-area\\s*:\\s*(\\d+)\\s*/\\s*2\\s*/\\s*(\\d+)\\s*/\\s*4',
       );
       const match = block.match(rule);
       expect(match).toBeTruthy();
-      stackedRows[cell] = Number(match[1]);
+      const row = Number(match[1]);
+      expect(Number(match[2])).toBe(row + 1);
+      stackedRows[cell] = row;
       expect(block).toMatch(
         new RegExp(
           '\\.history-item\\s*>\\s*\\.history-item-' + cell + '[^{]*\\{[^}]*justify-self\\s*:\\s*end',
@@ -3980,12 +4022,15 @@ describe('activity subgrid', () => {
       );
     }
 
-    // LOGIC-3: `\d+ / 2` also matched row 1, which keeps the cell beside the
-    // body and on top of it. Each stacked cell must take its own row, and none
-    // may stay in row 1.
+    // Each stacked cell takes its own row below the name line.
     const rows = Object.values(stackedRows);
     expect(rows).not.toContain(1);
     expect(new Set(rows).size).toBe(rows.length);
+    expect([...rows].sort((a, b) => a - b)).toEqual([2, 3, 4, 5]);
+
+    // The header does not re-pin in the narrow block: a stacked legend would
+    // eat the list. It hides instead.
+    expect(block).toMatch(/\.history-header-row\s*\{[^}]*display\s*:\s*none/);
 
     // Source order decides between equal-specificity rules: the narrow block
     // must come after the base tracks it overrides.
@@ -4009,7 +4054,7 @@ describe('activity subgrid', () => {
     );
     expect(match).toBeTruthy();
     const [, selectors, body] = match;
-    for (const cls of ['history-item-time', 'history-item-size', 'history-item-device']) {
+    for (const cls of ['history-item-event', 'history-item-time', 'history-item-size', 'history-item-device']) {
       expect(selectors).toContain('.' + cls);
     }
     expect(body).toMatch(/font-size\s*:\s*0\.78rem/);
@@ -4025,6 +4070,39 @@ describe('activity subgrid', () => {
     const isRule = match[0];
     const hoverRule = hoverMatch[0];
     expect(styles.indexOf(hoverRule)).toBeGreaterThan(styles.indexOf(isRule));
+  });
+
+  test('A10: the header row names every column and leads the list', async () => {
+    await openActivity([activityItem(0)]);
+    const list = $('#history-list');
+    const head = list.querySelector('.history-header-row');
+    expect(head).toBeTruthy();
+    expect(list.firstElementChild).toBe(head);
+    expect(head.classList.contains('list-row')).toBe(true);
+    expect(childClasses(head)).toEqual([
+      'history-head-icon', 'history-head-file', 'history-head-event',
+      'history-head-time', 'history-head-size', 'history-head-version',
+      'history-head-device',
+    ]);
+    expect([...head.children].map((c) => c.textContent)).toEqual(
+      ['', 'File', 'Event', 'Time', 'Size', 'Version', 'Device'],
+    );
+    expect(head.querySelector('.history-head-icon').getAttribute('aria-hidden')).toBe('true');
+  });
+
+  test('A11: a row states its event word from restored_from_version_id', async () => {
+    await openActivity([
+      activityItem(0, { restored_from_version_id: 999 }),
+      activityItem(1),
+    ]);
+    const events = [...document.querySelectorAll('#history-list .history-item-event')]
+      .map((el) => el.textContent);
+    expect(events).toEqual(['Restore', 'Backup']);
+  });
+
+  test('A12: the event cell keeps one line', () => {
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(/\.history-item-event\s*\{[^}]*white-space\s*:\s*nowrap/);
   });
 });
 

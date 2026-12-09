@@ -53,6 +53,17 @@ function folderLiveLine(record, progress) {
   }
 }
 
+/** Age-only health ('green'|'amber'|'red') -> the word users read for that
+ *  state. Shared by the dashboard dot title and the freshness bar label, so
+ *  the two can never disagree. Null for anything else, so a caller cannot
+ *  render an unknown state. */
+function folderAgeWord(health) {
+  if (health === 'green') return 'Backed up recently';
+  if (health === 'amber') return 'Backup is more than 24 hours old';
+  if (health === 'red') return 'Never backed up';
+  return null;
+}
+
 /** Scheduler snapshot -> tray tooltip. Precedence: running, auto-backup off
  *  (started and disabled), queued, error (most recent), paused, watch failed,
  *  all linked folders done, else the app name. Never claims up to date while
@@ -96,6 +107,6 @@ function trayTooltipText(snapshot, nameOf) {
   return 'Cloud Backup';
 }
 
-const api = { formatClock, progressText, folderLiveLine, trayTooltipText };
+const api = { formatClock, progressText, folderLiveLine, trayTooltipText, folderAgeWord };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else window.FolderStateText = api;

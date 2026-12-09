@@ -117,6 +117,7 @@ if (typeof module !== 'undefined') {
     } else {
       dot.className = 'folder-health-dot ' + (dot.dataset.baselineHealth || 'health-red');
       if (dot.dataset.baselineTitle) dot.title = dot.dataset.baselineTitle;
+      else dot.removeAttribute('title');
     }
   }
 
@@ -434,13 +435,13 @@ if (typeof module !== 'undefined') {
     const freshnessHealth = folderHealthStatus(folder.last_backup_at, 0);
     const freshPct = folderFreshnessPercent(folder.last_backup_at);
 
+    // The age words come from the shared mapping (folder-state-text.js);
+    // the missing wording stays local because it is built from the count.
+    // Null when the module is missing (older install): the dot then has no
+    // title, like the live line has no text.
     const healthTitle = missingCount > 0
       ? missingLabel(missingCount)
-      : health === 'green'
-        ? 'Backed up recently'
-        : health === 'amber'
-          ? 'Backup is more than 24 hours old'
-          : 'Never backed up';
+      : folderText('folderAgeWord', health);
 
     const card = make('div', undefined, { class: 'folder-card' });
     card.dataset.folderId = folder.id;
@@ -454,12 +455,12 @@ if (typeof module !== 'undefined') {
     const nameRow = make('div', undefined, { class: 'folder-card-name-row' });
     const nameDiv = make('div', name, { class: 'folder-card-name', title: linked ? folder.path : name });
     nameRow.appendChild(nameDiv);
-    const healthDot = make('span', undefined, {
-      class: 'folder-health-dot health-' + health, title: healthTitle,
-    });
+    const healthDot = make('span', undefined, { class: 'folder-health-dot health-' + health });
+    // Null must not reach setAttribute, which would render the string "null".
+    if (healthTitle) healthDot.title = healthTitle;
     // The live record can override the colour; the baseline restores it.
     healthDot.dataset.baselineHealth = 'health-' + health;
-    healthDot.dataset.baselineTitle = healthTitle;
+    healthDot.dataset.baselineTitle = healthTitle || '';
     nameRow.appendChild(healthDot);
     info.appendChild(nameRow);
 
@@ -543,9 +544,19 @@ if (typeof module !== 'undefined') {
     row.appendChild(actions);
     card.appendChild(row);
 
-    const bar = make('div', undefined, {
-      class: 'folder-freshness-bar', title: 'Backup freshness: ' + freshPct + '%',
-    });
+    // The 4 px strip states the age in colour alone; the word gives it a
+    // name that does not rely on colour. It is the dot's age word: the
+    // stats row already words the age in full, so the bar must not add a
+    // third status. Null without folder-state-text.js — the strip keeps
+    // today's look and simply stays unnamed.
+    const barLabel = folderText('folderAgeWord', freshnessHealth);
+    const barAttrs = { class: 'folder-freshness-bar' };
+    if (barLabel) {
+      barAttrs.role = 'img';
+      barAttrs['aria-label'] = barLabel;
+      barAttrs.title = barLabel;
+    }
+    const bar = make('div', undefined, barAttrs);
     const fill = make('div', undefined, { class: 'folder-freshness-fill health-' + freshnessHealth });
     fill.style.width = freshPct + '%';
     bar.appendChild(fill);

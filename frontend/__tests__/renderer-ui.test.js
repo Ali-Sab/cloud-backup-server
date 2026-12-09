@@ -1639,6 +1639,11 @@ describe('dashboard on the engine', () => {
     const fill = card.querySelector('.folder-freshness-fill');
     expect(fill.classList.contains('health-green')).toBe(true);
     expect(fill.classList.contains('health-amber')).toBe(false);
+    // The bar names its age word while the dot names the missing state.
+    const bar = card.querySelector('.folder-freshness-bar');
+    expect(bar.getAttribute('role')).toBe('img');
+    expect(bar.getAttribute('aria-label')).toBe('Backed up recently');
+    expect(bar.title).toBe('Backed up recently');
 
     await click(control);
     expect(isHidden('file-browser')).toBe(false);
@@ -1654,6 +1659,62 @@ describe('dashboard on the engine', () => {
   test('D2c: nothing missing shows no attention control', async () => {
     await signedInHome([folder(1, 'Docs', { missing_count: 0 })], { 1: '/home/u/Docs' });
     expect(folderCard('Docs').querySelector('.folder-attention')).toBeNull();
+  });
+
+  test('D12: the freshness bar words each age state through the shared mapping', async () => {
+    await signedInHome([
+      folder(1, 'Fresh', { last_backup_at: Date.now() - 60000 }),
+      folder(2, 'Aged', { last_backup_at: Date.now() - 3 * 24 * 60 * 60 * 1000 }),
+      folder(3, 'Never'),
+    ], { 1: '/u/Fresh', 2: '/u/Aged', 3: '/u/Never' });
+
+    for (const [name, word, fillClass] of [
+      ['Fresh', 'Backed up recently', 'health-green'],
+      ['Aged', 'Backup is more than 24 hours old', 'health-amber'],
+      ['Never', 'Never backed up', 'health-red'],
+    ]) {
+      const cardEl = folderCard(name);
+      const bar = cardEl.querySelector('.folder-freshness-bar');
+      expect(bar.getAttribute('role')).toBe('img');
+      expect(bar.getAttribute('aria-label')).toBe(word);
+      expect(bar.title).toBe(word);
+      expect(bar.querySelector('.folder-freshness-fill').classList.contains(fillClass)).toBe(true);
+      // The dot's age branch uses the same mapping (no missing items here).
+      expect(cardEl.querySelector('.folder-health-dot').title).toBe(word);
+    }
+
+    // Never-backed-up paints no fill at all.
+    const neverFill = folderCard('Never').querySelector('.folder-freshness-fill');
+    expect(neverFill.style.width).toBe('0%');
+  });
+
+  test('D12b: without FolderStateText the bar renders unnamed and nothing throws', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    env.routes['GET /backup/api/folders'] = () => http(200, {
+      folders: [folder(1, 'Docs', { last_backup_at: Date.now() - 60000 })],
+    });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links: { 1: '/home/u/Docs' } }));
+    delete window.FolderStateText;
+    await check();
+
+    const cardEl = folderCard('Docs');
+    const bar = cardEl.querySelector('.folder-freshness-bar');
+    expect(bar.getAttribute('role')).toBeNull();
+    expect(bar.getAttribute('aria-label')).toBeNull();
+    expect(bar.getAttribute('title')).toBeNull();
+    expect(cardEl.querySelector('.folder-health-dot').hasAttribute('title')).toBe(false);
+    // The stats row's wording is local, so it survives the degradation.
+    expect(text(cardEl)).toContain('Last successful backup');
+
+    // A live record paints a title; clearing it must remove the attribute,
+    // not leave the live word behind.
+    env.schedulerState({ folderId: 1, state: 'paused' });
+    await settle();
+    const dot = cardEl.querySelector('.folder-health-dot');
+    expect(dot.getAttribute('title')).toBeTruthy();
+    env.schedulerState({ folderId: 1, state: 'idle' });
+    await settle();
+    expect(dot.hasAttribute('title')).toBe(false);
   });
 
   test('D3: Backup calls backupFolder(id) and toasts the engine summary', async () => {

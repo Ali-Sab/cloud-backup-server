@@ -83,6 +83,14 @@ instead seeds `autoBackup: true, autoBackupMigrated: false`, writes
 `notes/migrate-preboot.txt` before boot and seeds the token, so the scheduler
 must hold the catch-up until the renderer migrates.
 
+`HARNESS_AGED_FOLDER=1` (used by `folder-freshness`, together with
+`HARNESS_THIRD_FOLDER=1`) seeds one server-only file `aged-notebook.txt` into
+Notebook whose version is three days old, so `GET folders` reports Notebook's
+`last_backup_at` three days back and the dashboard shows the amber freshness
+state. The file is server-only like `server only.txt`: with auto-backup off
+nothing scans it, so it is not reported missing. `HARNESS_AGED_FOLDER` implies
+`HARNESS_THIRD_FOLDER`; the seed is fully conditional.
+
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
 harness root, which is git-ignored. A failing flow leaves a screenshot at
@@ -132,6 +140,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
 | `file-status-words` | opens Documents, writes `smoke-status.txt`, expands `notes` through its real tree toggle, edits `notes/todo.md`, skips the new file through the context menu, backs up | every per-file state reads as a full, unclipped word beside its mark (`Backed up` / `Not backed up` / `Out of date` / `Skipped` / `Cloud only`, folders included), the not-backed-up mark clears 3:1, the `Not backed up` and `Out of date` words and the now-unfaded skipped word clear 4.5:1, the cloud-only name keeps full text colour, the status slot is a span not a button, the details button rests readable, and a skipped file never reaches the server |
 | `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline, the health dot is not green and names the new count, and the attention control opens the file browser for that folder |
+| `folder-freshness` | `HARNESS_THIRD_FOLDER=1`, `HARNESS_AGED_FOLDER=1`: reads the three seeded cards at boot | every freshness state carries a word through `role="img"` + `aria-label` shared with the dot title (`Backed up recently` / `Backup is more than 24 hours old` / `Never backed up`), the word follows the age only (the seeded missing dir turns the Documents dot, not its bar word), the hover title is the word not a percent, the strip keeps its 4 px full-bleed place as the card's last child, and the server really reports the ages the words claim |
 | `auto-backup` | writes from the dashboard, in a subfolder, and after leaving the folder; rewrites a file during its upload; skips a file while a sibling uploads; clicks Backup during an auto run | every linked folder uploads without the folder open, a mid-run rewrite makes two versions, a skipped file stays local, and the manual click joins one scan and one version |
 | `auto-backup-off` | writes with auto-backup off for 15 s, then turns it on in Settings | no server version during the window, then one catch-up version with the right sha and size |
 | `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
@@ -258,6 +267,13 @@ assert fires, revert. All of these are recorded here.
 | `file-status-words` | remove `.file-status-text.local-only { color: var(--color-text) }` | Jest `F2c`: `Expected pattern: /\.file-status-text\.local-only\s*\{[^}]*color:\s*var\(--color-text\)/` |
 | `file-status-words` | set `.file-status-text.outdated` to `var(--color-muted)` | Jest `F2c`: `Expected pattern: /\.file-status-text\.outdated\s*\{[^}]*color:\s*var\(--color-warning\)/` (the flow's contrast still passes: muted is darker than warning) |
 | `missing-files` | make `folderHealthStatus` age-only (drop the `missingCount > 0` branch) | `health dot is green with 4 missing items` (the server folder still reports the deleted file) |
+| `folder-freshness` | drop the `role`/`aria-label`/`title` block on the bar in `buildFolderCard` | `Documents bar role is null, expected "img"` |
+| `folder-freshness` | label the bar from `health` instead of `freshnessHealth` | `Documents bar label is "Backup is more than 24 hours old", expected "Backed up recently"` (the seeded missing dir makes health amber) |
+| `folder-freshness` | make `folderAgeWord` return `'Out of date'` for amber | `Notebook bar label is "Out of date", expected "Backup is more than 24 hours old"` |
+| `folder-freshness` | restore the percent-only bar (no `role`, no `aria-label`, percent `title`) | `Documents bar role is null, expected "img"` — the label is unset first, so the role assert fires before the title one |
+| `folder-freshness` | keep the label but put the percent back in `title` | `Documents bar title is "Backup freshness: 100%", expected the same word as the label (the percent tooltip is gone)` |
+| `folder-freshness` | make `folderAgeWord` return `null` for every health | flow `Documents bar role is null, expected "img"`; Jest `D12` `Expected: "img", Received: null`; `folder-state-text` `Expected: "Backed up recently", Received: null` |
+| `folder-freshness` | skip the aged `addVersion` in `run.js` | `Notebook last_backup_at is <n> ms old, expected about 3 days` |
 | `auto-backup-off` | remove the `enabled` check from the scheduler's event and pump gates | `GET auto-off.txt answered 200 after 15 s with auto-backup off` |
 | `auto-backup` | make the scheduler's `onEvent` return before it debounces | `timed out waiting for 1 version(s) of auto-dash.txt` |
 | `auto-backup` | ignore the rerun flag when a run finishes | `timed out waiting for 2 version(s) of auto-rerun.txt` |
@@ -405,6 +421,13 @@ Folder **Projects** (server folder `8`, linked to `scripts/dev/.harness/files2`)
 
 The server keeps one tree per folder, so the same relative path can exist in
 Documents and Projects with different bytes and its own missing state.
+
+With `HARNESS_THIRD_FOLDER=1` the harness also seeds **Notebook** (server
+folder `9`, linked to `scripts/dev/.harness/files3`), empty until a flow
+writes into it. With `HARNESS_AGED_FOLDER=1` it holds one server-only file
+`aged-notebook.txt` whose version is three days old: it is never on the PC
+and, with auto-backup off, nothing scans it, so Notebook's `missing_count`
+stays 0 while its `last_backup_at` reads three days back.
 
 ## Limits
 

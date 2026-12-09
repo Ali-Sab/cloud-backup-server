@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  formatClock, progressText, folderLiveLine, trayTooltipText,
+  formatClock, progressText, folderLiveLine, trayTooltipText, folderAgeWord,
 } = require('../src/renderer/folder-state-text');
 
 describe('progressText', () => {
@@ -159,5 +159,21 @@ describe('trayTooltipText', () => {
     expect(trayTooltipText(undefined)).toBe('Cloud Backup');
     expect(trayTooltipText({})).toBe('Cloud Backup');
     expect(trayTooltipText({ linked: [] })).toBe('Cloud Backup');
+  });
+});
+
+describe('folderAgeWord', () => {
+  test('each age state maps to the word the card shows', () => {
+    expect(folderAgeWord('green')).toBe('Backed up recently');
+    expect(folderAgeWord('amber')).toBe('Backup is more than 24 hours old');
+    expect(folderAgeWord('red')).toBe('Never backed up');
+  });
+
+  test('an unknown state is null, never a passthrough', () => {
+    expect(folderAgeWord('blue')).toBeNull();
+    expect(folderAgeWord('')).toBeNull();
+    expect(folderAgeWord(null)).toBeNull();
+    expect(folderAgeWord(undefined)).toBeNull();
+    expect(folderAgeWord({})).toBeNull();
   });
 });

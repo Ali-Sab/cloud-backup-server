@@ -22,8 +22,12 @@ const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.har
 const USER_DATA = path.join(ROOT, 'userdata');
 const FILES = path.join(ROOT, 'files');
 const FILES2 = path.join(ROOT, 'files2');
+// An aged server-only file in Notebook puts that folder's last backup three
+// days back, so the dashboard's amber freshness state can be driven and
+// screenshotted. It implies the third folder (below).
+const AGED_FOLDER = process.env.HARNESS_AGED_FOLDER === '1';
 // A third linked folder proves the gate-queued state in the dashboard flow.
-const THIRD_FOLDER = process.env.HARNESS_THIRD_FOLDER === '1';
+const THIRD_FOLDER = process.env.HARNESS_THIRD_FOLDER === '1' || AGED_FOLDER;
 const FILES3 = path.join(ROOT, 'files3');
 const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
   ? 9222
@@ -36,6 +40,9 @@ const KEEP_ALIVE = process.env.HARNESS_KEEP_ALIVE === 'on';
 // The tray icon cannot be shown under xvfb, so a flow drives its real Open and
 // Quit handlers through this probe file instead.
 const TRAY_PROBE = process.env.HARNESS_TRAY_PROBE === '1';
+// Fully conditional, so every other flow boots with the same server shape
+// as before.
+const AGED_TEXT = 'Seeded three days ago, so the dashboard shows an aged folder.\n';
 
 app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
 app.commandLine.appendSwitch('disable-gpu');
@@ -218,7 +225,12 @@ async function main() {
   });
   const folder = fake.addFolder('Documents');
   fake.addFolder('Projects');
-  if (THIRD_FOLDER) fake.addFolder('Notebook');
+  const notebook = THIRD_FOLDER ? fake.addFolder('Notebook') : null;
+  if (AGED_FOLDER) {
+    fake.addVersion(notebook.id, 'aged-notebook.txt', AGED_TEXT, {
+      created_at: Date.now() - 3 * 86_400_000,
+    });
+  }
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,
     device_name: 'alicomputer',

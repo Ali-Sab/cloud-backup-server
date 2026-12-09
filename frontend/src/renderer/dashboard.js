@@ -83,6 +83,129 @@ if (typeof module !== 'undefined') {
   // Buttons of the folder backups that are running now, by folder id.
   const activeBackups = new Map();
 
+  // Scheduler state per folder, from backup-scheduler-state + the snapshot.
+  const liveStates = new Map();   // folderId -> last record
+  const liveProgress = new Map(); // folderId -> last engine progress event
+  const TERMINAL_STATES = new Set(['done', 'error']);
+  const TERMINAL_RELOAD_DEBOUNCE_MS = 500;
+  let _terminalReloadTimer = null;
+  // Progress events arrive per file; the line only needs to keep up by eye.
+  const PROGRESS_LINE_COALESCE_MS = 100;
+  const _progressLineTimers = new Map(); // folderId -> { timer, lastAt }
+
+  // folder-state-text.js may be missing (older install); the card must not
+  // throw. Guards every call into the shared mapping.
+  function folderText(fn, ...args) {
+    return window.FolderStateText && typeof window.FolderStateText[fn] === 'function'
+      ? window.FolderStateText[fn](...args) : null;
+  }
+
+  // The live record overrides the age-based dot colour for failure states;
+  // anything else restores the baseline drawn at card build time.
+  function liveHealth(record) {
+    if (!record || typeof record.state !== 'string') return null;
+    if (record.state === 'error' || record.state === 'watch_failed') return 'red';
+    if (record.state === 'paused') return 'amber';
+    return null;
+  }
+
+  function applyLiveHealth(dot, record, liveText) {
+    const live = liveHealth(record);
+    if (live) {
+      dot.className = 'folder-health-dot health-' + live;
+      dot.title = liveText || live;
+    } else {
+      dot.className = 'folder-health-dot ' + (dot.dataset.baselineHealth || 'health-red');
+      if (dot.dataset.baselineTitle) dot.title = dot.dataset.baselineTitle;
+    }
+  }
+
+  function dashboardVisible() {
+    const el = document.getElementById('dashboard');
+    return !!el && !el.classList.contains('hidden');
+  }
+
+  function updateLiveLine(folderId) {
+    const id = Number(folderId);
+    if (!Number.isSafeInteger(id)) return;
+    const line = document.querySelector('.folder-live-line[data-folder-id="' + id + '"]');
+    if (!line) return;
+    // A manual Backup owns the card's progress text while it runs; the shared
+    // line stays out of the way.
+    const record = activeBackups.has(id) ? null : liveStates.get(id);
+    const text = record ? folderText('folderLiveLine', record, liveProgress.get(id)) : null;
+    line.textContent = text || '';
+    line.dataset.state = record && record.state ? record.state : '';
+    line.classList.toggle('hidden', !text);
+    const card = line.closest('.folder-card');
+    const dot = card && card.querySelector('.folder-health-dot');
+    if (dot) applyLiveHealth(dot, record, text);
+  }
+
+  function cancelProgressLineTimers() {
+    for (const entry of _progressLineTimers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    _progressLineTimers.clear();
+  }
+
+  // Leading update plus a trailing one: at most one DOM write per folder every
+  // PROGRESS_LINE_COALESCE_MS, but the last event always lands.
+  function queueProgressLineUpdate(folderId) {
+    const id = Number(folderId);
+    if (!Number.isSafeInteger(id)) return;
+    const entry = _progressLineTimers.get(id);
+    if (entry && entry.timer) return;
+    const now = Date.now();
+    const lastAt = entry ? entry.lastAt : 0;
+    const wait = Math.max(0, PROGRESS_LINE_COALESCE_MS - (now - lastAt));
+    if (wait === 0) {
+      updateLiveLine(id);
+      _progressLineTimers.set(id, { timer: null, lastAt: now });
+      return;
+    }
+    const pending = { timer: null, lastAt };
+    pending.timer = setTimeout(function () {
+      pending.timer = null;
+      pending.lastAt = Date.now();
+      updateLiveLine(id);
+    }, wait);
+    _progressLineTimers.set(id, pending);
+  }
+
+  // Two folders often finish within a second; one reload serves both.
+  function scheduleTerminalReload() {
+    if (_terminalReloadTimer) return;
+    _terminalReloadTimer = setTimeout(function () {
+      _terminalReloadTimer = null;
+      // A hidden dashboard refetches on its next show(); never reload blind.
+      if (dashboardVisible()) loadAndRenderFolders();
+    }, TERMINAL_RELOAD_DEBOUNCE_MS);
+  }
+
+  /** Refills the live maps from the scheduler snapshot. Non-integer keys are
+   *  skipped. A failed call still renders the dashboard. */
+  async function syncLiveStates() {
+    liveStates.clear();
+    liveProgress.clear();
+    try {
+      const snap = await electronAPI.getSchedulerState();
+      const states = snap && snap.ok && snap.data && typeof snap.data === 'object'
+        ? snap.data.states : null;
+      if (!states || typeof states !== 'object') return;
+      for (const key of Object.keys(states)) {
+        const id = Number(key);
+        if (!Number.isSafeInteger(id)) continue; // skip non-integer keys
+        const record = states[key];
+        if (record && typeof record === 'object' && typeof record.state === 'string') {
+          liveStates.set(id, record);
+        }
+      }
+    } catch {
+      // The next record refills; never block the dashboard on this.
+    }
+  }
+
   // ---- Public interface ---------------------------------------------------
 
   async function show() {
@@ -99,6 +222,7 @@ if (typeof module !== 'undefined') {
     const el = document.getElementById('dashboard');
     el.classList.remove('hidden');
     renderScaffold(el);
+    await syncLiveStates();
     _keyHandler = function (e) {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'a' || e.key === 'A') {
@@ -115,6 +239,7 @@ if (typeof module !== 'undefined') {
       document.removeEventListener('keydown', _keyHandler);
       _keyHandler = null;
     }
+    cancelProgressLineTimers();
     const el = document.getElementById('dashboard');
     el.classList.add('hidden');
     el.innerHTML = '';
@@ -206,6 +331,8 @@ if (typeof module !== 'undefined') {
   function renderFolderList(folders) {
     const container = document.getElementById('folder-list');
     if (!container) return;
+    // The cards below are rebuilt; a pending line update would hit a dead node.
+    cancelProgressLineTimers();
 
     renderSummaryStrip(folders);
 
@@ -299,7 +426,13 @@ if (typeof module !== 'undefined') {
     const nameRow = make('div', undefined, { class: 'folder-card-name-row' });
     const nameDiv = make('div', name, { class: 'folder-card-name', title: linked ? folder.path : name });
     nameRow.appendChild(nameDiv);
-    nameRow.appendChild(make('span', undefined, { class: 'folder-health-dot health-' + health, title: healthTitle }));
+    const healthDot = make('span', undefined, {
+      class: 'folder-health-dot health-' + health, title: healthTitle,
+    });
+    // The live record can override the colour; the baseline restores it.
+    healthDot.dataset.baselineHealth = 'health-' + health;
+    healthDot.dataset.baselineTitle = healthTitle;
+    nameRow.appendChild(healthDot);
     info.appendChild(nameRow);
 
     info.appendChild(make('div', linked ? folder.path : 'Not linked on this PC', {
@@ -312,12 +445,27 @@ if (typeof module !== 'undefined') {
       formatSize(folder.total_bytes || 0) + ' · ' + count + ' file' + (count === 1 ? '' : 's') + ' · ',
     ));
     if (folder.last_backup_at) {
-      statsEl.appendChild(document.createTextNode('Last backup '));
+      statsEl.appendChild(document.createTextNode('Last successful backup '));
       statsEl.appendChild(buildRelTimeButton(folder.last_backup_at));
     } else {
       statsEl.appendChild(document.createTextNode('Never backed up'));
     }
     info.appendChild(statsEl);
+
+    // The live line reports the current run state; the stats row above stays
+    // the last successful backup.
+    const liveLine = make('div', undefined, { class: 'folder-live-line hidden' });
+    liveLine.dataset.folderId = folder.id;
+    const liveRecord = activeBackups.has(folder.id) ? null : liveStates.get(folder.id);
+    const liveText = liveRecord
+      ? folderText('folderLiveLine', liveRecord, liveProgress.get(folder.id)) : null;
+    if (liveText) {
+      liveLine.textContent = liveText;
+      liveLine.dataset.state = liveRecord.state;
+      liveLine.classList.remove('hidden');
+    }
+    info.appendChild(liveLine);
+    applyLiveHealth(healthDot, liveRecord, liveText);
 
     if (linked && missingCount > 0) {
       const label = missingLabel(missingCount);
@@ -385,13 +533,27 @@ if (typeof module !== 'undefined') {
   if (typeof electronAPI.onBackupProgress === 'function') {
     electronAPI.onBackupProgress(function (event) {
       if (!event) return;
+      const id = Number(event.folderId);
+      liveProgress.set(id, event);
+      queueProgressLineUpdate(id);
       const btn = activeBackups.get(event.folderId);
       if (!btn) return;
-      if (event.phase === 'scanning') {
-        btn.textContent = 'Scanning…';
-      } else if (event.phase === 'hashing' || event.phase === 'uploading') {
-        btn.textContent = event.done + ' / ' + event.total;
-      }
+      const text = folderText('progressText', event);
+      if (text) btn.textContent = text; // 'Scanning…' or '3 / 12 uploaded'
+    });
+  }
+
+  // One listener for every folder's scheduler record. The numeric-id guard
+  // also makes the main-process-only synthetic records a no-op here.
+  if (typeof electronAPI.onSchedulerState === 'function') {
+    electronAPI.onSchedulerState(function (record) {
+      if (!record || !Number.isSafeInteger(Number(record.folderId))) return;
+      const id = Number(record.folderId);
+      // A fresh run makes old counts meaningless until the next progress event.
+      if (record.state === 'running') liveProgress.delete(id);
+      liveStates.set(id, record);
+      updateLiveLine(id);
+      if (TERMINAL_STATES.has(record.state)) scheduleTerminalReload();
     });
   }
 
@@ -444,6 +606,9 @@ if (typeof module !== 'undefined') {
       window.UI.toast('Server storage is full. Empty the bin to free space.', 'error');
     }
 
+    if (data.state === 'done') {
+      liveStates.set(folder.id, { folderId: folder.id, state: 'done', at: Date.now() });
+    }
     finishBackup(folder.id, btn, originalText);
 
     if (data.state === 'done') loadAndRenderFolders();
@@ -452,6 +617,7 @@ if (typeof module !== 'undefined') {
   function finishBackup(id, btn, originalText) {
     activeBackups.delete(id);
     if (btn) { btn.disabled = false; btn.textContent = originalText; }
+    updateLiveLine(id);
   }
 
   async function handleDeletedFolder(folder, card, btn, originalText) {

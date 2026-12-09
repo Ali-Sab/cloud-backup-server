@@ -12,8 +12,8 @@ const HTML = fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8');
 const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\S]*?<\/script>/g, '');
 
 const SCRIPTS = [
-  'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'dashboard.js', 'files.js',
-  'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
+  'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'folder-state-text.js',
+  'dashboard.js', 'files.js', 'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
 ];
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
 const allSources = () => SCRIPTS.map(sourceOf).join('\n');
@@ -84,7 +84,7 @@ function load(state = {}, storage = {}, options = {}) {
   localStorage.clear();
   for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
   delete window._testMode;
-  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons']) delete window[name];
+  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons', 'FolderStateText']) delete window[name];
 
   const env = {
     app: {
@@ -143,7 +143,18 @@ function load(state = {}, storage = {}, options = {}) {
   env.progress = [];
   bridge.onBackupProgress = jest.fn((cb) => { env.progress.push(cb); return () => {}; });
   bridge.onDirectoryChange = jest.fn((cb) => { env.dirChange = cb; return () => {}; });
-  bridge.onSchedulerState = jest.fn((cb) => { env.schedulerState = cb; return () => {}; });
+  bridge.onSchedulerState = jest.fn((cb) => {
+    env.schedulerCallbacks = env.schedulerCallbacks || [];
+    env.schedulerCallbacks.push(cb);
+    return () => {};
+  });
+  // The page registers one listener per module; a test drives them all.
+  env.schedulerState = (record) => {
+    for (const cb of env.schedulerCallbacks || []) cb(record);
+  };
+  bridge.getSchedulerState = jest.fn(async () => ok({
+    started: true, held: false, enabled: true, running: [], queued: [], linked: [], states: {},
+  }));
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
@@ -157,6 +168,7 @@ function load(state = {}, storage = {}, options = {}) {
   window.API = require('../src/renderer/api').API;
   // Under Jest `module` is defined, so diff.js never sets window.Diff itself.
   window.Diff = require('../src/renderer/diff');
+  window.FolderStateText = require('../src/renderer/folder-state-text');
   if (options.icons !== false) window.Icons = require('../src/renderer/icons').Icons;
   require('../src/renderer/dashboard');
   require('../src/renderer/files');
@@ -1153,7 +1165,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the twelve listed scripts, in order', () => {
+  test('the page loads exactly the thirteen listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
@@ -1479,6 +1491,177 @@ describe('dashboard on the engine', () => {
       method: 'DELETE', path: '/backup/api/folders/1', body: { confirm_name: 'NewDocs' },
     });
     expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('dashboard live state', () => {
+  const { formatClock } = require('../src/renderer/folder-state-text');
+  const liveLine = (name) => folderCard(name).querySelector('.folder-live-line');
+  const healthDot = (name) => folderCard(name).querySelector('.folder-health-dot');
+  const recent = () => Date.now() - 60000;
+  const emptySnapshot = (states = {}) => ok({
+    started: true, held: false, enabled: true, running: [], queued: [], linked: [1], states,
+  });
+
+  // A terminal record schedules a 500 ms reload; let it fire inside this
+  // test's page so it cannot touch the next test's DOM.
+  afterEach(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 550));
+  });
+
+  test('a queued record shows the waiting line', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'queued' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(false);
+  });
+
+  test('a running record plus progress shows the real counts', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'running' });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+
+    emitProgress(env, { folderId: 1, phase: 'hashing', done: 3, total: 12 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(text(liveLine('Docs'))).toBe('Checking files · 3 / 12');
+  });
+
+  test('a done record hides the line', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
+  });
+
+  test('an error record shows its retry time and a red dot; a later done restores both', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { last_backup_at: recent() })], { 1: '/home/u/Docs' },
+    );
+    expect(healthDot('Docs').classList.contains('health-green')).toBe(true);
+    const retryAt = Date.now() + 30000;
+
+    env.schedulerState({ folderId: 1, state: 'error', retryAt });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Backup failed · retrying at ' + formatClock(retryAt));
+    expect(healthDot('Docs').classList.contains('health-red')).toBe(true);
+
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(healthDot('Docs').classList.contains('health-green')).toBe(true);
+  });
+
+  test('a paused signed-out record shows its line and an amber dot', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'paused', reason: 'signed_out' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Paused · signed out');
+    expect(healthDot('Docs').classList.contains('health-amber')).toBe(true);
+  });
+
+  test('a watch_failed record shows its line and a red dot', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'watch_failed' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Watching this folder failed · retrying');
+    expect(healthDot('Docs').classList.contains('health-red')).toBe(true);
+  });
+
+  test('a fresh running record drops the previous progress counts', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'running' });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+
+    // The same state again starts a new run: the old counts are meaningless.
+    env.schedulerState({ folderId: 1, state: 'running' });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Backing up');
+  });
+
+  test('a burst of progress events coalesces into the last one', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'running' });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 1, total: 12 });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 2, total: 12 });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+  });
+
+  test('show() fills from the snapshot and skips a non-integer key', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot({
+      1: { folderId: 1, state: 'queued' },
+      bad: { folderId: 'bad', state: 'queued' },
+    }));
+    await window.Dashboard.show();
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
+  });
+
+  test('a queued line from an old snapshot clears when the snapshot stops listing it', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot({
+      1: { folderId: 1, state: 'queued' },
+    }));
+    await window.Dashboard.show();
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
+
+    env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot());
+    await window.Dashboard.show();
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
+  });
+
+  test('a manual Backup hides the line and its button uses the mapping', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { last_backup_at: recent() })], { 1: '/home/u/Docs' },
+    );
+    const gate = deferred();
+    env.bridge.backupFolder.mockReturnValue(gate.promise);
+    const btn = btnIn(folderCard('Docs'), 'Backup');
+    btn.click();
+    await settle();
+
+    env.schedulerState({ folderId: 1, state: 'running' });
+    emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
+    expect(text(btn)).toBe('Backing up · 3 / 12 uploaded');
+
+    gate.resolve(ok(doneSummary()));
+    await settle();
+    expect(text(btnIn(folderCard('Docs'), 'Backup'))).toBe('Backup');
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
+  });
+
+  test('without FolderStateText the line stays hidden and nothing throws', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    delete window.FolderStateText;
+    const gate = deferred();
+    env.bridge.backupFolder.mockReturnValue(gate.promise);
+    const btn = btnIn(folderCard('Docs'), 'Backup');
+    btn.click();
+    await settle();
+
+    expect(() => {
+      env.schedulerState({ folderId: 1, state: 'running' });
+      emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
+    }).not.toThrow();
+    await settle();
+    expect(text(liveLine('Docs'))).toBe('');
+    expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
+    expect(text(btn)).toBe('Backing up…');
   });
 });
 

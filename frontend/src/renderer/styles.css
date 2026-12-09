@@ -1047,6 +1047,8 @@ input.input-error:focus {
   text-overflow: ellipsis;
 }
 .folder-card-stats { font-size: 0.8rem; color: var(--color-muted); margin-top: 2px; }
+.folder-live-line { font-size: 0.8rem; margin-top: 2px; color: var(--color-muted); }
+.folder-live-line[data-state="error"] { color: var(--color-error); }
 .folder-card-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
 /* ---- Folder attention: files missing on this PC ---- */

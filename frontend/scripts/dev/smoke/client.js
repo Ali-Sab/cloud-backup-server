@@ -241,6 +241,11 @@ class SmokeClient {
     return this.folderIdByName('Projects');
   }
 
+  /** Id of the third seeded folder, Notebook (only with HARNESS_THIRD_FOLDER=1). */
+  async thirdFolderId() {
+    return this.folderIdByName('Notebook');
+  }
+
   /** GET one file's metadata; the path is encoded, the response is not judged. */
   async fileResponse(folderId, name) {
     return this.api('GET', 'folders/' + folderId + '/file?path=' + encodeURIComponent(name));

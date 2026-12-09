@@ -16,6 +16,7 @@ const { createLocalFiles } = require('./local-files');
 const { BackupEngine } = require('./engine');
 const { scanFolder, hashFile } = require('./scanner');
 const { createScheduler } = require('./scheduler');
+const { createTrayStatus } = require('./tray-status');
 const { createTray } = require('./tray-icon');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
@@ -153,6 +154,23 @@ async function startApp(electron, {
     backupFolder: (folderId) => engine.backupFolder(folderId),
     cancelAll: () => engine.cancelAll(),
     send,
+    opts: { onState: () => trayStatus.update() },
+  });
+
+  // The tray names a folder by the local path's last segment; the
+  // server-owned name is not fetched for the tooltip (a server-side rename is
+  // not reflected — recorded limitation).
+  function folderDisplayName(id) {
+    const config = appState.getConfig() || {};
+    const link = config.folders && config.folders[String(id)];
+    const seg = link && typeof link.localPath === 'string'
+      ? link.localPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() : '';
+    return seg || ('folder ' + id);
+  }
+  const trayStatus = createTrayStatus({
+    getSnapshot: () => scheduler.snapshot(),
+    nameOf: folderDisplayName,
+    applyTooltip: (text) => { if (tray) tray.setToolTip(text); },
   });
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
@@ -241,13 +259,16 @@ async function startApp(electron, {
       tray = null;
     }
   }
+  // The tooltip must be correct from the first hover, not only after the
+  // first scheduler record.
+  trayStatus.update();
   app.on('activate', () => {
     if (!win || win.isDestroyed()) createWindow();
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
   app.on('before-quit', () => scheduler.stop());
 
-  return { trayOpen, trayQuit };
+  return { trayOpen, trayQuit, trayTooltip: () => trayStatus.text() };
 }
 
 /**

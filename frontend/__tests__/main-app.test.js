@@ -202,6 +202,12 @@ function lastScheduler() {
   return results[results.length - 1].value;
 }
 
+/** The deps object the last startApp() passed to createScheduler. */
+function lastSchedulerDeps() {
+  const { calls } = createScheduler.mock;
+  return calls[calls.length - 1][0];
+}
+
 const sent = (win) => win.webContents.send.mock.calls;
 
 describe('start', () => {
@@ -423,6 +429,79 @@ describe('tray and keep-alive', () => {
     Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
     fake.electron.app.emit('window-all-closed');
     expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  const runningSnapshot = {
+    started: true, held: false, enabled: true, running: [7], queued: [], linked: [7], states: {},
+  };
+
+  test('W11: scheduler records reach the tray tooltip through the shared mapping', async () => {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: '/root/Documents' } } }), token: 'tok-1',
+    }, { keepAlive: true });
+    const scheduler = lastScheduler();
+    const realSnapshot = scheduler.snapshot;
+    scheduler.snapshot = () => runningSnapshot;
+
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'running', at: 2 });
+    expect(fake.trays[0].tooltip).toBe('Backing up 1 folder');
+    expect(fake.started.trayTooltip()).toBe('Backing up 1 folder');
+
+    const fetches = fake.electron.net.fetch.mock.calls.length;
+    scheduler.snapshot = () => ({
+      started: true, held: false, enabled: true, running: [], queued: [], linked: [7],
+      states: { 7: { folderId: 7, state: 'error', at: 3, retryAt: 4 } },
+    });
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'error', at: 3, retryAt: 4 });
+    expect(fake.trays[0].tooltip).toBe('Last error in Documents');
+    // The name comes from the config path segment, not an extra GET folders.
+    expect(fake.electron.net.fetch.mock.calls.length).toBe(fetches);
+
+    scheduler.snapshot = realSnapshot;
+  });
+
+  test('W11: the tooltip text is kept without a tray host', async () => {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: '/root/Documents' } } }), token: 'tok-1',
+    });
+    const scheduler = lastScheduler();
+    const realSnapshot = scheduler.snapshot;
+    scheduler.snapshot = () => runningSnapshot;
+
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'running', at: 2 });
+    expect(fake.started.trayTooltip()).toBe('Backing up 1 folder');
+
+    scheduler.snapshot = realSnapshot;
+  });
+
+  test('W11: stop clears the tooltip back to the neutral text', async () => {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: '/root/Documents' } } }), token: 'tok-1',
+    }, { keepAlive: true });
+    const scheduler = lastScheduler();
+    const realSnapshot = scheduler.snapshot;
+    scheduler.snapshot = () => runningSnapshot;
+
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'running', at: 2 });
+    expect(fake.trays[0].tooltip).toBe('Backing up 1 folder');
+
+    scheduler.snapshot = realSnapshot;
+    scheduler.stop();
+    expect(fake.trays[0].tooltip).toBe('Cloud Backup');
+    expect(fake.started.trayTooltip()).toBe('Cloud Backup');
+  });
+
+  test('W11: the tooltip updates as the tray is created and reports auto-backup off', async () => {
+    const fake = await boot({
+      config: config({
+        folders: { 7: { localPath: makeTmp() } }, autoBackupMigrated: true, autoBackup: false,
+      }),
+      token: 'tok-1',
+    }, { keepAlive: true });
+    // The tray is created with 'Cloud Backup', then the immediate update
+    // replaces it with the setting's real state.
+    expect(fake.trays[0].tooltip).toBe('Auto-backup off');
+    lastScheduler().stop();
   });
 });
 

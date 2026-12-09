@@ -22,6 +22,9 @@ const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.har
 const USER_DATA = path.join(ROOT, 'userdata');
 const FILES = path.join(ROOT, 'files');
 const FILES2 = path.join(ROOT, 'files2');
+// A third linked folder proves the gate-queued state in the dashboard flow.
+const THIRD_FOLDER = process.env.HARNESS_THIRD_FOLDER === '1';
+const FILES3 = path.join(ROOT, 'files3');
 const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
   ? 9222
   : Number(process.env.HARNESS_DEBUG_PORT);
@@ -62,6 +65,7 @@ function seedFiles() {
   fs.mkdirSync(path.join(FILES, 'empty folder'), { recursive: true });
   // The second linked folder starts empty: a flow fills it.
   fs.mkdirSync(FILES2, { recursive: true });
+  if (THIRD_FOLDER) fs.mkdirSync(FILES3, { recursive: true });
 }
 
 /** The local bytes of a demo file, so the seeded server and the PC agree. */
@@ -74,7 +78,11 @@ function seedConfig(port) {
   fs.writeFileSync(path.join(USER_DATA, 'config.json'), JSON.stringify({
     serverUrl: 'http://127.0.0.1:' + port,
     account: { id: ACCOUNT_ID, name: SUBJECT },
-    folders: { 7: { localPath: FILES }, 8: { localPath: FILES2 } },
+    folders: {
+      7: { localPath: FILES },
+      8: { localPath: FILES2 },
+      ...(THIRD_FOLDER ? { 9: { localPath: FILES3 } } : {}),
+    },
     autoBackup: MIGRATE_SEED ? true : false,
     autoBackupMigrated: !MIGRATE_SEED,
     startAtLogin: false,
@@ -146,6 +154,13 @@ function startTrayProbe(handles) {
     } else if (request.action === 'quit') {
       answer({ action: 'quit', nonce, done: true });
       handles.trayQuit();
+    } else if (request.action === 'tooltip') {
+      // Read-only: the text the app last computed for the tray, with no
+      // tray host and no handler call.
+      answer({
+        action: 'tooltip', nonce,
+        text: typeof handles.trayTooltip === 'function' ? handles.trayTooltip() : null,
+      });
     }
   }, 250);
 }
@@ -203,6 +218,7 @@ async function main() {
   });
   const folder = fake.addFolder('Documents');
   fake.addFolder('Projects');
+  if (THIRD_FOLDER) fake.addFolder('Notebook');
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,
     device_name: 'alicomputer',

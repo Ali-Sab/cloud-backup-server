@@ -97,6 +97,13 @@ function createScheduler(deps) {
     return record;
   }
 
+  /** Main-process-only notification. Lets the app refresh the tray when the
+   *  scheduler itself emits no folder record. */
+  function notify(state) {
+    if (typeof settings.onState !== 'function') return;
+    try { settings.onState({ state }); } catch (err) { /* ignored */ }
+  }
+
   // ---- Watchers -------------------------------------------------------------
 
   function closeWatcher(id) {
@@ -158,6 +165,12 @@ function createScheduler(deps) {
     watchers.set(id, entry);
     // A successful watch ends the failure streak, so a later failure is reported again.
     watchFailing.delete(id);
+    // A recovered watch must not leave the old failure on the card. 'idle'
+    // renders no line and no tooltip entry, so it only clears. A running or
+    // queued folder has a newer line; idle would hide it.
+    const last = lastStates.get(id);
+    if (last && last.state === 'watch_failed'
+      && !running.has(id) && queue.indexOf(id) === -1) emit(id, 'idle');
     watcher.on('error', () => {
       // A late event from a closed watcher has no entry any more.
       if (watchers.get(id) === entry) handleWatchFailure(id);
@@ -213,6 +226,19 @@ function createScheduler(deps) {
     if (!isLinked(id)) return;
     if (pending.has(id) || queue.indexOf(id) !== -1) return;
     queue.push(id);
+    // A folder waiting for a slot is reported once; dispatch repeats 'queued'
+    // before 'running', which is harmless.
+    if (running.size >= settings.maxConcurrentFolders) noteQueued(id);
+  }
+
+  // A folder waiting for a slot is reported once; dispatch repeats 'queued'
+  // before 'running', which is harmless.
+  function noteQueued(id) {
+    if (!started || held || !enabled) return;
+    if (running.has(id)) return;
+    const last = lastStates.get(id);
+    if (last && last.state === 'queued') return;
+    emit(id, 'queued');
   }
 
   function catchUpAll() {
@@ -261,6 +287,7 @@ function createScheduler(deps) {
       dispatch(id);
     }
     if (waiting.length > 0) queue.unshift(...waiting);
+    for (const id of queue) noteQueued(id);
   }
 
   function dispatch(id) {
@@ -310,7 +337,7 @@ function createScheduler(deps) {
     }
     if (state === 'signed_out') {
       attempts.delete(id);
-      emit(id, 'paused');
+      emit(id, 'paused', { reason: 'signed_out' });
       return true;
     }
     if (state === 'done') {
@@ -327,7 +354,7 @@ function createScheduler(deps) {
     }
     if (state === 'auth_unavailable') {
       const retryAt = nextRetryAt(id);
-      emit(id, 'paused', { retryAt });
+      emit(id, 'paused', { reason: 'auth_unavailable', retryAt });
       if (!rerunPending) scheduleRetry(id, retryAt);
       return true;
     }
@@ -418,6 +445,7 @@ function createScheduler(deps) {
     lastStates.clear();
     // An in-flight run stops before its next upload. Its completion still frees the slot.
     cancelAll();
+    notify('stopped');
   }
 
   function refresh() {
@@ -460,6 +488,12 @@ function createScheduler(deps) {
     }
     // Off edge: watchers stay, but nothing new is dispatched or retried.
     clearScheduled();
+    // Off edge: watchers stay, but a parked folder must not keep a
+    // 'Waiting to back up' record in the snapshot.
+    for (const id of [...lastStates.keys()]) {
+      if (lastStates.get(id).state === 'queued') lastStates.delete(id);
+    }
+    notify('disabled');
   }
 
   function snapshot() {
@@ -469,8 +503,11 @@ function createScheduler(deps) {
       started,
       held,
       enabled,
-      running: [...running.keys()],
+      // A stopped scheduler still holds cancelled runs until they settle, but
+      // they are not running any more: the tooltip must not claim a backup.
+      running: started ? [...running.keys()] : [],
       queued: queue.slice(),
+      linked: linkedFolders(),
       states,
     };
   }

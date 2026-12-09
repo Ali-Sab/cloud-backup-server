@@ -70,6 +70,12 @@ selector to `data-folder-id`, and `t.folderId()` resolves Documents by name.
 `t.secondFolderId()`, `t.writeSecondLocal()` and `t.readSecondLocal()` reach the
 second folder.
 
+`HARNESS_THIRD_FOLDER=1` (used by `dashboard-live-state`) additionally seeds
+**Notebook** (server folder `9`, `<root>/files3`) and links it in the config.
+The seed is fully conditional, so every other flow boots with the same server
+and config shape as before. `t.thirdFolderId()` resolves Notebook by name;
+`t.writeLocalAt('files3', …)` writes into it.
+
 The harness seeds `autoBackup: false` into the config, so every flow
 starts with auto-backup off; a flow that needs it turns it on through Settings
 or `setSettings`. `HARNESS_MIGRATE_SEED=on` (used by `auto-backup-migrate`)
@@ -122,6 +128,7 @@ real regression is a defect in the flow.
 | `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
 | `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
 | `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
+| `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock), the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
 
 ### Tray probe
 
@@ -129,8 +136,12 @@ The tray icon cannot be shown under xvfb. A flow with `keepAlive: true` sets
 `HARNESS_TRAY_PROBE=1`, and the harness then polls `<root>/tray-probe.json`
 every 250 ms. Writing `{ "action": "open" | "quit", "nonce": 1 }` makes the
 harness call the same handler the tray menu uses and write
-`<root>/tray-probe-result.json` with that nonce. This is the recorded
-Definition-of-Done exception; Jest pins the Menu wiring in `main-app.test.js`.
+`<root>/tray-probe-result.json` with that nonce. Writing
+`{ "action": "tooltip", "nonce": 1 }` is read-only: the harness answers with
+the text the app last computed for the tray (the `trayTooltip` handler), with
+no tray host and no app handler called; the result carries `text`. This is the
+recorded Definition-of-Done exception; Jest pins the Menu wiring in
+`main-app.test.js`.
 
 The harness also passes `keepAliveWithoutTray: true`, because a headless host
 has no tray host: the real app quits when it has no tray (an app with no window
@@ -238,7 +249,32 @@ assert fires, revert. All of these are recorded here.
 | `main-scheduler` Jest | emit `watch_failed` on every failed watch retry | `S19: one watch_failed per failure streak, reset by a successful watch` — `Expected length: 1, Received length: 2` |
 | `auto-backup-migrate` | return from `migrateAutoBackup` when the legacy key is absent | `timed out waiting for the migrated, on setting` |
 | `auto-backup-setting` | make the toggle handler write `localStorage` only (drop `setSettings`) | `GET settings-on.txt answered 404` (flow removed in DR-2 slice 1b) |
+| `dashboard-live-state` | make `folderLiveLine` return `null` for every record | `timed out waiting for the Documents running live line` |
+| `dashboard-live-state` | remove the `emit(id, 'done')` from the scheduler's `applyResult` | `timed out waiting for the boot catch-up to settle` |
+| `dashboard-live-state` | remove the `scheduleTerminalReload()` call in `dashboard.js`'s scheduler listener | `timed out waiting for the Projects card to report 1 file` |
+| `dashboard-live-state` | make `folderLiveLine` return `'Backed up · 14:32'` for `done` | `timed out waiting for the Documents live line to hide on done` |
+| `dashboard-live-state` | make `trayTooltipText` return `'Cloud Backup'` for every snapshot | `tooltip read "Cloud Backup", expected "Backing up 2 folders"` |
+| `dashboard-live-state` | make the up-to-date branch of `trayTooltipText` return `'Cloud Backup'` | `tooltip read "Cloud Backup", expected "All folders up to date"` |
+| `dashboard-live-state` | drop the `9` link from the THIRD_FOLDER config seed in `run.js` | `timed out waiting for: (() => { … })()` (the card's `open-folder-btn`; an unlinked card has none) |
+| `dashboard-live-state` | remove the gate-closed `noteQueued` emit (the `enqueue` call site and the `pump` sweep) | `timed out waiting for the Notebook queued live line` |
+| `dashboard-live-state` (alt.) | raise `maxConcurrentFolders` in the scheduler `DEFAULTS` to 8 | `timed out waiting for the Notebook queued live line` |
+| `dashboard-live-state` | drop `retryAt` from the scheduler's error emit in `applyResult` | `timed out waiting for the Documents failed live line with a retry time` |
+| `dashboard-live-state` | remove the error branch from `trayTooltipText` | `tooltip read "Cloud Backup", expected "Last error in files"` |
+| `dashboard-live-state` | remove the `started && !enabled` 'Auto-backup off' branch from `trayTooltipText` | `tooltip read "All folders up to date", expected "Auto-backup off"` |
+| `main-app` Jest | make `startApp` pass a no-op `onState` | `W11: scheduler records reach the tray tooltip…` — `Expected: "Backing up 1 folder"`, received `"Waiting to back up 1 folder"` |
+| `main-app` Jest | remove the `trayStatus.update()` after the tray is created | `W11: the tooltip updates as the tray is created…` — `Expected: "Auto-backup off"`, received `"Cloud Backup"` |
+| `main-app` Jest | make `stop()` skip `notify('stopped')` | `W11: stop clears the tooltip…` — `Expected: "Cloud Backup"`, received `"Backing up 1 folder"` |
+| `main-scheduler` Jest | remove the queued-`lastStates` cleanup in the off branch of `onSettingsSet` | `S27: the off edge clears a parked queued record…` — `Expected: undefined`, received a queued record for folder 9 |
+| `main-scheduler` Jest | make `snapshot()` always list `running` (`running: [...running.keys()]`) | `S30: a stopped scheduler reports no running folder…` — `Expected: []`, received `[7]` |
+| `main-scheduler` Jest | drop the `if (!started \|\| held \|\| !enabled) return;` gate from `noteQueued` | `S29: a link made while auto-backup is off emits no queued record` — `Expected: []`, received a queued record for folder 9 |
+| `renderer-ui` Jest | make `liveHealth` always return `null` | `dashboard live state › an error record shows its retry time and a red dot` — `Expected: true`, received `false` (the dot never turns `health-red`) |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
+
+Defensive, not mutation-provable: the `probeResult` nonce+action guard in
+`dashboard-live-state.js` prevents a result from another probe action
+satisfying a wait. No current flow reuses a nonce across actions (each flow's
+root is wiped and its nonces are unique), so there is no mutation that makes
+the guard fire. It is verified by review of the helper, not by a flow run.
 
 ## What the fake server holds
 

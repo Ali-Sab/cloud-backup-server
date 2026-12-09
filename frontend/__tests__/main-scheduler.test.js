@@ -4,6 +4,7 @@
 
 const { EventEmitter } = require('events');
 const { createScheduler, DEFAULTS } = require('../src/main/scheduler');
+const { createTrayStatus } = require('../src/main/tray-status');
 
 const STATE = 'backup-scheduler-state';
 const CHANGED = 'directory-changed';
@@ -181,6 +182,18 @@ test('S7: the 2-folder gate holds the third folder', async () => {
   await flush();
   expect(t.backupFolder.mock.calls.map((c) => c[0])).toEqual([7, 8]);
   expect(t.scheduler.snapshot().queued).toEqual([9]);
+  expect(t.emitted(9, 'queued')).toHaveLength(1);
+  expect(t.scheduler.snapshot()).toMatchObject({ linked: [7, 8, 9] });
+
+  // A fourth folder links while both slots are still full: the gate-closed
+  // enqueue reports it once and the pump sweep does not repeat the parked
+  // third folder.
+  t.config.folders[10] = { localPath: '/d' };
+  t.scheduler.refresh();
+  await flush();
+  expect(t.emitted(10, 'queued')).toHaveLength(1);
+  expect(t.emitted(9, 'queued')).toHaveLength(1);
+  expect(t.scheduler.snapshot().queued).toEqual([9, 10]);
 
   await finishRun(t);
   expect(t.backupFolder.mock.calls.map((c) => c[0])).toEqual([7, 8, 9]);
@@ -248,6 +261,7 @@ test('S11: signed_out pauses with no retry', async () => {
   await flush();
   await finishRun(t, { state: 'signed_out' });
   expect(t.emitted(7, 'paused')).toHaveLength(1);
+  expect(t.emitted(7, 'paused')[0].reason).toBe('signed_out');
   expect(t.emitted(7, 'paused')[0].retryAt).toBeUndefined();
   await flush(600000);
   expect(t.backupFolder).toHaveBeenCalledTimes(1);
@@ -310,12 +324,16 @@ test('S16: stop then start frees the old slot and pumps the new epoch', async ()
   expect(t.runs.map((r) => r.id)).toEqual([7, 8]);
   const old = t.runs.slice();
   const before = t.events.length;
+  const queuedBefore = t.emitted(7, 'queued').length;
 
   t.scheduler.stop();
   t.scheduler.start();
   await flush();
   // The new epoch queues both folders but the two old runs still hold the slots.
   expect(t.scheduler.snapshot().queued).toEqual([7, 8]);
+  // A stale run is not "waiting": it already holds a slot from the old epoch,
+  // so the restart adds no queued record for it.
+  expect(t.emitted(7, 'queued')).toHaveLength(queuedBefore);
 
   old[0].resolve({ state: 'done', errors: [] });
   await flush();
@@ -422,6 +440,7 @@ test('S22: auth_unavailable pauses with retryAt on the ladder', async () => {
 
   await finishRun(t, { state: 'auth_unavailable' });
   const [first] = t.emitted(7, 'paused');
+  expect(first.reason).toBe('auth_unavailable');
   expect(first.retryAt).toBe(30000);
 
   await flush(30000);
@@ -460,4 +479,119 @@ test('S25: a dropped result is not re-enqueued when the folder changed during th
   await flush(600000);
   expect(t.backupFolder).toHaveBeenCalledTimes(1);
   expect(t.scheduler.snapshot().states).toEqual({});
+});
+
+test('S26: a recovered watch clears a watch_failed line with idle', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  await finishRun(t);
+  // A late watcher error is the last record, so the card shows the failure.
+  t.watchers[0].watcher.emit('error');
+  await flush();
+  expect(t.emitted(7, 'watch_failed')).toHaveLength(1);
+
+  t.setWatchThrows(false);
+  await flush(300000);
+  expect(t.emitted(7, 'idle')).toHaveLength(1);
+  // The streak logic is unchanged: the recovery did not log another failure.
+  expect(t.emitted(7, 'watch_failed')).toHaveLength(1);
+});
+
+test('S26: a successful first watch emits no idle', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  expect(t.emitted(7, 'idle')).toEqual([]);
+});
+
+test('S27: the off edge clears a parked queued record and notifies the observer', async () => {
+  const t = setup({
+    folders: { 7: { localPath: '/a' }, 8: { localPath: '/b' }, 9: { localPath: '/c' } },
+  });
+  t.scheduler.start();
+  await flush();
+  expect(t.scheduler.snapshot().states[9]).toMatchObject({ state: 'queued' });
+  expect(t.scheduler.snapshot().states[7]).toMatchObject({ state: 'running' });
+
+  t.config.autoBackup = false;
+  t.scheduler.onSettingsSet();
+  await flush();
+  expect(t.scheduler.snapshot().states[9]).toBeUndefined();
+  // Done and running records survive the off edge; only queued ones go.
+  expect(t.scheduler.snapshot().states[7]).toMatchObject({ state: 'running' });
+  expect(t.scheduler.snapshot().states[8]).toMatchObject({ state: 'running' });
+  expect(t.states.some((record) => record.state === 'disabled')).toBe(true);
+});
+
+test('S28: stop notifies the observer and sends nothing on the renderer channel', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  const before = t.events.length;
+  t.scheduler.stop();
+  expect(t.states.some((record) => record.state === 'stopped')).toBe(true);
+  expect(t.events.slice(before).filter(([channel, payload]) =>
+    channel === STATE && payload.state === 'stopped')).toEqual([]);
+});
+
+
+test('S29: a link made while auto-backup is off emits no queued record', async () => {
+  const t = setup({
+    folders: { 7: { localPath: '/a' }, 8: { localPath: '/b' } },
+  });
+  t.scheduler.start();
+  await flush();
+  expect(t.scheduler.snapshot().running).toEqual([7, 8]);
+
+  t.config.autoBackup = false;
+  t.scheduler.onSettingsSet();
+  // Both slots are still held by the runs that were already in flight.
+  t.config.folders[9] = { localPath: '/c' };
+  t.scheduler.refresh();
+  await flush();
+  expect(t.emitted(9, 'queued')).toEqual([]);
+  expect(t.scheduler.snapshot().states[9]).toBeUndefined();
+});
+
+test('S30: a stopped scheduler reports no running folder, and a cancelled run adds none', async () => {
+  const t = setup();
+  const tray = createTrayStatus({
+    getSnapshot: () => t.scheduler.snapshot(),
+    nameOf: () => 'Documents',
+    applyTooltip: () => {},
+  });
+  t.scheduler.start();
+  await flush();
+  expect(t.scheduler.snapshot().running).toEqual([7]);
+  expect(tray.update()).toBe('Backing up 1 folder');
+
+  t.scheduler.stop();
+  // The cancelled run still holds its slot in the scheduler, but it is not a
+  // backup any more: the snapshot and the tooltip must not report it.
+  expect(t.scheduler.snapshot().running).toEqual([]);
+  expect(tray.update()).toBe('Cloud Backup');
+
+  await finishRun(t);
+  expect(t.scheduler.snapshot().running).toEqual([]);
+  expect(tray.update()).toBe('Cloud Backup');
+});
+
+test('S31: a recovered watch does not clear a running line with idle', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  // A late watcher error is the last record, so the card shows the failure —
+  // while the folder's run is still in flight.
+  t.watchers[0].watcher.emit('error');
+  await flush();
+  expect(t.emitted(7, 'watch_failed')).toHaveLength(1);
+  expect(t.scheduler.snapshot().running).toEqual([7]);
+
+  t.setWatchThrows(false);
+  await flush(300000);
+  // The watch recovered, but the run owns the line: no idle, and the failure
+  // record is still the one the renderer holds.
+  expect(t.emitted(7, 'idle')).toEqual([]);
+  expect(t.scheduler.snapshot().states[7]).toMatchObject({ state: 'watch_failed' });
 });

@@ -31,6 +31,7 @@ const ROWS = [
   ['fetchSession', [], get('/session')],
   ['getDevices', [], get('/devices')],
   ['revokeDevice', [4], del('/devices/4')],
+  ['deleteAccountData', ['DELETE ALL'], { ...del('/account/data'), body: { confirm: 'DELETE ALL' } }],
   ['getFolders', [], get('/folders')],
   ['addFolder', [AWKWARD], { method: 'POST', path: API_ + '/folders', body: { name: AWKWARD } }],
   ['renameFolder', [7, AWKWARD], { method: 'PATCH', path: API_ + '/folders/7', body: { name: AWKWARD } }],

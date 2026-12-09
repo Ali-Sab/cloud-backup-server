@@ -613,6 +613,8 @@ async function openAccount() {
 const account = () => $('#account');
 const revokeButtons = () => buttons(account()).filter((b) => text(b) === 'Revoke');
 const deletes = (env) => env.bridge.apiRequest.mock.calls.map(([r]) => r).filter((r) => r.method === 'DELETE');
+const folderReads = (env) => env.bridge.apiRequest.mock.calls.map(([r]) => r)
+  .filter((r) => r.method === 'GET' && r.path === '/backup/api/folders');
 
 describe('server data is shown as text', () => {
   const expectNoInjection = () => expect(document.querySelectorAll('img')).toHaveLength(0);
@@ -653,6 +655,7 @@ describe('server data is shown as text', () => {
 describe('account panel', () => {
   test('U4: lists the devices, and only other devices can be revoked', async () => {
     const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [folder(1, 'Docs')] });
     await openAccount();
     expect(isHidden('account')).toBe(false);
     for (const id of ['session-status', 'dashboard', 'file-browser', 'history', 'settings']) {
@@ -665,7 +668,12 @@ describe('account panel', () => {
     expect(shown).toContain('Old laptop');
     expect(shown).toContain('This device');
     expect(shown).toContain('Last used ' + dateFormat.formatDateTime(1700000000000));
-    expect(shown).toContain('To delete server data, use the web page at ' + SERVER + '/backup/.');
+    expect(shown).toContain('Server data');
+    expect(shown).toContain('Every folder and every file in your account goes to the server bin. Files on this PC stay.');
+    expect(shown).toContain('Delete all server data…');
+    await settle();
+    const shown2 = text(account());
+    expect(shown2).toContain('To restore binned data, use the web page at ' + SERVER + '/backup/.');
     expect(account().querySelectorAll('a, input')).toHaveLength(0);
     expect(revokeButtons()).toHaveLength(1);
     expect(revokeButtons()[0].getAttribute('aria-label')).toBe('Revoke Old laptop');
@@ -781,6 +789,329 @@ describe('account panel', () => {
     expect(env.toast.mock.calls.map((c) => c.slice(0, 2))).toEqual([['Could not sign out.', 'error']]);
     expect(env.bridge.getAppState.mock.calls.length).toBeGreaterThan(checks);
     expectHome();
+  });
+
+  // ---- Delete all server data -------------------------------------------
+
+  const CONFIRM_WORD = 'DELETE ALL';
+  const DELETE_ALL_FAILED = 'Could not delete server data. Nothing was deleted.';
+  const NOTHING_LEFT = 'There is no live server data to delete.';
+  const UNCONFIRMED = 'Could not confirm the delete. Check the server before retrying.';
+  const DELETED = 'All your server data moved to the server bin.';
+  const UNLINK_FAILED =
+    'All your server data moved to the server bin, but a folder link on this PC could not be removed.';
+
+  function typeInto(input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+  }
+
+  /** Signed in with the panel open and the delete modal showing. */
+  async function openDeleteModal() {
+    const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [folder(1, 'Docs')] });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links: { 1: '/home/u/Docs', 7: '/home/u/Notes' } }));
+    await openAccount();
+    await click($('#delete-server-data-btn'));
+    const overlay = $('.modal-overlay--confirm');
+    expect(overlay).toBeTruthy();
+    return { env, overlay, input: overlay.querySelector('input.account-delete-input') };
+  }
+
+  const modalDelete = () => btnIn($('.modal-overlay--confirm'), 'Delete all server data');
+
+  test('U5: the typed gate refuses a wrong word and Cancel sends nothing', async () => {
+    const { env, overlay, input } = await openDeleteModal();
+    expect(btnIn(overlay, 'Cancel').type).toBe('button');
+    expect(btnIn(overlay, 'Delete all server data').type).toBe('button');
+    expect(btnIn(overlay, 'Delete all server data').disabled).toBe(true);
+    typeInto(input, 'delete all');
+    expect(btnIn(overlay, 'Delete all server data').disabled).toBe(true);
+    await click(btnIn(overlay, 'Delete all server data'));
+    expect(deletes(env)).toEqual([]);
+    await click(btnIn(overlay, 'Cancel'));
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(deletes(env)).toEqual([]);
+  });
+
+  test('U6: the exact word sends DELETE account/data, unlinks every link by numeric id and closes', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(200, { trash_id: 41, kind: 'all' });
+    typeInto(input, '  DELETE ALL  ');
+    expect(modalDelete().disabled).toBe(false);
+    await click(modalDelete());
+    expect(deletes(env)[0]).toEqual({
+      method: 'DELETE', path: '/backup/api/account/data', body: { confirm: CONFIRM_WORD },
+    });
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(7);
+    expect(toasts(env)).toEqual([DELETED]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+  });
+
+  test.each([
+    ['a failed link read', () => Promise.resolve(fail('internal_error'))],
+    ['a rejected link read', () => Promise.reject(new Error('ipc down'))],
+  ])('U6: %s reports the unlink failure and never unlinks', async (_label, answer) => {
+    const { env, input } = await openDeleteModal();
+    env.bridge.getFolderLinks.mockImplementation(answer);
+    env.routes['DELETE /backup/api/account/data'] = () => http(200, { trash_id: 41, kind: 'all' });
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(env.toast.mock.calls.map((c) => c.slice(0, 2))).toEqual([[UNLINK_FAILED, 'error']]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('U7: a 500 with folders still live says nothing was deleted, and the modal can retry', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(500, { error: 'server_error' });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [{ id: 1, name: 'Docs' }] });
+    const readsBefore = folderReads(env).length;
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(folderReads(env).length).toBeGreaterThan(readsBefore);
+    expect(toasts(env)).toEqual([DELETE_ALL_FAILED]);
+    expect($('.modal-overlay--confirm')).toBeTruthy();
+    expect(modalDelete().disabled).toBe(false);
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('U7: a 500 with an empty server is treated as committed and unlinks', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(500, { error: 'server_error' });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [] });
+    const readsBefore = folderReads(env).length;
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(folderReads(env).length).toBeGreaterThan(readsBefore);
+    expect(toasts(env)).toEqual([DELETED]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(7);
+  });
+
+  test.each([
+    ['no body', () => http(200, null)],
+    ['a body without kind', () => http(200, { trash_id: 9 })],
+    ['a body without trash_id', () => http(200, { kind: 'all' })],
+    ['a body for another kind', () => http(200, { kind: 'version', trash_id: 9 })],
+  ])('U7: a 2xx with %s is unconfirmed, reads the server and never unlinks', async (_label, answer) => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = answer;
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [{ id: 1, name: 'Docs' }] });
+    const readsBefore = folderReads(env).length;
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(folderReads(env).length).toBeGreaterThan(readsBefore);
+    expect(toasts(env)).toEqual([UNCONFIRMED]);
+    expect($('.modal-overlay--confirm')).toBeTruthy();
+    expect(modalDelete().disabled).toBe(false);
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('U7: a lost request that reconciles to an empty server is treated as committed', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => fail('network');
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [] });
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(toasts(env)).toEqual([DELETED]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+    expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(7);
+  });
+
+  test.each([
+    ['folders still live', () => http(200, { folders: [{ id: 1, name: 'Docs' }] })],
+    ['the read also fails', () => fail('network')],
+  ])('U7: a lost request with %s says only that it could not confirm', async (_label, folders) => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => fail('network');
+    env.routes['GET /backup/api/folders'] = folders;
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(toasts(env)).toEqual([UNCONFIRMED]);
+    expect($('.modal-overlay--confirm')).toBeTruthy();
+    expect(modalDelete().disabled).toBe(false);
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+  });
+
+  test('U7: a failed auth check on the delete closes the modal', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(503, { error: 'auth_check_unavailable' });
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(toasts(env)).toEqual([CHECK_MESSAGE]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+  });
+
+  test('U7: an expired session on the delete closes the modal', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => {
+      env.app.signedIn = false;
+      return fail('signed_out');
+    };
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expectSignInCard();
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(toasts(env)).toEqual([]);
+  });
+
+  test('U7: auth expiry during the reconcile read closes the modal', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => fail('network');
+    env.routes['GET /backup/api/folders'] = () => {
+      env.app.signedIn = false;
+      return fail('signed_out');
+    };
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expectSignInCard();
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(toasts(env)).toEqual([]);
+  });
+
+  test('U8: a 404 with no live folder says there is nothing left and closes', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(404, { error: 'not found' });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [] });
+    const readsBefore = folderReads(env).length;
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(folderReads(env).length).toBeGreaterThan(readsBefore);
+    expect(env.toast.mock.calls.map((c) => c.slice(0, 2))).toEqual([[NOTHING_LEFT, 'info']]);
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(env.bridge.unlinkFolder).not.toHaveBeenCalled();
+    expect($('#delete-server-data-btn').disabled).toBe(true);
+    expect(text(account())).toContain('No live server data');
+  });
+
+  test('U8: a 404 with folders still live claims nothing and keeps the modal open', async () => {
+    const { env, input } = await openDeleteModal();
+    env.routes['DELETE /backup/api/account/data'] = () => http(404, { error: 'not found' });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [{ id: 1, name: 'Docs' }] });
+    typeInto(input, CONFIRM_WORD);
+    await click(modalDelete());
+    expect(toasts(env)).toEqual([UNCONFIRMED]);
+    expect($('.modal-overlay--confirm')).toBeTruthy();
+    expect(modalDelete().disabled).toBe(false);
+  });
+
+  test('F2: while deleting, Escape and the overlay do nothing and the controls change', async () => {
+    const { env, overlay, input } = await openDeleteModal();
+    const pending = deferred();
+    env.routes['DELETE /backup/api/account/data'] = () => pending.promise;
+    typeInto(input, CONFIRM_WORD);
+    const confirmBtn = modalDelete();
+    const cancelBtn = btnIn(overlay, 'Cancel');
+    await click(confirmBtn);
+    expect(confirmBtn.textContent).toBe('Deleting…');
+    expect(confirmBtn.disabled).toBe(true);
+    expect(cancelBtn.disabled).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    overlay.click();
+    expect($('.modal-overlay--confirm')).toBeTruthy();
+    pending.resolve(http(200, { trash_id: 1, kind: 'all' }));
+    await settle();
+    expect($('.modal-overlay--confirm')).toBeNull();
+    expect(toasts(env)).toEqual([DELETED]);
+  });
+
+  test('F4: the hint appears for a non-empty wrong word and clears on a match', async () => {
+    const { overlay, input } = await openDeleteModal();
+    const hint = overlay.querySelector('.account-delete-hint');
+    expect(overlay.querySelector('strong').textContent).toBe(CONFIRM_WORD);
+    expect(text(overlay)).toContain('Type DELETE ALL in capitals, exactly.');
+    typeInto(input, 'DELETE');
+    expect(hint.textContent).toBe('The word must match exactly.');
+    typeInto(input, CONFIRM_WORD);
+    expect(hint.textContent).toBe('');
+    typeInto(input, '   ');
+    expect(hint.textContent).toBe('');
+  });
+
+  test('F3: only the server-data delete keeps the danger style', async () => {
+    await signedIn();
+    await openAccount();
+    const signOut = button(account(), 'Sign out');
+    expect(signOut.classList.contains('btn-secondary')).toBe(true);
+    expect(signOut.classList.contains('btn-danger')).toBe(false);
+    expect($('#delete-server-data-btn').classList.contains('btn-danger')).toBe(true);
+  });
+
+  test('F6: empty folders disable the action and say so', async () => {
+    const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [] });
+    await openAccount();
+    await settle();
+    expect($('#delete-server-data-btn').disabled).toBe(true);
+    expect(text(account())).toContain('No live server data — nothing to delete.');
+    expect($('.account-describe-note').classList.contains('hidden')).toBe(true);
+  });
+
+  test('F6: a later non-empty read restores the action and the description', async () => {
+    const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [] });
+    await openAccount();
+    await settle();
+    expect($('#delete-server-data-btn').disabled).toBe(true);
+    expect($('.account-describe-note').classList.contains('hidden')).toBe(true);
+
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [folder(1, 'Docs')] });
+    await window.Account.show('jane.doe');
+    await settle();
+    expect($('#delete-server-data-btn').disabled).toBe(false);
+    expect($('.account-describe-note').classList.contains('hidden')).toBe(false);
+    expect($('.account-empty-note').classList.contains('hidden')).toBe(true);
+  });
+
+  test('F6: live folders leave the action available', async () => {
+    const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [folder(1, 'Docs')] });
+    await openAccount();
+    await settle();
+    expect($('#delete-server-data-btn').disabled).toBe(false);
+    expect($('.account-empty-note').classList.contains('hidden')).toBe(true);
+  });
+
+  test('F6: a failed read never claims the account is empty', async () => {
+    const env = await signedIn();
+    env.routes['GET /backup/api/folders'] = () => fail('network');
+    await openAccount();
+    await settle();
+    expect($('#delete-server-data-btn').disabled).toBe(false);
+    expect($('.account-empty-note').classList.contains('hidden')).toBe(true);
+  });
+
+  test('F7: the account copy button puts the server page link on the clipboard', async () => {
+    const env = await signedIn();
+    await openAccount();
+    await settle();
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText }, configurable: true,
+    });
+    try {
+      const copyBtn = $('#copy-server-link-btn');
+      expect(copyBtn.classList.contains('hidden')).toBe(false);
+      await click(copyBtn);
+      expect(writeText).toHaveBeenCalledWith(SERVER + '/backup/');
+      expect(toasts(env)).toEqual(['Server page link copied.']);
+    } finally {
+      delete navigator.clipboard;
+    }
+  });
+
+  test('F7: no server URL leaves the account copy button hidden', async () => {
+    const env = await signedIn();
+    env.app.serverUrl = null;
+    await openAccount();
+    await settle();
+    expect($('#copy-server-link-btn').classList.contains('hidden')).toBe(true);
   });
 });
 
@@ -1245,6 +1576,50 @@ describe('dashboard on the engine', () => {
     expect(btnIn(unlinked, 'Remove')).toBeTruthy();
     expect(btnIn(unlinked, 'Backup')).toBeFalsy();
     expect(btnIn(unlinked, 'Open')).toBeFalsy();
+  });
+
+  test('F8: the dashboard copy button puts the server page link on the clipboard', async () => {
+    const env = await signedInHome([], undefined);
+    await settle();
+    const writeText = jest.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText }, configurable: true,
+    });
+    try {
+      const copyBtn = button($('#folder-list'), 'Copy server page link');
+      expect(copyBtn).toBeTruthy();
+      expect(copyBtn.disabled).toBe(false);
+      await click(copyBtn);
+      expect(writeText).toHaveBeenCalledWith(SERVER + '/backup/');
+      expect(toasts(env)).toEqual(['Server page link copied.']);
+    } finally {
+      delete navigator.clipboard;
+    }
+  });
+
+  test('F8: a rejected copy keeps the failure toast', async () => {
+    const env = await signedInHome([], undefined);
+    await settle();
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: jest.fn(async () => { throw new Error('denied'); }) },
+      configurable: true,
+    });
+    try {
+      await click(button($('#folder-list'), 'Copy server page link'));
+      expect(toasts(env)).toEqual(['Could not copy the server page link.']);
+    } finally {
+      delete navigator.clipboard;
+    }
+  });
+
+  test('F8: no server URL leaves the dashboard copy button disabled', async () => {
+    const env = await signedInHome([], undefined);
+    env.app.serverUrl = null;
+    await window.Dashboard.show();
+    await settle();
+    const copyBtn = button($('#folder-list'), 'Copy server page link');
+    expect(copyBtn).toBeTruthy();
+    expect(copyBtn.disabled).toBe(true);
   });
 
   test('D2: missing items turn the dot amber and show the attention control', async () => {

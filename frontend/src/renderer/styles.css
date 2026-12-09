@@ -228,13 +228,13 @@ button#logout-btn:hover {
   background: var(--color-primary-fill-h);
 }
 
-button[type="button"]:not(.rel-time-btn) {
+button[type="button"]:not(.rel-time-btn):not(.modal-action-danger) {
   background: transparent;
   border: 1px solid var(--color-border);
   color: var(--color-muted);
 }
 
-button[type="button"]:not(.rel-time-btn):hover {
+button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
   border-color: var(--color-primary);
   color: var(--color-primary);
 }
@@ -964,6 +964,15 @@ input.input-error:focus {
   transition: background 0.15s;
 }
 .empty-state-btn:hover { background: var(--color-primary-h); }
+.empty-state-btn--neutral {
+  background: transparent;
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary);
+}
+.empty-state-btn--neutral:hover {
+  background: rgba(79, 142, 247, 0.12);
+  color: var(--color-primary);
+}
 
 /* ---- Backup progress bar (visual fill, #12) ---- */
 .backup-progress-track {
@@ -1310,6 +1319,10 @@ button[type="button"].folder-attention:hover {
   border: 1px solid var(--color-border);
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
+
+/* The busy label ("Deleting…") must stay readable while the button is
+   disabled; the generic disabled rule dims it. */
+.modal-action-btn.is-busy:disabled { opacity: 1; }
 
 .modal-action-download {
   background: transparent;
@@ -1798,14 +1811,29 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   font-size: 0.82rem;
   color: var(--color-muted);
   margin: 4px 0 20px;
+  overflow-wrap: anywhere;
 }
-.account-actions { display: flex; gap: 8px; padding-bottom: 32px; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 32px; }
 
 .account-danger-desc {
   font-size: 0.88rem;
   color: var(--color-muted);
   margin: 0 0 14px;
 }
+/* ---- UI-DR-9 delete-all modal: readable paragraphs and a hint ---- */
+.account-delete-modal .modal-body p { margin: 0 0 8px; }
+.account-delete-modal .modal-body p:last-of-type { margin-bottom: 0; }
+.account-delete-modal .modal-actions { flex-wrap: wrap; }
+@media (max-width: 400px) {
+  .account-delete-modal .modal-actions { flex-direction: column; align-items: stretch; }
+}
+.account-delete-hint {
+  color: var(--color-error);
+  font-size: 0.82rem;
+  margin: 6px 0 0;
+}
+.account-delete-hint:empty { display: none; }
+.account-copy-link { margin: 0 0 20px; }
 .btn-danger {
   background: transparent;
   color: var(--color-error);

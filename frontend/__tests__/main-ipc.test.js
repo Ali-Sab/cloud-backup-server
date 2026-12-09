@@ -20,7 +20,7 @@ const ALLOWED = [
   ['POST', 'folders'],
   ['PATCH', 'folders/10'],
   ['DELETE', 'devices/1'], ['DELETE', 'folders/1'], ['DELETE', 'folders/1/file'],
-  ['DELETE', 'folders/1/versions/20'],
+  ['DELETE', 'folders/1/versions/20'], ['DELETE', 'account/data'],
 ];
 
 describe('isAllowedApiRequest', () => {
@@ -36,7 +36,7 @@ describe('isAllowedApiRequest', () => {
     });
 
   test.each([
-    'bin', 'bin/1', 'bin/1/restore', 'account/data', 'auth/logout', 'device/token', 'auth/backchannel-logout',
+    'bin', 'bin/1', 'bin/1/restore', 'auth/logout', 'device/token', 'auth/backchannel-logout',
     'folders/1/scans', 'folders/1/scans/2/entries', 'folders/1/scans/2/finish', 'folders/1/file/content',
   ])('N1: refuses the route %s for every method', (rest) => {
     for (const method of ['GET', 'POST', 'PATCH', 'DELETE', 'PUT']) {
@@ -52,6 +52,7 @@ describe('isAllowedApiRequest', () => {
     ['DELETE', 'folders/1/tree'], ['DELETE', 'folders/1/versions'],
     ['GET', 'folders/'], ['GET', 'folders/1/tree/'], ['GET', 'folders/1/treex'], ['GET', 'xfolders'],
     ['GET', 'folders/1/file/x'], ['GET', 'session/x'],
+    ['GET', 'account/data'], ['POST', 'account/data'], ['PATCH', 'account/data'], ['PUT', 'account/data'],
   ])('N1: refuses %s %s', (method, rest) => {
     expect(isAllowedApiRequest(method, A + rest)).toBe(false);
   });

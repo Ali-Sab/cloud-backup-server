@@ -47,6 +47,12 @@ function scenarioInfo(req, url) {
   if (file && req.method === 'GET') {
     return { route: 'get-file', path: q.get('path') || '', version_id: null };
   }
+  if (p === 'account/data' && req.method === 'DELETE') {
+    return { route: 'delete-account-data', path: '', version_id: null };
+  }
+  if (p === 'folders' && req.method === 'GET') {
+    return { route: 'get-folders', path: '', version_id: null };
+  }
   return null;
 }
 
@@ -382,8 +388,20 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       if (at !== -1) devices.splice(at, 1);
       return noContent(res);
     }
+    if (p === 'account/data' && m === 'DELETE') {
+      // The real server needs the exact confirm word, bins only live
+      // folders, and a repeat with nothing live answers 404.
+      if (!body || body.confirm !== 'DELETE ALL') {
+        return json(res, 400, { error: 'confirm does not match' });
+      }
+      const live = [...folders.values()].filter((f) => !f.trashed);
+      if (live.length === 0) return json(res, 404, { error: 'not found' });
+      for (const f of live) f.trashed = true;
+      return json(res, 200, { trash_id: nextTrashId++, kind: 'all' });
+    }
     if (p === 'folders' && m === 'GET') {
-      return json(res, 200, { folders: [...folders.values()].map(folderJSON) });
+      const live = [...folders.values()].filter((f) => !f.trashed);
+      return json(res, 200, { folders: live.map(folderJSON) });
     }
     if (p === 'folders' && m === 'POST') {
       const name = String((body && body.name) || '').trim();
@@ -393,7 +411,11 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     }
     if (p === 'history' && m === 'GET') {
       const folderId = q.get('folder_id');
-      const items = history.filter((h) => !folderId || String(h.folder_id) === folderId);
+      const items = history.filter((h) => {
+        if (folderId && String(h.folder_id) !== folderId) return false;
+        const f = folders.get(h.folder_id);
+        return !!f && !f.trashed;
+      });
       return json(res, 200, { items: items.slice(0, 200) });
     }
 
@@ -401,6 +423,9 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     if (!match) return json(res, 404, { error: 'not found' });
     const folder = folders.get(Number(match[1]));
     if (!folder) return json(res, 404, { error: 'not found' });
+    // A binned folder answers 410 on every folder route, as the real
+    // server does (docs/api.md, Folders).
+    if (folder.trashed) return json(res, 410, { error: 'folder_in_bin' });
     const rest = match[2];
     const folderId = folder.id;
 

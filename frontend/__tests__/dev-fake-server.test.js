@@ -346,6 +346,55 @@ describe('folder missing_count', () => {
   });
 });
 
+describe('account data deletion', () => {
+  function deleteAll(confirm) {
+    return fetch(url('account/data'), {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm }),
+    });
+  }
+
+  test('a wrong confirm answers 400 and deletes nothing', async () => {
+    const res = await deleteAll('delete all');
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('confirm does not match');
+    const get = await getFolders();
+    expect(get(folder.id)).toBeTruthy();
+  });
+
+  test('DELETE ALL bins every live folder and empties history', async () => {
+    fake.addVersion(folder.id, 'a.txt', 'x');
+    const res = await deleteAll('DELETE ALL');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(typeof body.trash_id).toBe('number');
+    expect(body.kind).toBe('all');
+
+    const get = await getFolders();
+    expect(get(folder.id)).toBeUndefined();
+
+    const tree = await fetch(url('folders/' + folder.id + '/tree'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(tree.status).toBe(410);
+    expect((await tree.json()).error).toBe('folder_in_bin');
+
+    const hist = await fetch(url('history'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect((await hist.json()).items).toEqual([]);
+
+    const devices = await fetch(url('devices'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(devices.status).toBe(200);
+  });
+
+  test('a second call with nothing live answers 404', async () => {
+    expect((await deleteAll('DELETE ALL')).status).toBe(200);
+    const again = await deleteAll('DELETE ALL');
+    expect(again.status).toBe(404);
+    expect((await again.json()).error).toBe('not found');
+  });
+});
+
 describe('two folders', () => {
   let other;
   beforeEach(() => {

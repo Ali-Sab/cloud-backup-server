@@ -33,6 +33,18 @@
       return APIClient.request(BASE + '/devices/' + encodeURIComponent(id), { method: 'DELETE' });
     },
 
+    // ---- Account ----
+
+    /** Server-side delete: moves every live folder of the account to the
+     *  server bin. The confirm word is part of the route contract and the
+     *  server enforces it; the caller passes what the user typed. */
+    deleteAccountData(confirm) {
+      return APIClient.request(BASE + '/account/data', {
+        method: 'DELETE',
+        body: { confirm },
+      });
+    },
+
     // ---- Folders ----
 
     getFolders() {

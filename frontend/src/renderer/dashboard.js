@@ -393,6 +393,34 @@ if (typeof module !== 'undefined') {
     const btn = make('button', '+ Add Your First Folder', { class: 'empty-state-btn' });
     btn.addEventListener('click', handleAddFolder);
     div.appendChild(btn);
+
+    // Same recovery surface as the account panel: copy the web page link.
+    const copyBtn = make('button', 'Copy server page link',
+      { class: 'empty-state-btn empty-state-btn--neutral' });
+    // The URL is only known after a state read; a missing server must not
+    // leave a button that would copy "undefined/backup/".
+    copyBtn.disabled = true;
+    let serverPageUrl = null;
+    function copyServerPage() {
+      if (!serverPageUrl) return;
+      try {
+        if (!navigator.clipboard) throw new Error('no clipboard');
+        navigator.clipboard.writeText(serverPageUrl).then(function () {
+          window.UI.toast('Server page link copied.', 'success');
+        }, function () {
+          window.UI.toast('Could not copy the server page link.', 'error');
+        });
+      } catch {
+        window.UI.toast('Could not copy the server page link.', 'error');
+      }
+    }
+    window.electronAPI.getAppState().then(function (state) {
+      if (!state || !state.ok || !state.data || !state.data.serverUrl) return;
+      serverPageUrl = state.data.serverUrl + '/backup/';
+      copyBtn.disabled = false;
+    }).catch(function () {});
+    copyBtn.addEventListener('click', copyServerPage);
+    div.appendChild(copyBtn);
     return div;
   }
 
@@ -833,12 +861,12 @@ if (typeof module !== 'undefined') {
     first.body.appendChild(make('p', 'Files stay on the server.'));
 
     const stopBtn = make('button', 'Stop backing up on this PC', {
-      class: 'modal-action-btn',
+      class: 'modal-action-btn', type: 'button',
     });
     const deleteBtn = make('button', 'Delete from server…', {
-      class: 'modal-action-btn modal-action-danger',
+      class: 'modal-action-btn modal-action-danger', type: 'button',
     });
-    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn' });
+    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn', type: 'button' });
 
     first.actions.appendChild(stopBtn);
     first.actions.appendChild(deleteBtn);
@@ -875,10 +903,10 @@ if (typeof module !== 'undefined') {
     modal.body.appendChild(input);
 
     const deleteBtn = make('button', 'Delete from server', {
-      class: 'modal-action-btn modal-action-danger',
+      class: 'modal-action-btn modal-action-danger', type: 'button',
     });
     deleteBtn.disabled = true;
-    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn' });
+    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn', type: 'button' });
 
     function matches() {
       const ok = input.value.trim() === name;

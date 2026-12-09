@@ -49,7 +49,7 @@ const API_ROUTES = new Map([
   ['GET', new RegExp(`^(session|devices|folders|history|folders/${ID}/(tree|files|search|file))$`)],
   ['POST', /^folders$/],
   ['PATCH', new RegExp(`^folders/${ID}$`)],
-  ['DELETE', new RegExp(`^(devices/${ID}|folders/${ID}|folders/${ID}/file|folders/${ID}/versions/${ID})$`)],
+  ['DELETE', new RegExp(`^(devices/${ID}|folders/${ID}|folders/${ID}/file|folders/${ID}/versions/${ID}|account/data)$`)],
 ]);
 
 /** True only for a method and path on the API allow list. */

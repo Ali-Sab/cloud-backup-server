@@ -119,6 +119,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `move-to-cloud` | archives a new local `smoke-move.txt` | the server holds the captured sha **before** the local copy is gone |
 | `delete-cloud` | deletes `readme.txt` from the cloud | the API answers 404, the row turns local-only, the local bytes are untouched |
 | `revoke-device` | revokes `old-laptop` from Account | both tokens answer before the click; afterwards the device list has one row, `old-laptop` answers 401 and the current token still answers 200 |
+| `delete-all-data` | opens Account, refuses the wrong confirm word, fails the DELETE once (scenario 500, with a `get-folders` delay so the reconcile read leaves a hit marker), loses the DELETE once (scenario `reset`, socket destroyed, no state change), retries in the same modal, then deletes all server data, goes Back, and reopens the panel | the gate stays disabled until the exact `DELETE ALL` (spaces trimmed), a refused delete says "Nothing was deleted." only after reading the server and deletes nothing, a lost delete says only that it could not confirm and deletes nothing, the success empties the server folders (folder routes 410 `folder_in_bin`, history empty) while the session, the devices and the local files stay, the app drops its folder links and the scheduler list, the dashboard shows the honest empty state and offers "Copy server page link", and a second visit to the panel says "No live server data" and disables the action |
 | `signout-signin` | signs out from the avatar menu, then signs in again | sign-out sends `POST auth/logout` (the old token answers 401), the app reports signed out then signed in, and the old token stays 401 |
 | `quota-507` | the fake answers 507 to a new file's upload, then the quota clears | the storage-full toast, no server version, a local-only row with no marker, then a normal upload with the right sha/size and a later `last_backup_at` |
 | `version-gone-restore` | v1 is in the open history but hidden from `get-file` | the "could not find this version" toast, unchanged local bytes, no marker, then v2 restores on the same modal |
@@ -184,7 +185,7 @@ rule fires `count` times (default 1) and no new HTTP route is added.
 
 `match` may name `route`, `path` and, for `get-file-content`, `version_id`; every
 field that is present must match. Routes are `put-file-content`,
-`get-file-content` and `get-file`.
+`get-file-content`, `get-file`, `delete-account-data` and `get-folders`.
 
 | `action.type` | Fields | Effect |
 |---|---|---|
@@ -347,6 +348,32 @@ assert fires, revert. All of these are recorded here.
 | `keyboard-controls` Jest `A13` | drop `e.preventDefault()` in the time-cell keydown | `Expected: false, Received: true` |
 | `keyboard-controls` | remove `[tabindex]` from the DR-16 focus rule | `the notes folder name keyboard ring is "auto 1px", expected "solid 2px"` (the UA default ring still shows; with that assert bypassed the time cell fails the same way) |
 | `keyboard-controls` | make `pressKey` send nothing and return | `timed out waiting for:` the breadcrumb poll |
+| `delete-all-data` | make the gate's `matches()` accept every word | `timed out waiting for: document.querySelector('.modal-overlay--confirm .modal-action-danger').disabled === true` |
+| `delete-all-data` | return from the delete click before `window.API.deleteAccountData(...)` | `timed out waiting for:` the `Could not delete server data. Nothing was deleted.` toast (the 500 leg) |
+| `delete-all-data` | close the modal before the response resolves (any answer) | `timed out waiting for: !!document.querySelector('.modal-overlay--confirm')` |
+| `delete-all-data` | toast `DELETE_FAILED` in the lost-request branch (drop the neutral branch) | `timed out waiting for:` the `Could not confirm the delete. Check the server before retrying.` toast |
+| `delete-all-data` | skip the `unlinkLinkedFolders()` call when the delete is known | `timed out waiting for the app to drop its folder links` |
+| `delete-all-data` | make the fake answer 200 without setting the trash flags | `timed out waiting for the server to drop every folder` |
+| `delete-all-data` | keep binned folders in the fake's `GET folders` | `timed out waiting for the server to drop every folder` |
+| `delete-all-data` | answer 404 instead of 410 on a binned folder route | `GET folders/7/tree answered 404 "not found", expected 410 folder_in_bin` |
+| `delete-all-data` | unlink before awaiting the delete's answer | `a failed delete dropped a folder link` |
+| Jest `U8` | make `reconcileAfterDelete()` return `'kept'` without reading the server | `account panel › U8: a 404 with no live folder says there is nothing left and closes` — `expect(received).toBeGreaterThan(expected)` `Expected: > 2`, `Received: 2` |
+| Jest `U7` | treat a failed reconcile read as `'kept'` and drop `answered` from the kept guard | `account panel › U7: a lost request with folders still live …` and `… with the read also fails …` — `Expected  - 1` / `Received  + 1` |
+| Jest `U8` | close on a 404 without reading the server | `account panel › U8: a 404 with folders still live claims nothing and keeps the modal open` |
+| Jest `U6` | make `unlinkLinkedFolders()` return `false` when the link read fails | `account panel › U6: a failed link read reports the unlink failure and never unlinks` |
+| Jest `U6` | pass the link key to `unlinkFolder` without `Number()` | `account panel › U6: the exact word sends DELETE account/data, unlinks every link by numeric id and closes` — `Expected: 1` / `Received: "1"` |
+| Jest `U7` | skip the reconcile and toast `DELETE_FAILED` on every non-2xx and thrown case | `account panel › U7: a lost request that reconciles to an empty server is treated as committed` (and the other lost legs) |
+| Jest `main-ipc` / `api` | drop `account/data` from the ipc.js DELETE allowlist | `N1: allows DELETE account/data` — `Expected: true, Received: false`; `C4: every request that api.js makes is on the main-process allow list` |
+| Jest `main-ipc` | add `account/data` to the GET alternation in `ipc.js` | `N1: refuses GET account/data` — `Expected: false, Received: true` |
+| Jest `dev-fake-server` | make the fake accept any confirm string | `account data deletion › a wrong confirm answers 400 and deletes nothing` — `Expected: 400, Received: 200` |
+| Jest `U7` | accept a 2xx body without `kind: 'all'` or a numeric `trash_id` as confirmed | `account panel › U7: a 2xx with a body without kind is unconfirmed, reads the server and never unlinks` — `expect(received).toBeGreaterThan(expected)` `Expected: > 2`, `Received: 2` (the gate skipped the reconcile) |
+| Jest `U7` / `delete-all-data` | make `reconcileAfterDelete()` return `'kept'` without calling `getFolders` | Jest `U7: a 500 with an empty server is treated as committed and unlinks` — `Expected: > 2`, `Received: 2`; the flow's `timed out waiting for: the reconcile read of the server` (the `get-folders` delay rule never fires) |
+| Jest `F2` / `delete-all-data` | drop the `canClose` guard from the modal's Escape and overlay handlers | `account panel › F2: while deleting, Escape and the overlay do nothing and the controls change` — `expect(received).toBeTruthy()`, `Received: null` (the modal closed mid-request) |
+| Jest `F2` | keep the button label and Cancel enabled while busy | `account panel › F2: while deleting, Escape and the overlay do nothing and the controls change` — `Expected: "Deleting…"` / `Received: "Delete all server data"` |
+| `delete-all-data` | skip the panel's `GET folders` when it opens | `timed out waiting for: document.querySelector('#delete-server-data-btn').disabled === true` (the second visit) |
+| `delete-all-data` | label the dashboard empty-state button `Restore from the server bin` again | `the dashboard does not offer the copy link path after the delete` |
+| Jest `U5` | drop `type: 'button'` from the account modal's Cancel | `account panel › U5: the typed gate refuses a wrong word and Cancel sends nothing` — `Expected: "button", Received: "submit"` |
+| Jest `F6` | remove `markEmpty()` from the panel's empty read | `account panel › F6: empty folders disable the action and say so` — `Expected: true, Received: false` |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
@@ -383,6 +410,7 @@ Documents and Projects with different bytes and its own missing state.
 
 - The fake server keeps data in memory; uploads last for one run.
 - It implements the routes the desktop uses, not all of `docs/api.md`
-  (no bin, no account deletion, no rate limits).
+  (no bin routes, no rate limits; account-data deletion marks folders binned
+  and answers 410 on their routes).
 - It is a development tool. Do not use it as a contract test; the Jest and Go
   suites own that.

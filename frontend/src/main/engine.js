@@ -128,6 +128,10 @@ class BackupEngine {
     this._tails = new Map();
     // Queued or running backupFolder calls, by folder key.
     this._runs = new Map();
+    // The run object of each folder backup that is executing right now.
+    this._activeRuns = new Map();
+    // Incremented by a cancel. A run queued before the cancel starts stopped.
+    this._cancelGen = 0;
   }
 
   /** @returns {Promise<BackupSummary>} */
@@ -136,13 +140,25 @@ class BackupEngine {
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
     const key = String(id);
     if (this._runs.has(key)) return this._runs.get(key);
-    const run = this._withFolder(id, () => this._backupFolderUnlocked(id));
+    const gen = this._cancelGen;
+    const run = this._withFolder(id, () => this._backupFolderUnlocked(id, gen));
     this._runs.set(key, run);
     const clear = () => {
       if (this._runs.get(key) === run) this._runs.delete(key);
     };
     run.then(clear, clear);
     return run;
+  }
+
+  /**
+   * Stops every folder backup before its next upload. A request already sent may
+   * still finish; the run then ends as signed_out instead of done.
+   */
+  cancelAll() {
+    this._cancelGen += 1;
+    for (const run of this._activeRuns.values()) {
+      if (!run.stop) run.stop = new EngineError('signed_out');
+    }
   }
 
   /** @returns {Promise<{status:'uploaded'|'unchanged', version:number, sha256:string, inBin:boolean}>} */
@@ -426,7 +442,7 @@ class BackupEngine {
     return this._listAll(id, 'dirs', 'dirs', isDirItem);
   }
 
-  async _backupFolderUnlocked(id) {
+  async _backupFolderUnlocked(id, gen) {
     const link = this._link(id);
     if (!link) return { ...newSummary(), state: 'not_linked' };
     const run = {
@@ -435,12 +451,17 @@ class BackupEngine {
       failStreak: 0, inBin: new Set(), retryAfterMs: undefined,
       skip: this._skipSet(id), held: [],
     };
+    const key = String(id);
+    this._activeRuns.set(key, run);
+    // A cancel that landed while this run was still queued stops it before its first upload.
+    if (gen !== undefined && gen < this._cancelGen) run.stop = new EngineError('signed_out');
     try {
       await this._runFolder(run);
     } catch (err) {
       if (!isRunState(err)) throw err;
       setState(run, err);
     } finally {
+      if (this._activeRuns.get(key) === run) this._activeRuns.delete(key);
       // Saved on every exit after the hashing step.
       if (run.saveDue) this._saveFolderIndex(run);
     }

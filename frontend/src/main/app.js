@@ -15,12 +15,15 @@ const { createAppState } = require('./app-state');
 const { createLocalFiles } = require('./local-files');
 const { BackupEngine } = require('./engine');
 const { scanFolder, hashFile } = require('./scanner');
+const { createScheduler } = require('./scheduler');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
 
 /** Starts the app. Defaults: signin.startSignIn and os.hostname. */
-async function startApp(electron, { startSignIn = signin.startSignIn, hostname = os.hostname } = {}) {
+async function startApp(electron, {
+  startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null,
+} = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
   if (!app.requestSingleInstanceLock()) {
@@ -96,7 +99,6 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
   const localFiles = createLocalFiles({
     getConfig: () => appState.getConfig(),
     shell,
-    send,
   });
   const appState = createAppState({
     configPath,
@@ -107,7 +109,10 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
     postJson,
     openExternal: (url) => shell.openExternal(url),
     hostname,
-    onAuthExpired: () => send(EVENTS.AUTH_EXPIRED),
+    onAuthExpired: () => {
+      send(EVENTS.AUTH_EXPIRED);
+      scheduler.stop();
+    },
     confirmServerChange,
   });
   const transport = createTransport({
@@ -124,6 +129,13 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
     hashFile,
     emit: (progress) => send(EVENTS.BACKUP_PROGRESS, progress),
   });
+  const scheduler = createScheduler({
+    getConfig: () => appState.getConfig(),
+    getToken: () => tokenStore.get(),
+    backupFolder: (folderId) => engine.backupFolder(folderId),
+    cancelAll: () => engine.cancelAll(),
+    send,
+  });
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === PERMITTED);
@@ -131,9 +143,16 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
   session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
 
   const handlers = createHandlers({
-    appState, localFiles, engine, transport, dialog, getWindow: () => win,
+    appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
+
+  if (seedToken) {
+    // Harness-only: start from a known token, so the scheduler runs before the
+    // renderer reports a migration result.
+    tokenStore.set(seedToken);
+  }
+  scheduler.start();
 
   function createWindow() {
     const w = new BrowserWindow({
@@ -157,7 +176,6 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
       contents.on(name, (event) => event.preventDefault());
     }
     w.on('closed', () => {
-      localFiles.unwatch();
       if (win === w) win = null;
     });
     if (!app.isPackaged && process.env.NODE_ENV === 'development') contents.openDevTools();
@@ -172,6 +190,8 @@ async function startApp(electron, { startSignIn = signin.startSignIn, hostname =
   app.on('activate', () => {
     if (!win || win.isDestroyed()) createWindow();
   });
+  // The scheduler owns filesystem watchers and timers, so it stops with the app.
+  app.on('before-quit', () => scheduler.stop());
 }
 
 /**

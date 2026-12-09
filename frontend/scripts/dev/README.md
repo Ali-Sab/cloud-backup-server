@@ -54,11 +54,17 @@ npm run smoke -- --list           # names only
 ```
 
 Flows live in `scripts/dev/smoke/flows/<name>.js` and export
-`{ name, timeoutMs, run(t) }`; `name` must equal the file base name. `t` is a
+`{ name, timeoutMs, run(t) }`; `name` must equal the file base name. A flow may
+also export `env` (an object merged into the harness environment), so one flow
+can start with a different seed without changing another. `t` is a
 `SmokeClient` (`scripts/dev/smoke/client.js`): page eval and waits, real
 `docs/api.md` calls to the fake server, and the flow's files and engine index
 on disk. The harness seeds `autoBackup: false` into the config, so every flow
-starts with auto-backup off; a flow that needs it turns it on through Settings.
+starts with auto-backup off; a flow that needs it turns it on through Settings
+or `setSettings`. `HARNESS_MIGRATE_SEED=on` (used by `auto-backup-migrate`)
+instead seeds `autoBackup: true, autoBackupMigrated: false`, writes
+`notes/migrate-preboot.txt` before boot and seeds the token, so the scheduler
+must hold the catch-up until the renderer migrates.
 
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
@@ -100,7 +106,9 @@ real regression is a defect in the flow.
 | `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
 | `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
 | `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline, the health dot is not green and names the new count, and the attention control opens the file browser for that folder |
-| `auto-backup-setting` | turns auto-backup on in Settings, writes a file, then turns it off and writes another | the first write is uploaded by the timer with the right sha and an index entry; the second stays local for 15 s with no server version |
+| `auto-backup` | writes from the dashboard, in a subfolder, and after leaving the folder; rewrites a file during its upload; skips a file while a sibling uploads; clicks Backup during an auto run | every linked folder uploads without the folder open, a mid-run rewrite makes two versions, a skipped file stays local, and the manual click joins one scan and one version |
+| `auto-backup-off` | writes with auto-backup off for 15 s, then turns it on in Settings | no server version during the window, then one catch-up version with the right sha and size |
+| `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
 
 ### Failure injection
 
@@ -129,6 +137,7 @@ field that is present must match. Routes are `put-file-content`,
 |---|---|---|
 | `respond` | `status`, `error` | answers `status` with `{error}` and changes no state; on PUT it runs before `addVersion` |
 | `reset` | — | reads the whole body, then destroys the socket (the client sees a network error, not a response) |
+| `delay` | `ms` | writes `scenario.json.hit`, waits `ms` (capped at 30 s) after the body is read, then serves normally; used to hold an upload open while a flow rewrites the file. The hit file proves the server holds the request body |
 | `corrupt` | — | answers the download with the body's middle byte flipped |
 | `hideVersions` | `ids` | removes those ids from the `versions` array of `get-file`; `file.current` is untouched |
 
@@ -181,7 +190,16 @@ assert fires, revert. All of these are recorded here.
 | `empty-folder` | drop dir entries from the fake's scan batch | `smoke-empty-folder is not in the server dirs list` |
 | `folder-status` | derive the folder mark from the folder's own dir row only | `timed out waiting for: … .querySelector('.backup-status.done')` (the seeded `notes` dir row is not live until a backup) |
 | `missing-files` | make `folderHealthStatus` age-only (drop the `missingCount > 0` branch) | `health dot is green with 4 missing items` (the server folder still reports the deleted file) |
-| `auto-backup-setting` | make the toggle handler write `localStorage` only (drop `setSettings`) | `GET settings-on.txt answered 404` |
+| `auto-backup-off` | remove the `enabled` check from the scheduler's event and pump gates | `GET auto-off.txt answered 200 after 15 s with auto-backup off` |
+| `auto-backup` | make the scheduler's `onEvent` return before it debounces | `timed out waiting for 1 version(s) of auto-dash.txt` |
+| `auto-backup` | ignore the rerun flag when a run finishes | `timed out waiting for 2 version(s) of auto-rerun.txt` |
+| `auto-backup` | make `_skipSet` return an empty set | `skipped auto-skip.txt answered 200, expected 404` |
+| `auto-backup` | remove the engine's in-flight `_runs` dedupe | `manual Backup made 2 scanning runs, expected 1` |
+| `auto-backup-migrate` | force `held = true` in the scheduler's settings handler | `timed out waiting for the pre-boot file on the server` |
+| `main-scheduler` Jest | force `held = true` in the scheduler's settings handler | `S2: the migration hold queues the catch-up until the settings commit` — `Expected: 7` |
+| `main-scheduler` Jest | emit `watch_failed` on every failed watch retry | `S19: one watch_failed per failure streak, reset by a successful watch` — `Expected length: 1, Received length: 2` |
+| `auto-backup-migrate` | return from `migrateAutoBackup` when the legacy key is absent | `timed out waiting for the migrated, on setting` |
+| `auto-backup-setting` | make the toggle handler write `localStorage` only (drop `setSettings`) | `GET settings-on.txt answered 404` (flow removed in DR-2 slice 1b) |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 ## What the fake server holds

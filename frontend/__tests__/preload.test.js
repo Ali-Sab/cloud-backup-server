@@ -22,8 +22,6 @@ const INVOKE = [
   ['getFolderLinks', 'folders:links', 0],
   ['setSkipFile', 'folders:skip', 3],
   ['readDirectory', 'local:read-directory', 1],
-  ['watchDirectory', 'local:watch', 1],
-  ['unwatchDirectory', 'local:unwatch', 0],
   ['openFile', 'local:open', 2],
   ['readFilePreview', 'local:preview', 2],
   ['backupFolder', 'engine:backup-folder', 1],
@@ -32,13 +30,14 @@ const INVOKE = [
   ['restoreVersion', 'engine:restore', 1],
   ['localStatus', 'engine:local-status', 1],
   ['readServerPreview', 'engine:server-preview', 1],
+  ['getSchedulerState', 'scheduler:state', 0],
 ];
 
 const ON = [
   ['onAuthExpired', 'auth-expired', 'AUTH_EXPIRED'],
   ['onBackupProgress', 'backup-progress', 'BACKUP_PROGRESS'],
   ['onDirectoryChange', 'directory-changed', 'DIRECTORY_CHANGED'],
-  ['onDirectoryWatchFailed', 'directory-watch-failed', 'DIRECTORY_WATCH_FAILED'],
+  ['onSchedulerState', 'backup-scheduler-state', 'BACKUP_SCHEDULER_STATE'],
 ];
 
 /** Loads the preload on a fresh Electron mock. */
@@ -57,12 +56,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 27 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 26 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(27);
+    expect(names).toHaveLength(26);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name]) => name).sort());

@@ -5,11 +5,9 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { EventEmitter } = require('events');
 const {
   createLocalFiles, isOpenableName, MAX_LOCAL_PREVIEW_BYTES, MAX_LINKED_ENTRIES, OPENABLE_EXTENSIONS,
 } = require('../src/main/local-files');
-const { EVENTS } = require('../src/main/ipc');
 const { makeTmp, cleanupTmp, write, fsWith, fsError, onWindows } = require('./helpers/tmp');
 
 const sockets = [];
@@ -42,7 +40,6 @@ const run = async (fn) => fn();
 
 const CALLS = {
   readDirectory: (files, id) => files.readDirectory(id),
-  watch: (files, id) => files.watch(id),
   openFile: (files, id) => files.openFile(id, 'a.txt'),
   readPreview: (files, id) => files.readPreview(id, 'a.txt'),
 };
@@ -266,91 +263,6 @@ describe('readDirectory', () => {
     const forbidden = [path.join(fs.realpathSync(t.base), 'root', 'sub'), fs.realpathSync(t.outside)];
     expect(read.length).toBeGreaterThan(0);
     expect(read.filter((p) => forbidden.some((f) => p === f || p.startsWith(f + path.sep)))).toEqual([]);
-  });
-});
-
-describe('watch', () => {
-  function watching() {
-    const watchers = [];
-    const watch = jest.fn((root, options, listener) => {
-      const watcher = new EventEmitter();
-      watcher.close = jest.fn();
-      watchers.push({ root, options, listener, watcher });
-      return watcher;
-    });
-    const t = setup({ fs: { ...fs, watch } });
-    t.folders['8'] = { localPath: t.outside };
-    return { ...t, watch, watchers };
-  }
-
-  const changed = (id) => [EVENTS.DIRECTORY_CHANGED, { folderId: id }];
-
-  test('F3: watches the linked root and sends changes with the numeric ID', async () => {
-    const t = watching();
-    await run(() => t.files.watch(String(ID)));
-    expect(t.watch).toHaveBeenCalledTimes(1);
-    expect(t.watchers[0].root).toBe(t.root);
-    expect(t.watchers[0].options).toEqual({ persistent: false, recursive: true });
-    expect(t.send).not.toHaveBeenCalled();
-    t.watchers[0].listener('change', 'a.txt');
-    expect(t.send.mock.calls).toStrictEqual([changed(7)]);
-  });
-
-  test('F3: a new watch closes the old one, and the old one sends nothing', async () => {
-    const t = watching();
-    await run(() => t.files.watch(7));
-    await run(() => t.files.watch(8));
-    const [a, b] = t.watchers;
-    expect(a.watcher.close).toHaveBeenCalledTimes(1);
-    expect(b.watcher.close).not.toHaveBeenCalled();
-    a.listener('change', 'x');
-    a.watcher.emit('error', new Error('late'));
-    expect(t.send).not.toHaveBeenCalled();
-    b.listener('change', 'x');
-    expect(t.send.mock.calls).toStrictEqual([changed(8)]);
-    // The late error of the old watcher did not drop the new one.
-    t.files.unwatch();
-    expect(b.watcher.close).toHaveBeenCalled();
-  });
-
-  test('F3: unwatch closes, ignores errors, and nothing more is sent', async () => {
-    const t = watching();
-    expect(() => t.files.unwatch()).not.toThrow();
-    await run(() => t.files.watch(7));
-    t.watchers[0].watcher.close.mockImplementation(() => { throw new Error('closed'); });
-    expect(() => t.files.unwatch()).not.toThrow();
-    expect(t.watchers[0].watcher.close).toHaveBeenCalled();
-    t.watchers[0].listener('change', 'x');
-    expect(t.send).not.toHaveBeenCalled();
-  });
-
-  test('F3: unwatchFolder closes only the watcher of that folder', async () => {
-    const t = watching();
-    await run(() => t.files.watch(7));
-    t.files.unwatchFolder(8);
-    t.files.unwatchFolder('nope');
-    expect(t.watchers[0].watcher.close).not.toHaveBeenCalled();
-    t.files.unwatchFolder('7');
-    expect(t.watchers[0].watcher.close).toHaveBeenCalledTimes(1);
-  });
-
-  test('F3: a watch that throws gives watch_failed, with the old watcher closed', async () => {
-    const t = watching();
-    await run(() => t.files.watch(7));
-    t.watch.mockImplementationOnce(() => { throw fsError('ENOSPC'); });
-    await expect(run(() => t.files.watch(8))).rejects.toMatchObject(appError('watch_failed'));
-    expect(t.watchers[0].watcher.close).toHaveBeenCalled();
-  });
-
-  test('F3: a watcher error closes it and sends the failed event once', async () => {
-    const t = watching();
-    await run(() => t.files.watch(7));
-    const [{ watcher, listener }] = t.watchers;
-    watcher.emit('error', new Error('gone'));
-    expect(watcher.close).toHaveBeenCalled();
-    watcher.emit('error', new Error('again'));
-    listener('change', 'x');
-    expect(t.send.mock.calls).toStrictEqual([[EVENTS.DIRECTORY_WATCH_FAILED, { folderId: 7 }]]);
   });
 });
 

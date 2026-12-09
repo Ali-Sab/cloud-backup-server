@@ -79,13 +79,13 @@ function exitError(exited) {
 }
 
 /** Starts one harness. Resolves once the page is ready and its port is known. */
-async function startHarness(root, log) {
+async function startHarness(root, log, env = {}) {
   fs.mkdirSync(root, { recursive: true });
   const child = spawn('xvfb-run', ['-a', ELECTRON, RUN_JS], {
     cwd: path.resolve(__dirname, '..', '..', '..'),
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HARNESS_ROOT: root, HARNESS_DEBUG_PORT: '0' },
+    env: { ...process.env, ...env, HARNESS_ROOT: root, HARNESS_DEBUG_PORT: '0' },
   });
 
   let apiPort = null;
@@ -195,7 +195,7 @@ async function runFlow(flow) {
   let harness;
   let cdp;
   try {
-    harness = await startHarness(root, () => {});
+    harness = await startHarness(root, () => {}, flow.env || {});
     cdp = await connect(harness.debugBaseUrl);
     const t = new SmokeClient({
       root, cdp, apiBaseUrl: harness.apiBaseUrl,

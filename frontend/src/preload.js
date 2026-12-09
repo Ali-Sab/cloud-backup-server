@@ -31,8 +31,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFolderLinks: invoke('folders:links', 0),
   setSkipFile: invoke('folders:skip', 3),
   readDirectory: invoke('local:read-directory', 1),
-  watchDirectory: invoke('local:watch', 1),
-  unwatchDirectory: invoke('local:unwatch', 0),
   openFile: invoke('local:open', 2),
   readFilePreview: invoke('local:preview', 2),
   backupFolder: invoke('engine:backup-folder', 1),
@@ -41,9 +39,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restoreVersion: invoke('engine:restore', 1),
   localStatus: invoke('engine:local-status', 1),
   readServerPreview: invoke('engine:server-preview', 1),
+  getSchedulerState: invoke('scheduler:state', 0),
 
   onAuthExpired: on('auth-expired'),
   onBackupProgress: on('backup-progress'),
   onDirectoryChange: on('directory-changed'),
-  onDirectoryWatchFailed: on('directory-watch-failed'),
+  onSchedulerState: on('backup-scheduler-state'),
 });

@@ -10,6 +10,14 @@ const { startApp, isSamePage } = require('../src/main/app');
 const { CHANNELS } = require('../src/main/ipc');
 const { makeTmp, cleanupTmp, delay, deferred, waitFor } = require('./helpers/tmp');
 
+// The real scheduler, wrapped, so a test can see the instance app.js created
+// without changing how the app builds it.
+jest.mock('../src/main/scheduler', () => {
+  const actual = jest.requireActual('../src/main/scheduler');
+  return { ...actual, createScheduler: jest.fn((deps) => actual.createScheduler(deps)) };
+});
+const { createScheduler } = require('../src/main/scheduler');
+
 const SRC = path.join(__dirname, '../src');
 const PAGE = path.join(SRC, 'renderer', 'index.html');
 const SERVER = 'https://backup.example';
@@ -148,6 +156,12 @@ async function boot(options = {}, deps = {}) {
   const fake = fakeElectron(options);
   await startApp(fake.electron, deps);
   return fake;
+}
+
+/** The scheduler instance the last startApp() built. */
+function lastScheduler() {
+  const { results } = createScheduler.mock;
+  return results[results.length - 1].value;
 }
 
 const sent = (win) => win.webContents.send.mock.calls;
@@ -371,8 +385,10 @@ describe('wiring', () => {
     });
   });
 
-  test('W7: a 401 sends auth-expired and removes the token', async () => {
+  test('W7: a 401 sends auth-expired, removes the token and stops the scheduler', async () => {
     const fake = await boot({ config: config(), token: 'tok-1' });
+    const scheduler = lastScheduler();
+    jest.spyOn(scheduler, 'stop');
     fake.netAnswer = async () => new Response('{"error":"authentication required"}', { status: 401 });
     await expect(fake.invoke('apiRequest', folders)).resolves.toStrictEqual({
       ok: true, data: { status: 401, body: { error: 'authentication required' } },
@@ -381,12 +397,29 @@ describe('wiring', () => {
     expect(url).toBe(SERVER + '/backup/api/folders');
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer tok-1');
     expect(sent(fake.windows[0])).toEqual([['auth-expired', {}]]);
+    expect(scheduler.stop).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(path.join(fake.userData, 'token.bin'))).toBe(false);
     await expect(fake.invoke('apiRequest', folders))
       .resolves.toStrictEqual({ ok: false, error: { code: 'signed_out' } });
   });
 
-  test('W7: a failed auth check does not sign out', async () => {
+  test('before-quit stops the scheduler', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    const scheduler = lastScheduler();
+    jest.spyOn(scheduler, 'stop');
+    fake.electron.app.emit('before-quit');
+    expect(scheduler.stop).toHaveBeenCalledTimes(1);
+  });
+
+  test('sign-out stops the scheduler before it waits for the server', async () => {
+    const fake = await boot({ config: config(), token: 'tok-1' });
+    const scheduler = lastScheduler();
+    jest.spyOn(scheduler, 'stop');
+    await fake.invoke('signOut');
+    expect(scheduler.stop).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed auth check does not sign out', async () => {
     const fake = await boot({ config: config(), token: 'tok-1' });
     fake.netAnswer = async () => new Response('{"error":"auth_check_unavailable"}', { status: 503 });
     await expect(fake.invoke('apiRequest', folders)).resolves.toMatchObject({ ok: true, data: { status: 503 } });

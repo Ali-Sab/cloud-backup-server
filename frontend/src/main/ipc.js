@@ -23,8 +23,6 @@ const CHANNELS = Object.freeze({
   getFolderLinks: 'folders:links',
   setSkipFile: 'folders:skip',
   readDirectory: 'local:read-directory',
-  watchDirectory: 'local:watch',
-  unwatchDirectory: 'local:unwatch',
   openFile: 'local:open',
   readFilePreview: 'local:preview',
   backupFolder: 'engine:backup-folder',
@@ -34,13 +32,14 @@ const CHANNELS = Object.freeze({
   localStatus: 'engine:local-status',
   readServerPreview: 'engine:server-preview',
   setSettings: 'settings:set',
+  getSchedulerState: 'scheduler:state',
 });
 
 const EVENTS = Object.freeze({
   AUTH_EXPIRED: 'auth-expired',
   BACKUP_PROGRESS: 'backup-progress',
   DIRECTORY_CHANGED: 'directory-changed',
-  DIRECTORY_WATCH_FAILED: 'directory-watch-failed',
+  BACKUP_SCHEDULER_STATE: 'backup-scheduler-state',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -116,19 +115,19 @@ async function apiRequest(transport, arg) {
 }
 
 /** Returns {[channel]: async (...args) => data}. */
-function createHandlers({ appState, localFiles, engine, transport, dialog, getWindow }) {
+function createHandlers({ appState, localFiles, engine, scheduler, transport, dialog, getWindow }) {
   return {
     [CHANNELS.getAppState]: async () => appState.getState(),
 
     [CHANNELS.setServerUrl]: async (url) => {
       const result = await appState.setServerUrl(url);
-      if (result.changed) localFiles.unwatch();
+      if (result.changed) scheduler.stop();
       return result;
     },
 
     [CHANNELS.signIn]: async () => {
       const result = await appState.signIn();
-      if (result.linksCleared) localFiles.unwatch();
+      scheduler.start();
       return result;
     },
 
@@ -138,8 +137,8 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
     },
 
     [CHANNELS.signOut]: async () => {
-      // The watcher stops before the wait for the server, so no change is reported during sign-out.
-      localFiles.unwatch();
+      // The scheduler stops before the wait for the server, so no run starts during sign-out.
+      scheduler.stop();
       await appState.signOut();
       return {};
     },
@@ -158,12 +157,13 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
 
     [CHANNELS.linkFolder]: async (folderId, localPath) => {
       appState.linkFolder(folderId, localPath);
+      scheduler.refresh();
       return {};
     },
 
     [CHANNELS.unlinkFolder]: async (folderId) => {
       appState.unlinkFolder(folderId);
-      localFiles.unwatchFolder(folderId);
+      scheduler.removeFolder(folderId);
       return {};
     },
 
@@ -173,16 +173,6 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
       appState.setSkipped(folderId, relPath, skipped),
 
     [CHANNELS.readDirectory]: async (folderId) => localFiles.readDirectory(folderId),
-
-    [CHANNELS.watchDirectory]: async (folderId) => {
-      localFiles.watch(folderId);
-      return {};
-    },
-
-    [CHANNELS.unwatchDirectory]: async () => {
-      localFiles.unwatch();
-      return {};
-    },
 
     [CHANNELS.openFile]: async (folderId, relPath) => {
       await localFiles.openFile(folderId, relPath);
@@ -219,7 +209,13 @@ function createHandlers({ appState, localFiles, engine, transport, dialog, getWi
       return { buffer: result.buffer };
     },
 
-    [CHANNELS.setSettings]: async (arg) => appState.setSettings(plainArgument(arg)),
+    [CHANNELS.setSettings]: async (arg) => {
+      const result = appState.setSettings(plainArgument(arg));
+      scheduler.onSettingsSet();
+      return result;
+    },
+
+    [CHANNELS.getSchedulerState]: async () => scheduler.snapshot(),
   };
 }
 

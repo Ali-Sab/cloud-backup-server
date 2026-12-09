@@ -565,6 +565,21 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     const action = info
       ? applyScenario(readScenarioRules(scenarioFile), info, scenarioConsumed)
       : null;
+    // A delay lets a flow change the local file while the run is in flight.
+    // It is applied after the body is read and capped so a flow cannot hang.
+    if (action && action.type === 'delay') {
+      // A marker proves to the flow that the server holds the request body,
+      // so a rewrite cannot race the engine's per-file re-stat.
+      if (scenarioFile) {
+        try {
+          fs.writeFileSync(scenarioFile + '.hit', String(Date.now()));
+        } catch (err) {
+          // A missing marker only costs the flow its wait; the delay still applies.
+        }
+      }
+      const ms = Number.isInteger(action.ms) ? Math.min(Math.max(action.ms, 0), 30000) : 0;
+      if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+    }
     if (action && action.type === 'respond') {
       // A trusted file, but a bad status would throw in writeHead outside the
       // route try/catch, so treat it as no rule rather than crash the harness.

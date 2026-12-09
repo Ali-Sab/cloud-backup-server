@@ -198,6 +198,26 @@ describe('backupFolder', () => {
     expect(most).toBe(2);
   });
 
+  test('E15: cancelAll stops new uploads and ends the run as signed_out', async () => {
+    const h = harnessWith({ a: '1', b: '2', c: '3' });
+    const gate = deferred();
+    h.server.on('upload', async (call, next) => {
+      await gate.promise;
+      return next();
+    });
+    const pending = h.engine.backupFolder(ID);
+    // Both upload slots are held, so the third file has not started.
+    await waitFor(() => h.server.of('upload').length >= 2);
+    h.engine.cancelAll();
+    gate.resolve();
+    const summary = await pending;
+    expect(summary.state).toBe('signed_out');
+    expect(summary.complete).toBe(false);
+    // The third file was never started, and the run does not finish its scan.
+    expect(uploadPaths(h.server)).not.toContain('c');
+    expect(h.server.of('finish')).toHaveLength(0);
+  });
+
   test('E5: an empty root with present server files finishes incomplete, with a warning', async () => {
     const h = makeHarness();
     h.server.folderStats = { file_count: 3, missing_count: 0 };

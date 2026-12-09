@@ -4,10 +4,9 @@ const path = require('path');
 const { AppError } = require('./errors');
 const { toId } = require('./engine-common');
 const { confineStrict, isUploadablePath, isIgnoredName } = require('./paths');
-const { EVENTS } = require('./ipc');
 
 /**
- * Local folder access for the renderer: listing, watching, opening and previewing files.
+ * Local folder access for the renderer: listing, opening and previewing files.
  * The renderer never supplies a root path; every path is resolved from the saved folder link.
  */
 
@@ -32,10 +31,7 @@ function isOpenableName(name) {
 }
 
 // `fs` is the injected module; the default is used only at call time.
-function createLocalFiles({ getConfig, shell, send, fs = require('fs'), maxLinkedEntries = MAX_LINKED_ENTRIES }) {
-  // Only one folder is watched at a time.
-  let current = null;
-
+function createLocalFiles({ getConfig, shell, fs = require('fs'), maxLinkedEntries = MAX_LINKED_ENTRIES }) {
   function rootFor(folderId) {
     const id = toId(folderId);
     if (id === null) throw new AppError('invalid_argument');
@@ -159,46 +155,6 @@ function createLocalFiles({ getConfig, shell, send, fs = require('fs'), maxLinke
     return { entries, complete, errors };
   }
 
-  function closeWatch() {
-    if (!current) return;
-    const entry = current;
-    current = null;
-    try {
-      entry.watcher.close();
-    } catch (err) {
-      // Ignored: the watcher is already gone.
-    }
-  }
-
-  function unwatch() {
-    closeWatch();
-  }
-
-  function unwatchFolder(folderId) {
-    const id = toId(folderId);
-    if (current && id !== null && current.id === id) closeWatch();
-  }
-
-  function watch(folderId) {
-    const { id, root } = rootFor(folderId);
-    // The old watcher is closed first, so a late event from it sends nothing.
-    closeWatch();
-    const entry = { id, watcher: null };
-    try {
-      entry.watcher = fs.watch(root, { persistent: false, recursive: true }, () => {
-        if (current === entry) send(EVENTS.DIRECTORY_CHANGED, { folderId: id });
-      });
-    } catch (err) {
-      throw new AppError('watch_failed');
-    }
-    current = entry;
-    entry.watcher.on('error', () => {
-      if (current !== entry) return;
-      closeWatch();
-      send(EVENTS.DIRECTORY_WATCH_FAILED, { folderId: id });
-    });
-  }
-
   async function localFile(folderId, relPath) {
     const { root } = rootFor(folderId);
     if (!isUploadablePath(relPath)) throw new AppError('unsupported_path');
@@ -275,7 +231,7 @@ function createLocalFiles({ getConfig, shell, send, fs = require('fs'), maxLinke
     }
   }
 
-  return { readDirectory, watch, unwatch, unwatchFolder, openFile, readPreview };
+  return { readDirectory, openFile, readPreview };
 }
 
 module.exports = { createLocalFiles, isOpenableName, MAX_LOCAL_PREVIEW_BYTES, MAX_LINKED_ENTRIES, OPENABLE_EXTENSIONS };

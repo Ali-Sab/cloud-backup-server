@@ -24,6 +24,9 @@ const FILES = path.join(ROOT, 'files');
 const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
   ? 9222
   : Number(process.env.HARNESS_DEBUG_PORT);
+// Seeds a pre-migration config and a token before boot, so the scheduler must
+// hold the catch-up until the renderer reports the migrated value.
+const MIGRATE_SEED = process.env.HARNESS_MIGRATE_SEED === 'on';
 
 app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
 app.commandLine.appendSwitch('disable-gpu');
@@ -64,10 +67,21 @@ function seedConfig(port) {
     serverUrl: 'http://127.0.0.1:' + port,
     account: { id: ACCOUNT_ID, name: SUBJECT },
     folders: { 7: { localPath: FILES } },
-    autoBackup: false,
-    autoBackupMigrated: true,
+    autoBackup: MIGRATE_SEED ? true : false,
+    autoBackupMigrated: !MIGRATE_SEED,
     startAtLogin: false,
   }, null, 2));
+}
+
+/** The file the migration flow expects to be caught up after the hold releases. */
+const MIGRATE_FILE = 'notes/migrate-preboot.txt';
+const MIGRATE_TEXT = 'Written before boot, while auto-backup was held.\n';
+
+function seedMigrateFile() {
+  const abs = path.join(FILES, ...MIGRATE_FILE.split('/'));
+  if (fs.existsSync(abs)) return;
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, MIGRATE_TEXT);
 }
 
 // The fake server, assigned in main(). fakeSignIn looks it up at call time.
@@ -134,6 +148,7 @@ async function main() {
     throw new Error('debug port ' + DEBUG_PORT + ' is already in use');
   }
   seedFiles();
+  if (MIGRATE_SEED) seedMigrateFile();
 
   fake = createFakeServer({
     accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN,
@@ -168,7 +183,11 @@ async function main() {
   console.log('[harness] fake server on http://127.0.0.1:' + port);
   console.log('[harness] debug port ' + DEBUG_PORT + ', data in ' + ROOT);
 
-  await startApp(require('electron'), { startSignIn: fakeSignIn, hostname: () => DEVICE_NAME });
+  await startApp(require('electron'), {
+    startSignIn: fakeSignIn,
+    hostname: () => DEVICE_NAME,
+    seedToken: MIGRATE_SEED ? TOKEN : null,
+  });
 
   const win = BrowserWindow.getAllWindows()[0];
   if (!win) throw new Error('no window');

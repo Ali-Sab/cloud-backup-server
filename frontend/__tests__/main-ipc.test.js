@@ -126,11 +126,16 @@ function makeDeps() {
   };
   const localFiles = {
     readDirectory: jest.fn(async () => ({ entries: [], complete: true, errors: [] })),
-    watch: jest.fn(),
-    unwatch: jest.fn(),
-    unwatchFolder: jest.fn(),
     openFile: jest.fn(async () => {}),
     readPreview: jest.fn(async () => new ArrayBuffer(3)),
+  };
+  const scheduler = {
+    start: jest.fn(),
+    stop: jest.fn(),
+    refresh: jest.fn(),
+    removeFolder: jest.fn(),
+    onSettingsSet: jest.fn(),
+    snapshot: jest.fn(() => ({ started: true, held: false, enabled: true, running: [], queued: [], states: {} })),
   };
   const engine = {
     backupFolder: jest.fn(async () => ({ state: 'done' })),
@@ -148,7 +153,7 @@ function makeDeps() {
   const dialog = { showOpenDialog: jest.fn(async () => ({ canceled: false, filePaths: ['/picked'] })) };
   const win = { id: 'main window' };
   const getWindow = () => win;
-  return { appState, localFiles, engine, transport, dialog, getWindow, win };
+  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win };
 }
 
 /** Handlers, and the same handlers behind registerIpc with a trusted sender. */
@@ -318,6 +323,7 @@ describe('createHandlers', () => {
     await expect(t.invoke('setSettings', { autoBackup: false }))
       .resolves.toStrictEqual({ ok: true, data: {} });
     expect(t.appState.setSettings.mock.calls).toEqual([[{ autoBackup: false }]]);
+    expect(t.scheduler.onSettingsSet).toHaveBeenCalledTimes(1);
   });
 
   test.each([
@@ -371,52 +377,50 @@ describe('createHandlers', () => {
   test.each([
     [true, 1],
     [false, 0],
-  ])('N8: a server change with changed %s stops the watcher %d times', async (changed, times) => {
+  ])('N8: a server change with changed %s stops the scheduler %d times', async (changed, times) => {
     const t = setup();
     t.appState.setServerUrl.mockResolvedValue({ serverUrl: 'https://h', changed });
     await expect(t.call('setServerUrl', 'https://h/')).resolves.toEqual({ serverUrl: 'https://h', changed });
     expect(t.appState.setServerUrl).toHaveBeenCalledWith('https://h/');
-    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(times);
+    expect(t.scheduler.stop).toHaveBeenCalledTimes(times);
   });
 
-  test('a declined change keeps the watcher', async () => {
+  test('a declined change keeps the scheduler running', async () => {
     const t = setup();
     t.appState.setServerUrl.mockRejectedValue(new AppError('cancelled'));
     await expect(t.invoke('setServerUrl', 'https://other.example'))
       .resolves.toStrictEqual({ ok: false, error: { code: 'cancelled' } });
-    expect(t.localFiles.unwatch).not.toHaveBeenCalled();
+    expect(t.scheduler.stop).not.toHaveBeenCalled();
   });
 
-  test.each([
-    [true, 1],
-    [false, 0],
-  ])('N8: a sign-in with linksCleared %s stops the watcher %d times', async (linksCleared, times) => {
+  test('N8: a successful sign-in starts the scheduler', async () => {
     const t = setup();
-    t.appState.signIn.mockResolvedValue({ subject: 'user-1', linksCleared });
-    await expect(t.call('signIn')).resolves.toEqual({ subject: 'user-1', linksCleared });
-    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(times);
+    t.appState.signIn.mockResolvedValue({ subject: 'user-1', linksCleared: true });
+    await expect(t.call('signIn')).resolves.toEqual({ subject: 'user-1', linksCleared: true });
+    expect(t.scheduler.start).toHaveBeenCalledTimes(1);
   });
 
-  test('N8: sign out stops the watcher before it waits for the server', async () => {
+  test('N8: sign out stops the scheduler before it waits for the server', async () => {
     const t = setup();
     const gate = deferred();
     t.appState.signOut.mockReturnValue(gate.promise);
     let done = false;
     const pending = t.call('signOut').then(() => { done = true; });
     await delay(5);
-    expect(t.localFiles.unwatch).toHaveBeenCalledTimes(1);
+    expect(t.scheduler.stop).toHaveBeenCalledTimes(1);
     expect(t.appState.signOut).toHaveBeenCalledTimes(1);
     expect(done).toBe(false);
     gate.resolve();
     await pending;
   });
 
-  test('N8: unlink also stops the watcher of that folder', async () => {
+  test('N8: link refreshes the scheduler and unlink removes the folder', async () => {
     const t = setup();
+    await t.call('linkFolder', 7, '/picked');
+    expect(t.scheduler.refresh).toHaveBeenCalledTimes(1);
     await t.call('unlinkFolder', 7);
     expect(t.appState.unlinkFolder).toHaveBeenCalledWith(7);
-    expect(t.localFiles.unwatchFolder).toHaveBeenCalledWith(7);
-    expect(t.localFiles.unwatch).not.toHaveBeenCalled();
+    expect(t.scheduler.removeFolder).toHaveBeenCalledWith(7);
   });
 
   test.each([
@@ -424,8 +428,6 @@ describe('createHandlers', () => {
     ['cancelSignIn', [], 'appState', 'cancelSignIn', []],
     ['linkFolder', [7, '/picked'], 'appState', 'linkFolder', [7, '/picked']],
     ['readDirectory', [7], 'localFiles', 'readDirectory', [7]],
-    ['watchDirectory', [7], 'localFiles', 'watch', [7]],
-    ['unwatchDirectory', [], 'localFiles', 'unwatch', []],
     ['openFile', [7, 'a.txt'], 'localFiles', 'openFile', [7, 'a.txt']],
     ['readFilePreview', [7, 'a.txt'], 'localFiles', 'readPreview', [7, 'a.txt']],
     ['backupFolder', [7], 'engine', 'backupFolder', [7]],
@@ -448,8 +450,6 @@ describe('createHandlers', () => {
     ['signOut', [], {}],
     ['linkFolder', [7, '/picked'], {}],
     ['unlinkFolder', [7], {}],
-    ['watchDirectory', [7], {}],
-    ['unwatchDirectory', [], {}],
     ['openFile', [7, 'a.txt'], {}],
   ])('the IPC result of %s %j has its data', async (name, args, data) => {
     const t = setup();

@@ -252,6 +252,11 @@ class SmokeClient {
     return this.eval('window.electronAPI.getAppState()');
   }
 
+  /** The raw ipc envelope from window.electronAPI.getSchedulerState(). */
+  async getSchedulerState() {
+    return this.eval('window.electronAPI.getSchedulerState()');
+  }
+
   /**
    * Node-side poll: calls `check` every 200 ms until it returns a truthy value.
    * Use it when the state is not in the page (server or disk).
@@ -303,11 +308,19 @@ class SmokeClient {
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ rules }));
     fs.renameSync(tmp, file);
+    // A new scenario starts without the old hit marker.
+    fs.rmSync(file + '.hit', { force: true });
+  }
+
+  /** True once the fake server applied a rule (for a delay, the body was read). */
+  scenarioHit() {
+    return fs.existsSync(path.join(this.root, 'scenario.json.hit'));
   }
 
   /** Drops the scenario file, so the fake server serves normally again. */
   clearScenario() {
     fs.rmSync(path.join(this.root, 'scenario.json'), { force: true });
+    fs.rmSync(path.join(this.root, 'scenario.json.hit'), { force: true });
   }
 
   /** Creates <root>/files/<relPath> as a directory (and any parents). */

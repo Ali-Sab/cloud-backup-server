@@ -2,10 +2,9 @@
  * File browser UI — the open folder, its backup statuses and its versions.
  *
  * Depends on:
- *   window.electronAPI  (readDirectory, watchDirectory, unwatchDirectory,
- *                        getAppState, onDirectoryChange, onBackupProgress, openFile,
- *                        readFilePreview, readServerPreview, restoreVersion,
- *                        moveToCloudOnly, backupFolder, localStatus, setSkipFile)
+ *   window.electronAPI  (readDirectory, getAppState, onDirectoryChange, onBackupProgress,
+ *                        onSchedulerState, openFile, readFilePreview, readServerPreview,
+ *                        restoreVersion, moveToCloudOnly, backupFolder, localStatus, setSkipFile)
  *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
  *   window.Dashboard    (show)
  *   window.UI           (toast)
@@ -311,7 +310,7 @@ if (typeof module !== 'undefined') {
 
   const electronAPI = window.electronAPI;
 
-  const WATCH_FAILED_TEXT = 'Live folder watching is not supported on this system — auto-backup disabled';
+  const WATCH_FAILED_TEXT = 'Watching one folder failed and will be retried — other folders keep backing up';
   const INCOMPLETE_TEXT = 'Some items could not be read. The list may be incomplete.';
   const FOLDER_IN_BIN_TEXT =
     'This folder is in the server bin. Restore it on the web page, or stop backing it up here.';
@@ -358,11 +357,6 @@ if (typeof module !== 'undefined') {
   // A backup run is in flight for the open folder.
   let _backupInFlight = false;
 
-  // Auto-backup debounce timers, keyed by folderId — a pending retry for one
-  // folder must not be cleared by a schedule or cancel for another folder.
-  const _autoBackupTimers = new Map();
-  const AUTO_BACKUP_DEBOUNCE_MS = 5000;
-
   // One save can raise a burst of fs.watch events; coalesce their status reload.
   let _statusReloadTimer = null;
   const STATUS_RELOAD_DEBOUNCE_MS = 150;
@@ -382,59 +376,30 @@ if (typeof module !== 'undefined') {
     }, STATUS_RELOAD_DEBOUNCE_MS);
   }
 
-  async function autoBackupEnabled() {
-    try {
-      const state = await electronAPI.getAppState();
-      return !!(state && state.ok && state.data && state.data.autoBackup === true);
-    } catch {
-      return false;
-    }
-  }
-
-  function cancelAutoBackup(folderIdOverride) {
-    const folderId = folderIdOverride != null ? folderIdOverride : currentFolderId;
-    if (folderId == null) return;
-    const timer = _autoBackupTimers.get(folderId);
-    if (timer) {
-      clearTimeout(timer);
-      _autoBackupTimers.delete(folderId);
-    }
-  }
-
-  async function scheduleAutoBackup(folderIdOverride) {
-    // Bind the retry to this folder: the timer must not back up whatever folder is open later.
-    const folderId = folderIdOverride != null ? folderIdOverride : currentFolderId;
-    if (!folderId) return;
-    // Cancel before the async setting read, so a pending retry cannot fire while we wait.
-    cancelAutoBackup(folderId);
-    if (!await autoBackupEnabled()) return;
-    _autoBackupTimers.set(folderId, setTimeout(function () {
-      _autoBackupTimers.delete(folderId);
-      const btn = document.getElementById('backup-now-btn');
-      if (btn && !btn.disabled) {
-        backupNow({ auto: true, folderId }).catch(function (err) {
-          console.warn('[Files] Auto-backup failed:', err);
-          window.UI.toast('Auto-backup failed', 'error');
-        });
+  // The main-process scheduler watches every linked folder. Its terminal
+  // states refresh the open folder's statuses; a watch failure is surfaced once.
+  if (typeof electronAPI.onSchedulerState === 'function') {
+    electronAPI.onSchedulerState(function (record) {
+      if (!record) return;
+      if (record.state === 'watch_failed') {
+        window.UI.toast(WATCH_FAILED_TEXT, 'error');
+        return;
       }
-    }, AUTO_BACKUP_DEBOUNCE_MS));
+      if (record.folderId !== currentFolderId) return;
+      if (record.state === 'done' || record.state === 'error' || record.state === 'paused') {
+        scheduleStatusReload();
+      }
+    });
   }
 
-  // Register the live-watch listeners once at module startup.
+  // Register the live-watch listener once at module startup.
   electronAPI.onDirectoryChange(function (data) {
     if (!currentFolderId || !data || data.folderId !== currentFolderId) return;
     refreshDirectory();
     // A local edit changes the file status too. One save can send many watch
     // events, so coalesce the status reload instead of calling the engine each time.
     scheduleStatusReload();
-    scheduleAutoBackup();
   });
-
-  if (typeof electronAPI.onDirectoryWatchFailed === 'function') {
-    electronAPI.onDirectoryWatchFailed(function () {
-      window.UI.toast(WATCH_FAILED_TEXT, 'error');
-    });
-  }
 
   if (typeof electronAPI.onBackupProgress === 'function') {
     electronAPI.onBackupProgress(function (event) {
@@ -470,8 +435,7 @@ if (typeof module !== 'undefined') {
   // ---- Public interface ---------------------------------------------------
 
   async function show(folderId, folderPath, folderName) {
-    // A pending retry for this folder must not survive a fresh view of it.
-    cancelAutoBackup(folderId);
+    // A pending status reload for the previous folder must not paint over this one.
     cancelStatusReload();
     currentFolderId = folderId;
     currentPath = folderPath;
@@ -509,21 +473,11 @@ if (typeof module !== 'undefined') {
     };
     document.addEventListener('keydown', _keyHandler);
 
-    try {
-      const wr = await electronAPI.watchDirectory(folderId);
-      if (wr && !wr.ok && wr.error && wr.error.code === 'watch_failed') {
-        window.UI.toast(WATCH_FAILED_TEXT, 'error');
-      }
-    } catch {
-      // Live watching not supported on this platform — the folder still loads below.
-    }
-
     const listed = await refreshDirectory();
     if (listed) loadBackupStatuses();
   }
 
   function hide() {
-    cancelAutoBackup();
     cancelStatusReload();
     if (_keyHandler) {
       document.removeEventListener('keydown', _keyHandler);
@@ -550,7 +504,6 @@ if (typeof module !== 'undefined') {
     closeMetadataModal();
     closePreviewModal();
     closeCompareModal();
-    try { electronAPI.unwatchDirectory(); } catch { /* The window may be closing. */ }
   }
 
   // ---- Scaffold -----------------------------------------------------------
@@ -772,16 +725,13 @@ if (typeof module !== 'undefined') {
 
   // ---- Backup -------------------------------------------------------------
 
-  async function backupNow(opts) {
-    // An auto-backup timer passes the folder it was scheduled for; a manual run uses the open one.
-    const folderId = (opts && opts.folderId) || currentFolderId;
+  async function backupNow() {
+    const folderId = currentFolderId;
     if (!folderId) return;
 
-    // An auto-backup for a folder that is no longer open must not touch the open folder's UI.
-    const visible = folderId === currentFolderId;
-    const btn = visible ? document.getElementById('backup-now-btn') : null;
+    const btn = document.getElementById('backup-now-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Backing up…'; }
-    if (visible) _backupInFlight = true;
+    _backupInFlight = true;
 
     let r;
     try {
@@ -805,7 +755,6 @@ if (typeof module !== 'undefined') {
     }
 
     const data = r.data || {};
-    const auto = Boolean(opts && opts.auto);
 
     if (data.state === 'signed_out') {
       window.Auth.checkSession();
@@ -830,7 +779,7 @@ if (typeof module !== 'undefined') {
     const t = engineSummaryToast(data);
 
     if (data.state === 'done') {
-      if (t && (!auto || t.type !== 'success')) window.UI.toast(t.message, t.type);
+      if (t) window.UI.toast(t.message, t.type);
       if ((data.errors || []).some(function (e) { return e.code === 'upload_507'; })) {
         window.UI.toast('Server storage is full. Empty the bin to free space.', 'error');
       }
@@ -1800,10 +1749,8 @@ if (typeof module !== 'undefined') {
     const visible = currentFolderId === folderId;
     if (result.uploaded !== false) {
       if (visible) uploadStatus.set(entry.relativePath, 'done');
-    } else {
-      // The timer is bound to the restored folder, so it is safe after a folder switch.
-      scheduleAutoBackup(folderId);
     }
+    // A local restore raises a watcher event; the main scheduler uploads the retry.
     if (visible) {
       renderView();
       reloadVersionList(ul, entry);

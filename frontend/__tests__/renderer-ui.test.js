@@ -60,7 +60,7 @@ const http = (status, body = null) => ok({ status, body });
 const METHODS = [
   'cancelSignIn', 'signOut', 'selectDirectory', 'linkFolder', 'unlinkFolder', 'getFolderLinks', 'setSkipFile',
   'setSettings',
-  'readDirectory', 'watchDirectory', 'unwatchDirectory', 'openFile', 'readFilePreview', 'backupFolder',
+  'readDirectory', 'openFile', 'readFilePreview', 'backupFolder',
   'backupFile', 'moveToCloudOnly', 'restoreVersion', 'localStatus', 'readServerPreview',
 ];
 
@@ -143,7 +143,7 @@ function load(state = {}, storage = {}, options = {}) {
   env.progress = [];
   bridge.onBackupProgress = jest.fn((cb) => { env.progress.push(cb); return () => {}; });
   bridge.onDirectoryChange = jest.fn((cb) => { env.dirChange = cb; return () => {}; });
-  bridge.onDirectoryWatchFailed = jest.fn((cb) => { env.watchFailed = cb; return () => {}; });
+  bridge.onSchedulerState = jest.fn((cb) => { env.schedulerState = cb; return () => {}; });
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
@@ -861,9 +861,9 @@ describe('settings', () => {
     }
   });
 
-  test('the auto-backup hint says it applies to the open folder', async () => {
+  test('the auto-backup hint says it applies to every linked folder', async () => {
     await openSettings();
-    expect(settingsText()).toContain('in the open folder');
+    expect(settingsText()).toContain('in every linked folder');
   });
 
   test('the auto-backup toggle comes from getAppState', async () => {
@@ -1252,7 +1252,6 @@ describe('dashboard on the engine', () => {
 
     await click(control);
     expect(isHidden('file-browser')).toBe(false);
-    expect(env.bridge.watchDirectory).toHaveBeenCalledWith(1);
   });
 
   test('D2b: one missing item uses the singular wording', async () => {
@@ -1871,178 +1870,61 @@ describe('file browser on the engine', () => {
     return badge.closest('li');
   }
 
-  test('F8b: uploaded:false shows the pending text, keeps the row not done and schedules auto-backup', async () => {
+  test('F8b: uploaded:false shows the pending text and keeps the row not done', async () => {
     const env = load({});
     const row = await restoreRow(env, 2,
       { status: 'restored', preserved: false, uploaded: false }, 'outdated');
     // A later status report must not mask the row's state: keep it failing so only the
     // restore's own update can change what the row shows.
     env.bridge.localStatus.mockRejectedValue(new Error('status unavailable'));
-    const backupsBefore = env.bridge.backupFolder.mock.calls.length;
 
-    jest.useFakeTimers();
-    try {
-      btnIn(row, 'Restore').click();
-      await flushTimers();
+    btnIn(row, 'Restore').click();
+    await flushTimers();
 
-      const toast = env.toast.mock.calls.find((c) => c[0]
-        === 'Restored v2. It is not backed up yet — the next backup will retry.');
-      expect(toast).toBeTruthy();
-      expect(toast[1]).toBe('info');
-      expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
-        .toBe('Local file has changed — backup outdated');
-      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
-
-      await flushTimers(5000);
-      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore + 1);
-      expect(env.bridge.backupFolder.mock.calls[env.bridge.backupFolder.mock.calls.length - 1][0])
-        .toBe(1);
-    } finally {
-      jest.useRealTimers();
-    }
+    const toast = env.toast.mock.calls.find((c) => c[0]
+      === 'Restored v2. It is not backed up yet — the next backup will retry.');
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('info');
+    expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
+      .toBe('Local file has changed — backup outdated');
+    expect(env.bridge.backupFolder).not.toHaveBeenCalled();
   });
 
-  test('F8b: a current target shows success, marks the row done and schedules no auto-backup', async () => {
+  test('F8b: a current target shows success and marks the row done', async () => {
     const env = load({});
     const row = await restoreRow(env, 2,
       { status: 'restored', preserved: false, uploaded: true });
     const backupsBefore = env.bridge.backupFolder.mock.calls.length;
 
-    jest.useFakeTimers();
-    try {
-      btnIn(row, 'Restore').click();
-      await flushTimers();
+    btnIn(row, 'Restore').click();
+    await flushTimers();
 
-      const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
-      expect(toast).toBeTruthy();
-      expect(toast[1]).toBe('success');
-      expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
-        .toBe('Backed up');
-
-      await flushTimers(5000);
-      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
-    } finally {
-      jest.useRealTimers();
-    }
+    const toast = env.toast.mock.calls.find((c) => c[0] === 'Restored v2');
+    expect(toast).toBeTruthy();
+    expect(toast[1]).toBe('success');
+    expect(rowFor('a.txt').querySelector('.backup-status').getAttribute('aria-label'))
+      .toBe('Backed up');
+    expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
   });
 
-  test('F8b: after a folder switch, the retry backs up the folder the restore started in', async () => {
-    const env = load({});
-    const row = await restoreRow(env, 2,
-      { status: 'restored', preserved: false, uploaded: false }, 'outdated');
-    const backupsBefore = env.bridge.backupFolder.mock.calls.length;
-    const gate = deferred();
-    env.bridge.restoreVersion.mockImplementation(() => gate.promise);
-
-    jest.useFakeTimers();
-    try {
-      btnIn(row, 'Restore').click();
-      await flushTimers();
-      // The restore is still in flight when the user opens another folder.
-      await window.Files.show(2, '/b');
-      await flushTimers();
-
-      gate.resolve(ok({ status: 'restored', preserved: false, uploaded: false }));
-      await flushTimers();
-
-      const toast = env.toast.mock.calls.find((c) => c[0]
-        === 'Restored v2. It is not backed up yet — the next backup will retry.');
-      expect(toast).toBeTruthy();
-      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore);
-
-      await flushTimers(5000);
-      expect(env.bridge.backupFolder.mock.calls.length).toBe(backupsBefore + 1);
-      // The retry is bound to folder 1, not to the folder now on screen.
-      expect(env.bridge.backupFolder.mock.calls[env.bridge.backupFolder.mock.calls.length - 1][0])
-        .toBe(1);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('F8c: auto-backup timers for two folders coexist, and show/hide cancel only their own', async () => {
+  test('the scheduler listener toasts watch_failed and reloads on a terminal for the open folder', async () => {
     const env = load({});
     await openFiles(env, 1, '/a');
-    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary()));
-    const ids = () => env.bridge.backupFolder.mock.calls.map((c) => c[0]);
+    env.bridge.localStatus.mockClear();
 
-    jest.useFakeTimers();
-    try {
-      // A watcher schedule for folder 1 must survive opening folder 2 (show cancels folder 2 only).
-      env.dirChange({ folderId: 1 });
-      await flushTimers();
-      await window.Files.show(2, '/b');
-      await flushTimers();
-      env.dirChange({ folderId: 2 });
-      await flushTimers();
-      expect(env.bridge.backupFolder).not.toHaveBeenCalled();
+    env.schedulerState({ folderId: 1, state: 'watch_failed' });
+    expect(env.toast.mock.calls).toContainEqual([
+      'Watching one folder failed and will be retried — other folders keep backing up', 'error',
+    ]);
 
-      await flushTimers(5000);
-      expect(ids()).toEqual([1, 2]);
-      expect(env.bridge.backupFolder).toHaveBeenCalledTimes(2);
+    // A terminal for another folder must not reload the open one.
+    env.schedulerState({ folderId: 2, state: 'done' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(env.bridge.localStatus).not.toHaveBeenCalled();
 
-      // show(2) while both are pending cancels only folder 2's timer.
-      env.bridge.backupFolder.mockClear();
-      await window.Files.show(1, '/a');
-      await flushTimers();
-      env.dirChange({ folderId: 1 });
-      await flushTimers();
-      await window.Files.show(2, '/b');
-      await flushTimers();
-      env.dirChange({ folderId: 2 });
-      await flushTimers();
-      await window.Files.show(2, '/b');
-      await flushTimers();
-      await flushTimers(5000);
-      expect(ids()).toEqual([1]);
-
-      // hide() cancels only the open folder's timer (2), so folder 1's timer stays pending.
-      env.bridge.backupFolder.mockClear();
-      await window.Files.show(1, '/a');
-      await flushTimers();
-      env.dirChange({ folderId: 1 });
-      await flushTimers();
-      await window.Files.show(2, '/b');
-      await flushTimers();
-      env.dirChange({ folderId: 2 });
-      await flushTimers();
-      // The status reload is debounced, so let it fire before counting the two auto timers.
-      await flushTimers(150);
-      expect(jest.getTimerCount()).toBe(2);
-      window.Files.hide();
-      await flushTimers();
-      expect(jest.getTimerCount()).toBe(1);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('F8d: autoBackup false arms no timer and a failed getAppState fails closed', async () => {
-    const off = load({ autoBackup: false });
-    await openFiles(off, 1, '/a');
-    jest.useFakeTimers();
-    try {
-      off.dirChange({ folderId: 1 });
-      await flushTimers();
-      await flushTimers(5000);
-      expect(off.bridge.backupFolder).not.toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
-
-    // An unreadable setting must not arm a backup timer.
-    const broken = load({ autoBackup: true });
-    await openFiles(broken, 1, '/a');
-    broken.bridge.getAppState.mockRejectedValue(new Error('state unavailable'));
-    jest.useFakeTimers();
-    try {
-      broken.dirChange({ folderId: 1 });
-      await flushTimers();
-      await flushTimers(5000);
-      expect(broken.bridge.backupFolder).not.toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(env.bridge.localStatus).toHaveBeenCalledWith(1);
   });
 
   test('F9: a local preview uses readFilePreview and creates no frame', async () => {

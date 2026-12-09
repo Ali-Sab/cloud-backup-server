@@ -39,7 +39,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 
 - `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width. It throws on a regression.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
-- `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button: the SVG must be square, 14/16/20 px, non-zero and centred in its button. Catches an icon that is present in the DOM but squeezed to nothing by padding.
+- `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
 ## Smoke suite
 
@@ -122,6 +122,7 @@ real regression is a defect in the flow.
 | `large-file` | a 5 MiB deterministic file is backed up (180 s budget) | one version with the exact size and sha; a dropped chunk fails the fake's checksum |
 | `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
 | `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
+| `file-status-words` | opens Documents, writes `smoke-status.txt`, expands `notes` through its real tree toggle, edits `notes/todo.md`, skips the new file through the context menu, backs up | every per-file state reads as a full, unclipped word beside its mark (`Backed up` / `Not backed up` / `Out of date` / `Skipped` / `Cloud only`, folders included), the not-backed-up mark clears 3:1, the `Not backed up` and `Out of date` words and the now-unfaded skipped word clear 4.5:1, the cloud-only name keeps full text colour, the status slot is a span not a button, the details button rests readable, and a skipped file never reaches the server |
 | `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline, the health dot is not green and names the new count, and the attention control opens the file browser for that folder |
 | `auto-backup` | writes from the dashboard, in a subfolder, and after leaving the folder; rewrites a file during its upload; skips a file while a sibling uploads; clicks Backup during an auto run | every linked folder uploads without the folder open, a mid-run rewrite makes two versions, a skipped file stays local, and the manual click joins one scan and one version |
 | `auto-backup-off` | writes with auto-backup off for 15 s, then turns it on in Settings | no server version during the window, then one catch-up version with the right sha and size |
@@ -231,6 +232,20 @@ assert fires, revert. All of these are recorded here.
 | `large-file` | drop the first PUT chunk in the fake's `readBody` | `timed out waiting for: (Array.from(document.querySelectorAll('#file-list li.file-item')).find(…).querySelector('.backup-status.done')` |
 | `empty-folder` | drop dir entries from the fake's scan batch | `smoke-empty-folder is not in the server dirs list` |
 | `folder-status` | derive the folder mark from the folder's own dir row only | `timed out waiting for: … .querySelector('.backup-status.done')` (the seeded `notes` dir row is not live until a backup) |
+| `file-status-words` | revert `.backup-status.local-only` to `var(--color-border)` | `not-backed-up mark contrast is 1.47:1, expected at least 3:1` (the harness runs the light theme; dark reads 1.31:1) |
+| `file-status-words` | restore the cloud-only name dimming (`opacity: 0.6`, `.file-name` back in the selector) | `timed out waiting for: … getComputedStyle(a).color === getComputedStyle(b).color` |
+| `file-status-words` | drop `buildStatusText` from the row builders | `timed out waiting for: … el.textContent !== "Backed up" …` (`waitRowStatusText`) |
+| `file-status-words` | set `STATUS_VIEWS.outdated.text` to `''` | `timed out waiting for: … el.textContent !== "Out of date" …` |
+| `file-status-words` | build the slot as `make('button', …, { type: 'button', tabindex: '-1' })` again | `status slot is a BUTTON, expected SPAN` |
+| `file-status-words` | restore `opacity: 0.35` on `.file-info-btn` | `details button at rest contrast is 1.67:1, expected at least 3:1` |
+| `file-status-words` | drop the `aria-label` from `buildStatusSlot` | `timed out waiting for: … .querySelector('.backup-status[aria-label="Backed up"]')` (Jest `expectStatusMark` also fails) |
+| `file-status-words` | make the engine's `_skipSet` return an empty set | `timed out waiting for: … classList.contains("skipped-file")` — the engine also reports no skipped path, so the row never turns skipped. The upload-side skip is guarded separately: see the next row. |
+| `file-status-words` | make the fake server answer 200 to `get-file` for a path it does not hold | `GET smoke-status.txt answered 200, expected 404 (skipped)` |
+| `file-status-words` | make the `notes` tree toggle listener a no-op | `timed out waiting for: … !row.closest('.tree-children.hidden')` |
+| `file-status-words` | shrink the `.file-actions` first track to `40px` (clips the word) | `timed out waiting for: … el.scrollWidth <= el.clientWidth + 1` (the clip check rejects the cut word) |
+| `file-status-words` | restore `.file-item.skipped-file { opacity: 0.45 }` | `skipped word contrast is 1.96:1, expected at least 4.5:1` (Jest `F2c` also fails: `Expected pattern: not /\.file-item\.skipped-file\s*\{[^}]*opacity/`) |
+| `file-status-words` | remove `.file-status-text.local-only { color: var(--color-text) }` | Jest `F2c`: `Expected pattern: /\.file-status-text\.local-only\s*\{[^}]*color:\s*var\(--color-text\)/` |
+| `file-status-words` | set `.file-status-text.outdated` to `var(--color-muted)` | Jest `F2c`: `Expected pattern: /\.file-status-text\.outdated\s*\{[^}]*color:\s*var\(--color-warning\)/` (the flow's contrast still passes: muted is darker than warning) |
 | `missing-files` | make `folderHealthStatus` age-only (drop the `missingCount > 0` branch) | `health dot is green with 4 missing items` (the server folder still reports the deleted file) |
 | `auto-backup-off` | remove the `enabled` check from the scheduler's event and pump gates | `GET auto-off.txt answered 200 after 15 s with auto-backup off` |
 | `auto-backup` | make the scheduler's `onEvent` return before it debounces | `timed out waiting for 1 version(s) of auto-dash.txt` |

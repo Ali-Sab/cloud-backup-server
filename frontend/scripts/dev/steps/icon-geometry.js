@@ -19,7 +19,7 @@ module.exports = [
   { eval: `(() => {
       const iconProblems = ${iconProblems.toString()};
       const allowed = ${JSON.stringify(ICON_SIZES)};
-      const buttons = Array.from(document.querySelectorAll('.file-actions button'))
+      const buttons = Array.from(document.querySelectorAll('.file-actions button, .file-actions .icon-slot'))
         .filter((b) => b.getBoundingClientRect().width > 0);
       if (!buttons.length) throw new Error('no visible file-row buttons');
 

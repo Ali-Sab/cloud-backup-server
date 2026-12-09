@@ -520,19 +520,22 @@ input.input-error:focus {
 .file-item .file-indent { width: 16px; }
 .file-actions {
   display: grid;
-  grid-template-columns: 38px 38px 24px 24px;
+  /* Fixed first track: a content-sized track would vary per row and the
+     marks would stop aligning across rows. */
+  grid-template-columns: 96px 38px 38px 24px 24px;
   gap: 10px;
   align-items: center;
   justify-items: center;
 }
 /* Fixed slots keep the status marks in one column across files, folders
    and cloud-only rows, and the details and preview buttons in line. */
+.file-actions .file-status-text { grid-column: 1; justify-self: end; }
 .file-actions .icon-slot,
-.file-actions .cloud-download-btn { grid-column: 1; }
+.file-actions .cloud-download-btn { grid-column: 2; }
 .file-actions .cloud-archive-btn,
-.file-actions .cloud-delete-btn { grid-column: 2; }
-.file-actions .file-info-btn { grid-column: 3; }
-.file-actions .file-preview-btn { grid-column: 4; }
+.file-actions .cloud-delete-btn { grid-column: 3; }
+.file-actions .file-info-btn { grid-column: 4; }
+.file-actions .file-preview-btn { grid-column: 5; }
 .file-item .file-name { color: var(--color-text); }
 .file-item .file-meta { color: var(--color-muted); font-size: 0.8rem; white-space: nowrap; }
 .file-item.is-dir .file-name { color: var(--color-primary); font-weight: 500; }
@@ -553,6 +556,22 @@ input.input-error:focus {
   .file-item > .file-actions { grid-area: 3 / 1 / 4 / 4; justify-self: end; }
 }
 
+/* The worded status beside the mark. The words differ, so colour is never the
+   only cue; exceptions get their own colour, the rest stay muted (5.23:1 dark,
+   5.98:1 light). The mark keeps the semantic colour. */
+.file-status-text {
+  font-size: 0.8rem;
+  color: var(--color-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+/* Exception states outrank all-good: full text for not-backed-up, warning for
+   out of date (5.02:1 light). */
+.file-status-text.local-only { color: var(--color-text); }
+.file-status-text.outdated { color: var(--color-warning); }
+
 .backup-status {
   /* These size the text glyph fallback, not the SVG (which carries its own 16 px). */
   font-size: 0.8rem;
@@ -561,12 +580,12 @@ input.input-error:focus {
 .backup-status.done       { color: var(--color-success); }
 .backup-status.outdated   { color: var(--color-warning); }
 .backup-status.error      { color: var(--color-error); }
-.backup-status.local-only { color: var(--color-border); }
+.backup-status.local-only { color: var(--color-muted); }
 
-/* Cloud-only files: exist in the cloud but not locally */
+/* Cloud-only files: the icon and the size stay secondary; the name keeps
+   full text colour — the row is still actionable. */
 .file-item.cloud-only .file-icon,
-.file-item.cloud-only .file-name,
-.file-item.cloud-only .file-meta { color: var(--color-muted); opacity: 0.6; }
+.file-item.cloud-only .file-meta { color: var(--color-muted); }
 
 /* Invisible spacer that matches .cloud-download-btn's box dimensions.
    Wraps status icons so all rows stay the same height. */
@@ -577,19 +596,15 @@ input.input-error:focus {
   align-items: center;
   justify-content: center;
   background: transparent;
-  border: 1px solid var(--color-border);
   border-radius: 4px;
   width: 32px;
   height: 24px;
   margin-left: auto;
 }
 
-.icon-slot {
-  cursor: default;
-  pointer-events: none;
-}
-
+/* Only real buttons keep a border — the status slot is a status, not a control. */
 .cloud-download-btn {
+  border: 1px solid var(--color-border);
   color: var(--color-primary);
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
@@ -1103,8 +1118,10 @@ button[type="button"].folder-attention:hover {
 }
 .link-folder-btn:hover { background: rgba(79, 142, 247, 0.12); }
 
-/* ---- File info button (#9 — always visible at low opacity) ---- */
-.file-info-btn {
+/* ---- File info button (#9 — readable at rest; hover and focus highlight) ---- */
+/* These selectors tie the global button[type="button"] rule on specificity
+   and win by source order: keep this block below it. */
+.file-actions button.file-info-btn {
   flex-shrink: 0;
   background: transparent;
   border: 1px solid transparent;
@@ -1116,12 +1133,14 @@ button[type="button"].folder-attention:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.35;
-  transition: opacity 0.15s, border-color 0.15s, color 0.15s;
+  transition: border-color 0.15s, color 0.15s;
   padding: 0;
 }
-.file-item:hover .file-info-btn { opacity: 0.6; }
-.file-info-btn:hover { opacity: 1 !important; border-color: var(--color-border); color: var(--color-primary); }
+.file-actions button.file-info-btn:hover,
+.file-actions .file-info-btn:focus-visible {
+  border-color: var(--color-border);
+  color: var(--color-primary);
+}
 
 .file-preview-btn {
   flex-shrink: 0;
@@ -1625,8 +1644,8 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 .context-menu-item--danger { color: var(--color-error); }
 .context-menu-item--danger:hover { background: rgba(248, 113, 113, 0.12); }
 
-/* Skipped files styling */
-.file-item.skipped-file { opacity: 0.45; }
+/* Skipped files styling: the name is struck through, the row keeps full
+   contrast (the word and muted meta carry the de-emphasis). */
 .file-item.skipped-file .file-name { text-decoration: line-through; }
 
 /* ---- Header nav icon buttons ---- */

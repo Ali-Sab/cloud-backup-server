@@ -289,6 +289,22 @@ class SmokeClient {
     await this.wait(`(${this.rowJs(name)}) && (${this.rowJs(name)}).querySelector('.backup-status.${statusCls}')`, timeoutMs);
   }
 
+  /** Waits for the row's status word (.file-status-text) to read exactly
+   *  `text`, visible and unclipped. Nested rows live in a sibling
+   *  ul.tree-children, not inside the row li, so querySelector finds the
+   *  row's own word. A hidden row (getClientRects empty) or a word cut off by
+   *  its fixed track (scrollWidth > clientWidth + 1) fails the poll. */
+  async waitRowStatusText(name, text, timeoutMs = 10000) {
+    await this.wait(`(() => {
+      const row = ${this.rowJs(name)};
+      if (!row) return false;
+      const el = row.querySelector('.file-status-text');
+      if (!el || el.textContent !== ${JSON.stringify(text)}) return false;
+      if (el.getClientRects().length === 0) return false;
+      return el.scrollWidth <= el.clientWidth + 1;
+    })()`, timeoutMs);
+  }
+
   async clickRowButton(fileName, buttonSelector) {
     await this.clickInRow(this.rowJs(fileName), fileName, 'row', buttonSelector);
   }

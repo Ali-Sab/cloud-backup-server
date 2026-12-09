@@ -1738,11 +1738,95 @@ describe('file browser on the engine', () => {
     expect(text(list)).toContain('doc.pdf');
     expect(text(list)).toContain('12.1 KB');
 
+    // Each mark carries its word beside it; the slot is a status, not a button.
+    expect(rowFor('a.txt').querySelector('.file-status-text').textContent).toBe('Backed up');
+    expect(rowFor('b.txt').querySelector('.file-status-text').textContent).toBe('Out of date');
+    expect(rowFor('c.txt').querySelector('.file-status-text').textContent).toBe('Not backed up');
+    expect(rowFor('doc.pdf').querySelector('.file-status-text').textContent).toBe('Cloud only');
+    expect(rowFor('a.txt').querySelector('.icon-slot').tagName).toBe('SPAN');
+
     await click(rowFor('a.txt').querySelector('.file-info-btn'));
     const icon = $('#metadata-modal .modal-title-icon');
     expect(icon).toBeTruthy();
     expect(icon.tagName).toBe('SPAN');
     expect(text(icon)).toBe('📄');
+  });
+
+  test('F2b: every state shows its word, ignored rows show none, and the slot is not a control', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('a.txt'), fileEntry('b.txt'), fileEntry('c.txt'),
+      fileEntry('e.txt', { link: true }), fileEntry('f.txt', { neverBackedUp: true }),
+      dirEntry('photos'), dirEntry('x', { neverBackedUp: true }),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      [{ path: 'a.txt', status: 'done' }, { path: 'b.txt', status: 'outdated' },
+        { path: 'photos', status: 'done' }],
+      [],
+      { skippedPaths: ['c.txt'] },
+    ));
+    await openFiles(env);
+
+    // Setup → each state's word, and the folder keeps its long aria-label.
+    expect(text(rowFor('a.txt').querySelector('.file-status-text'))).toBe('Backed up');
+    expect(text(rowFor('b.txt').querySelector('.file-status-text'))).toBe('Out of date');
+    expect(text(rowFor('c.txt').querySelector('.file-status-text'))).toBe('Skipped');
+    expect(rowFor('c.txt').classList.contains('skipped-file')).toBe(true);
+    expect(text(rowFor('photos').querySelector('.file-status-text'))).toBe('Backed up');
+    expect(badge('photos', 'Folder backed up')).toBeTruthy();
+
+    // Edge → link rows get no word and no mark; ignored names get none either.
+    expect(rowFor('e.txt').querySelector('.file-status-text')).toBeNull();
+    expect(rowFor('e.txt').querySelector('.icon-slot')).toBeNull();
+    expect(text(rowFor('f.txt').querySelector('.file-status-text'))).toBe('Not backed up');
+    expect(rowFor('f.txt').querySelector('.cloud-archive-btn')).toBeNull();
+    expect(rowFor('x').querySelector('.file-status-text')).toBeNull();
+
+    // Error/robustness → an unknown status still renders the `new` view.
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'weird' }]));
+    await openFiles(env);
+    expect(text(rowFor('a.txt').querySelector('.file-status-text'))).toBe('Not backed up');
+    expect(rowFor('a.txt').querySelector('.backup-status').classList.contains('local-only')).toBe(true);
+
+    // Slot is not a control.
+    for (const slot of document.querySelectorAll('#file-list .icon-slot')) {
+      expect(slot.tagName).toBe('SPAN');
+      expect(slot.getAttribute('tabindex')).toBeNull();
+      expect(slot.getAttribute('type')).toBeNull();
+    }
+  });
+
+  test('F2c: the stylesheet keeps the per-file status readable', () => {
+    const styles = sourceOf('styles.css');
+
+    // The not-backed-up ring is readable; the hollow circle keeps its meaning.
+    expect(styles).toMatch(/\.backup-status\.local-only\s*\{[^}]*color:\s*var\(--color-muted\)/);
+
+    // Exception states outrank the all-good state; the rest stay muted.
+    expect(styles).toMatch(/\.file-status-text\.local-only\s*\{[^}]*color:\s*var\(--color-text\)/);
+    expect(styles).toMatch(/\.file-status-text\.outdated\s*\{[^}]*color:\s*var\(--color-warning\)/);
+    expect(styles).not.toMatch(/\.file-item\.skipped-file\s*\{[^}]*opacity/);
+
+    // Cloud-only rows never dim the name nor fade the row.
+    expect(styles).not.toMatch(/\.file-item\.cloud-only[^{}]*\.file-name/);
+    expect(styles).not.toMatch(/\.file-item\.cloud-only[^{}]*\{[^}]*opacity/);
+
+    // The status slot has no border; the download button keeps its own.
+    const shared = /\.icon-slot,\s*\.cloud-download-btn\s*\{[^}]*\}/.exec(styles);
+    expect(shared).toBeTruthy();
+    expect(shared[0]).not.toMatch(/border\s*:/);
+    expect(styles).toMatch(/\.cloud-download-btn\s*\{[^}]*border:\s*1px solid var\(--color-border\)/);
+
+    // The details button rests readable and highlights on its own hover/focus.
+    expect(styles).not.toMatch(/\.file-info-btn\s*\{[^}]*opacity:\s*0\.35/);
+    expect(styles).toMatch(/\.file-actions button\.file-info-btn\s*\{[^}]*color:\s*var\(--color-muted\)/);
+    expect(styles).toMatch(/\.file-actions button\.file-info-btn:hover[^{]*\{[^}]*color:\s*var\(--color-primary\)/);
+    expect(styles).toMatch(/\.file-actions \.file-info-btn:focus-visible[^{]*\{[^}]*color:\s*var\(--color-primary\)/);
+    expect(styles).not.toMatch(/\.file-item:hover\s+\.file-info-btn/);
+
+    // Five fixed tracks: the word sits in column 1, the rest shift by one.
+    expect(styles).toMatch(/\.file-actions\s*\{[^}]*grid-template-columns:\s*[\d.]+px\s+38px\s+38px\s+24px\s+24px/);
+    expect(styles).toMatch(/\.file-actions \.file-status-text\s*\{[^}]*grid-column:\s*1[^}]*justify-self:\s*end/);
   });
 
   test('F3: Backup Now calls backupFolder(currentFolderId)', async () => {
@@ -3101,6 +3185,7 @@ describe('per-file skip in the file browser', () => {
 
     const row = rowFor('doc.pdf');
     expect(row.classList.contains('skipped-file')).toBe(true);
+    expect(text(row.querySelector('.file-status-text'))).toBe('Skipped');
     const menu = await openMenu('doc.pdf');
     expect(text(menu)).toContain(INCLUDE);
     expect(text(menu)).toContain('Delete cloud backup');

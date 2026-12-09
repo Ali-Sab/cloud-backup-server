@@ -986,15 +986,20 @@ if (typeof module !== 'undefined') {
     }
   }
 
-  // One status mark in its fixed-width slot. Unknown statuses show as not backed up.
-  // The span is kept because its class carries the colour and its aria-label
-  // carries every badge() selector.
+  // One status mark in its fixed-width slot. Unknown statuses show as not
+  // backed up. The span is kept because its class carries the colour and its
+  // aria-label carries every badge() selector.
+  // `text` is the word drawn beside the mark; the mark's aria-label keeps the
+  // longer sentence (folders pass their own through opts.label).
   const STATUS_VIEWS = {
-    skipped: { icon: 'circle-slash', glyph: '⊘', className: 'skipped', label: 'Skipped' },
-    done: { icon: 'circle-check', glyph: '✓', className: 'done', label: 'Backed up' },
-    outdated: { icon: 'arrow-up', glyph: '↑', className: 'outdated', label: 'Local file has changed — backup outdated' },
-    new: { icon: 'circle', glyph: '○', className: 'local-only', label: 'Not backed up' },
+    skipped: { icon: 'circle-slash', glyph: '⊘', className: 'skipped', label: 'Skipped', text: 'Skipped' },
+    done: { icon: 'circle-check', glyph: '✓', className: 'done', label: 'Backed up', text: 'Backed up' },
+    outdated: { icon: 'arrow-up', glyph: '↑', className: 'outdated', label: 'Local file has changed — backup outdated', text: 'Out of date' },
+    new: { icon: 'circle', glyph: '○', className: 'local-only', label: 'Not backed up', text: 'Not backed up' },
   };
+
+  // Cloud-only rows carry no mark; the word alone states what they are.
+  const CLOUD_ONLY_STATUS_TEXT = 'Cloud only';
 
   function buildStatusSlot(status, opts = {}) {
     const view = STATUS_VIEWS[status] || STATUS_VIEWS.new;
@@ -1004,11 +1009,17 @@ if (typeof module !== 'undefined') {
     });
     if (window.Icons) statusEl.appendChild(window.Icons.icon(view.icon, 'md'));
     else statusEl.textContent = view.glyph;
-    const slot = make('button', undefined, {
-      class: 'icon-slot', type: 'button', tabindex: '-1',
-    });
+    // A status, not a control: nothing handles it, so it is a plain span
+    // without a border and out of the tab order. It must not read as a button.
+    const slot = make('span', undefined, { class: 'icon-slot' });
     slot.appendChild(statusEl);
     return slot;
+  }
+
+  /** The worded status beside the mark (grid column 1 of .file-actions). */
+  function buildStatusText(status) {
+    const view = STATUS_VIEWS[status] || STATUS_VIEWS.new;
+    return make('span', view.text, { class: 'file-status-text ' + view.className });
   }
 
   // A folder is only as backed up as its worst path: an unbacked path makes it
@@ -1080,6 +1091,7 @@ if (typeof module !== 'undefined') {
       // An ignored name (such as .git) is never backed up, so it gets no status slot.
       if (entry.link !== true && entry.neverBackedUp !== true) {
         const status = folderStatus(relPath, node);
+        actions.appendChild(buildStatusText(status));
         actions.appendChild(buildStatusSlot(status, { label: FOLDER_STATUS_LABELS[status] }));
       }
       actions.appendChild(buildInfoButton(entry, node));
@@ -1157,6 +1169,10 @@ if (typeof module !== 'undefined') {
     const actions = make('span', undefined, { class: 'file-actions' });
 
     if (isCloudOnly) {
+      // A skipped cloud-only row says so; the menu then offers Include.
+      actions.appendChild(skipped
+        ? buildStatusText('skipped')
+        : make('span', CLOUD_ONLY_STATUS_TEXT, { class: 'file-status-text cloud-only' }));
       const dlBtn = make('button', undefined, {
         class: 'cloud-download-btn', title: 'Download from cloud',
       });
@@ -1169,6 +1185,7 @@ if (typeof module !== 'undefined') {
       delBtn.addEventListener('click', function () { deleteCloudBackup(relPath); });
       actions.appendChild(delBtn);
     } else if (!isLink) {
+      actions.appendChild(buildStatusText(skipped ? 'skipped' : (status || 'new')));
       actions.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
 
       if (!neverBackedUp) {

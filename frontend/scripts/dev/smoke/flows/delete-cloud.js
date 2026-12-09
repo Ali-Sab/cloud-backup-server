@@ -12,12 +12,12 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    await t.click('.folder-card .open-folder-btn');
+    const folderId = await t.folderId();
+    await t.openFolderCard(folderId);
     await t.waitRow('readme.txt');
     // Cloud-only rows arrive with the status refresh, after the local rows.
     await t.waitRow('server only.txt');
 
-    const folderId = await t.folderId();
     const localBefore = t.readLocal('readme.txt');
     if (!localBefore) t.fail('readme.txt is missing on the PC before the delete');
 

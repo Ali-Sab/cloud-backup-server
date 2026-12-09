@@ -14,12 +14,11 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    await t.click('.folder-card .open-folder-btn');
+    const folderId = await t.folderId();
+    await t.openFolderCard(folderId);
     // The first paint can be the "Empty folder" placeholder, which is also a
     // list item, so wait for the named row instead of any li.
     await t.waitRow('readme.txt');
-
-    const folderId = await t.folderId();
 
     // The version whose public number is 1 (the list is newest first, so not versions[0]).
     const v1 = await t.versionByNumber(folderId, 'readme.txt', 1);

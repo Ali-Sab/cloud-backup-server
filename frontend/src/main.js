@@ -9,7 +9,9 @@ if (!electron.app.isPackaged && process.env.NODE_ENV === 'development') {
   });
 }
 
-require('./main/app').startApp(electron).catch((err) => {
+// The shipped app keeps running after the window closes: the tray is the way
+// back in, and auto-backup runs with no window. The harness overrides this.
+require('./main/app').startApp(electron, { keepAlive: true }).catch((err) => {
   console.error('[main] start failed:', err && (err.code || err.name));
   electron.app.quit();
 });

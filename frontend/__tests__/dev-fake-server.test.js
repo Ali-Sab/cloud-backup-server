@@ -346,6 +346,188 @@ describe('folder missing_count', () => {
   });
 });
 
+describe('two folders', () => {
+  let other;
+  beforeEach(() => {
+    other = fake.addFolder('Projects');
+  });
+
+  test('the same relative path holds each folder\'s own bytes and entries', async () => {
+    const a = Buffer.from('documents body\n');
+    const b = Buffer.from('projects body\n');
+    expect((await upload('same.txt', a)).status).toBe(200);
+    expect((await uploadInto(other.id, 'same.txt', b)).status).toBe(200);
+
+    const readA = await getFile('same.txt');
+    const readB = await getFileAt(other.id, 'same.txt');
+    expect(readA.body.versions[0].sha256).toBe(sha256(a));
+    expect(readB.body.versions[0].sha256).toBe(sha256(b));
+    expect(readA.body.file.current.sha256).toBe(sha256(a));
+    expect(readB.body.file.current.sha256).toBe(sha256(b));
+
+    const treeA = await (await fetch(url('folders/' + folder.id + '/tree'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    const treeB = await (await fetch(url('folders/' + other.id + '/tree'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    expect(treeA.entries.map((e) => e.name)).toEqual(['same.txt']);
+    expect(treeB.entries.map((e) => e.name)).toEqual(['same.txt']);
+    expect(treeA.entries[0].file.current.sha256).toBe(sha256(a));
+    expect(treeB.entries[0].file.current.sha256).toBe(sha256(b));
+  });
+
+  test('listing and counts are per folder', async () => {
+    await upload('only-a.txt', 'a');
+    await uploadInto(other.id, 'only-b.txt', 'bb');
+
+    const listA = await (await fetch(url('folders/' + folder.id + '/files'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    const listB = await (await fetch(url('folders/' + other.id + '/files'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    expect(listA.files.map((f) => f.path)).toEqual(['only-a.txt']);
+    expect(listB.files.map((f) => f.path)).toEqual(['only-b.txt']);
+
+    const get = await getFolders();
+    expect(get(folder.id)).toMatchObject({ file_count: 1, total_bytes: 1 });
+    expect(get(other.id)).toMatchObject({ file_count: 1, total_bytes: 2 });
+  });
+
+  test('a scan of one folder leaves the other folder live', async () => {
+    await upload('same.txt', 'a');
+    await uploadInto(other.id, 'same.txt', 'b');
+    await uploadInto(other.id, 'kept.txt', 'kept');
+
+    const scan = await (await fetch(url('folders/' + folder.id + '/scans'), {
+      method: 'POST', headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    // The scan of Documents omits the shared name, so Documents marks it missing.
+    await fetch(url('folders/' + folder.id + '/scans/' + scan.scan_id + '/finish'), {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ complete: true }),
+    });
+
+    const get = await getFolders();
+    expect(get(folder.id).missing_count).toBe(1);
+    expect(get(other.id).missing_count).toBe(0);
+
+    const b = await getFileAt(other.id, 'same.txt');
+    expect(b.status).toBe(200);
+    expect(b.body.file.missing_since).toBeNull();
+    const kept = await getFileAt(other.id, 'kept.txt');
+    expect(kept.status).toBe(200);
+  });
+
+  test('a scan finish with dirs only marks its own folder', async () => {
+    fake.addDir('archive', folder.id);
+    fake.addDir('archive', other.id);
+
+    const scan = await (await fetch(url('folders/' + folder.id + '/scans'), {
+      method: 'POST', headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    await fetch(url('folders/' + folder.id + '/scans/' + scan.scan_id + '/entries'), {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ entries: [{ kind: 'dir', path: 'other' }] }),
+    });
+    await fetch(url('folders/' + folder.id + '/scans/' + scan.scan_id + '/finish'), {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ complete: true }),
+    });
+
+    const get = await getFolders();
+    expect(get(folder.id).missing_count).toBe(1);
+    expect(get(other.id).missing_count).toBe(0);
+  });
+
+  function getContentAt(folderId, filePath, versionId) {
+    return fetch(url('folders/' + folderId + '/file/content?path=' + encodeURIComponent(filePath)
+      + (versionId ? '&version_id=' + versionId : '')), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    });
+  }
+
+  test('file content resolves in the requested folder for the same path', async () => {
+    const a = Buffer.from('documents bytes\n');
+    const b = Buffer.from('projects bytes, longer\n');
+    await upload('same.txt', a);
+    await uploadInto(other.id, 'same.txt', b);
+
+    const readA = await getContentAt(folder.id, 'same.txt');
+    const readB = await getContentAt(other.id, 'same.txt');
+    expect(Buffer.from(await readA.arrayBuffer()).toString()).toBe(a.toString());
+    expect(Buffer.from(await readB.arrayBuffer()).toString()).toBe(b.toString());
+  });
+
+  test('an old version id is served only in its own folder', async () => {
+    await upload('same.txt', 'one');
+    await upload('same.txt', 'two');
+    const oldA = (await getFile('same.txt')).body.versions.find((v) => v.version === 1);
+    await uploadInto(other.id, 'same.txt', 'projects');
+
+    // The version belongs to Documents; Projects does not know that id.
+    const inA = await getContentAt(folder.id, 'same.txt', oldA.id);
+    expect(inA.status).toBe(200);
+    expect(Buffer.from(await inA.arrayBuffer()).toString()).toBe('one');
+    const inB = await getContentAt(other.id, 'same.txt', oldA.id);
+    expect(inB.status).toBe(404);
+  });
+
+  test('search resolves against the requested folder', async () => {
+    await upload('find-me-docs.txt', 'a');
+    await uploadInto(other.id, 'find-me-projects.txt', 'b');
+
+    const searchA = await (await fetch(url('folders/' + folder.id + '/search?q=find-me'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    const searchB = await (await fetch(url('folders/' + other.id + '/search?q=find-me'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    expect(searchA.files.map((f) => f.path)).toEqual(['find-me-docs.txt']);
+    expect(searchB.files.map((f) => f.path)).toEqual(['find-me-projects.txt']);
+  });
+
+  test('dirs resolves against the requested folder', async () => {
+    fake.addDir('docs-only', folder.id);
+    fake.addDir('projects-only', other.id);
+
+    const dirsA = await (await fetch(url('folders/' + folder.id + '/dirs'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    const dirsB = await (await fetch(url('folders/' + other.id + '/dirs'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    })).json();
+    expect(dirsA.dirs.map((d) => d.path)).toEqual(['docs-only']);
+    expect(dirsB.dirs.map((d) => d.path)).toEqual(['projects-only']);
+  });
+
+  test('deleting a version resolves in the requested folder', async () => {
+    await upload('same.txt', 'one');
+    await upload('same.txt', 'two');
+    await uploadInto(other.id, 'same.txt', 'projects');
+    const oldA = (await getFile('same.txt')).body.versions.find((v) => v.version === 1);
+
+    // The id belongs to Documents, so DELETE in Projects finds nothing.
+    const miss = await fetch(url('folders/' + other.id + '/versions/' + oldA.id), {
+      method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(miss.status).toBe(404);
+
+    const hit = await fetch(url('folders/' + folder.id + '/versions/' + oldA.id), {
+      method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    expect(hit.status).toBe(200);
+    const left = (await getFile('same.txt')).body.versions;
+    expect(left.map((v) => v.version)).toEqual([2]);
+    // The other folder's file is untouched.
+    expect((await getFileAt(other.id, 'same.txt')).body.versions).toHaveLength(1);
+  });
+});
+
 describe('scenario injection', () => {
   let scenarioDir;
   let scenarioFile;

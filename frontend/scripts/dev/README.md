@@ -56,10 +56,21 @@ npm run smoke -- --list           # names only
 Flows live in `scripts/dev/smoke/flows/<name>.js` and export
 `{ name, timeoutMs, run(t) }`; `name` must equal the file base name. A flow may
 also export `env` (an object merged into the harness environment), so one flow
-can start with a different seed without changing another. `t` is a
-`SmokeClient` (`scripts/dev/smoke/client.js`): page eval and waits, real
-`docs/api.md` calls to the fake server, and the flow's files and engine index
-on disk. The harness seeds `autoBackup: false` into the config, so every flow
+can start with a different seed without changing another, and `keepAlive: true`
+(the harness then boots with a tray and keeps the app alive when its window
+closes). `run(t, harness)` receives the spawn handles too, so a flow can wait for
+the child to exit. `t` is a `SmokeClient` (`scripts/dev/smoke/client.js`): page
+eval and waits, real `docs/api.md` calls to the fake server, and the flow's files
+and engine index on disk.
+
+The harness seeds two linked folders: **Documents** (server folder `7`,
+`<root>/files`) and **Projects** (server folder `8`, `<root>/files2`). Two
+folders make the selector sweep testable: every flow scopes its dashboard
+selector to `data-folder-id`, and `t.folderId()` resolves Documents by name.
+`t.secondFolderId()`, `t.writeSecondLocal()` and `t.readSecondLocal()` reach the
+second folder.
+
+The harness seeds `autoBackup: false` into the config, so every flow
 starts with auto-backup off; a flow that needs it turns it on through Settings
 or `setSettings`. `HARNESS_MIGRATE_SEED=on` (used by `auto-backup-migrate`)
 instead seeds `autoBackup: true, autoBackupMigrated: false`, writes
@@ -109,6 +120,26 @@ real regression is a defect in the flow.
 | `auto-backup` | writes from the dashboard, in a subfolder, and after leaving the folder; rewrites a file during its upload; skips a file while a sibling uploads; clicks Backup during an auto run | every linked folder uploads without the folder open, a mid-run rewrite makes two versions, a skipped file stays local, and the manual click joins one scan and one version |
 | `auto-backup-off` | writes with auto-backup off for 15 s, then turns it on in Settings | no server version during the window, then one catch-up version with the right sha and size |
 | `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
+| `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
+| `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
+
+### Tray probe
+
+The tray icon cannot be shown under xvfb. A flow with `keepAlive: true` sets
+`HARNESS_TRAY_PROBE=1`, and the harness then polls `<root>/tray-probe.json`
+every 250 ms. Writing `{ "action": "open" | "quit", "nonce": 1 }` makes the
+harness call the same handler the tray menu uses and write
+`<root>/tray-probe-result.json` with that nonce. This is the recorded
+Definition-of-Done exception; Jest pins the Menu wiring in `main-app.test.js`.
+
+The harness also passes `keepAliveWithoutTray: true`, because a headless host
+has no tray host: the real app quits when it has no tray (an app with no window
+and no Quit is a bug), while the harness keeps the process alive so the probe
+can drive the handlers.
+
+The tray artwork is `frontend/assets/tray.png`, a 32x32 monochrome placeholder
+glyph drawn for this harness. It is not final artwork and should be replaced
+before a public release.
 
 ### Failure injection
 
@@ -195,6 +226,13 @@ assert fires, revert. All of these are recorded here.
 | `auto-backup` | ignore the rerun flag when a run finishes | `timed out waiting for 2 version(s) of auto-rerun.txt` |
 | `auto-backup` | make `_skipSet` return an empty set | `skipped auto-skip.txt answered 200, expected 404` |
 | `auto-backup` | remove the engine's in-flight `_runs` dedupe | `manual Backup made 2 scanning runs, expected 1` |
+| `auto-backup-second-folder` | make the fake server share one tree for every folder | `second-folder.txt answered 200 in Documents, expected 404` |
+| `auto-backup-second-folder` | return only the first linked folder from the scheduler's `linkedFolders()` | `timed out waiting for second-folder.txt to upload to Projects` |
+| `background-backup` | make `keepsRunning()` return false (drop keep-alive/tray) | `the harness quit after its window closed` |
+| `background-backup` | make `trayOpen` a no-op | `timed out waiting for the reopened window to show the dashboard` |
+| `background-backup` | make `trayQuit` a no-op | `the harness did not exit after the tray Quit handler` |
+| `background-backup` Jest | make `keepsRunning()` ignore `keepAliveWithoutTray` (`keepAlive && tray !== null`) | `keepAliveWithoutTray keeps the app alive with no tray host` — `Expected number of calls: 0, Received number of calls: 1` |
+| `main.js` Jest W9 | drop `{ keepAlive: true }` from the shipped entry | `W9: only starts the app module, with keep-alive on` — `Expected pattern: /startApp\(\s*electron\s*,\s*\{\s*keepAlive:\s*true\s*\}\s*\)/` |
 | `auto-backup-migrate` | force `held = true` in the scheduler's settings handler | `timed out waiting for the pre-boot file on the server` |
 | `main-scheduler` Jest | force `held = true` in the scheduler's settings handler | `S2: the migration hold queues the catch-up until the settings commit` — `Expected: 7` |
 | `main-scheduler` Jest | emit `watch_failed` on every failed watch retry | `S19: one watch_failed per failure streak, reset by a successful watch` — `Expected length: 1, Received length: 2` |
@@ -216,6 +254,15 @@ Folder **Documents** (server folder `7`, linked to `scripts/dev/.harness/files`)
 | `archive/` | no | yes |
 | `old empty folder/` | no | yes, marked missing |
 | `server only.txt` | no | yes (cloud-only) |
+
+Folder **Projects** (server folder `8`, linked to `scripts/dev/.harness/files2`):
+
+| Item | On the PC | On the server |
+|---|---|---|
+| (nothing seeded) | empty dir | empty tree |
+
+The server keeps one tree per folder, so the same relative path can exist in
+Documents and Projects with different bytes and its own missing state.
 
 ## Limits
 

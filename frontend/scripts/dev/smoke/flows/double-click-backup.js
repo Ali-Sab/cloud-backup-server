@@ -13,13 +13,12 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
+    const folderId = await t.folderId();
 
     t.writeLocal('smoke-double.txt', DOUBLE_TEXT);
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
     await t.waitRow('smoke-double.txt');
-
-    const folderId = await t.folderId();
 
     // A capture listener counts clicks the button actually delivers. Disabled
     // buttons do not dispatch clicks, so the app's synchronous disable must keep

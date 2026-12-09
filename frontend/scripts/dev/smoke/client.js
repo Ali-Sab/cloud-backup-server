@@ -5,14 +5,15 @@
 
 const fs = require('fs');
 const path = require('path');
-const { evaluate, wait, shot } = require('../cdp');
+const { evaluate, wait, shot, connect } = require('../cdp');
 const { TOKEN } = require('../consts');
 
 class SmokeClient {
-  constructor({ root, cdp, apiBaseUrl }) {
+  constructor({ root, cdp, apiBaseUrl, debugBaseUrl }) {
     this.root = root;
     this.cdp = cdp;
     this.apiBaseUrl = apiBaseUrl;
+    this.debugBaseUrl = debugBaseUrl;
     this.cancelled = false;
   }
 
@@ -71,24 +72,100 @@ class SmokeClient {
     await this.eval('window.confirm = () => true; true');
   }
 
+  /** The list of debug targets, one per page and worker. */
+  async pageTargets() {
+    if (!this.debugBaseUrl) this.fail('no debug base url for page targets');
+    try {
+      const res = await fetch(this.debugBaseUrl + '/json/list');
+      if (!res.ok) return [];
+      return await res.json();
+    } catch {
+      // The debug endpoint is gone with the app; report no targets.
+      return [];
+    }
+  }
+
+  /** Reattaches to a newly opened page after the window was closed or replaced. */
+  async reconnect() {
+    if (!this.debugBaseUrl) this.fail('no debug base url to reconnect to');
+    try {
+      if (this.cdp) this.cdp.close();
+    } catch {
+      // The old socket is already gone.
+    }
+    this.cdp = await connect(this.debugBaseUrl);
+    return this.cdp;
+  }
+
+  /** Closes the app window. A missing socket is not a failure. */
+  async closeWindow() {
+    try {
+      // The target can close before it answers, so never wait on it forever.
+      await Promise.race([
+        this.cdp.send('Page.close').catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
+    } catch {
+      // The target or socket may already be gone; that is the desired end state.
+    }
+  }
+
+  // ---- DOM helpers -------------------------------------------------------
+
+  /** Page JS for the dashboard card whose data-folder-id is `folderId`. */
+  cardJs(folderId) {
+    return `Array.from(document.querySelectorAll('.folder-card')).find((card) =>
+      card.dataset.folderId === ${JSON.stringify(String(folderId))})`;
+  }
+
+  /** Opens the folder view for `folderId` from its own dashboard card. */
+  async openFolderCard(folderId) {
+    await this.eval(`(() => {
+      const card = ${this.cardJs(folderId)};
+      if (!card) throw new Error('no folder card: ' + ${JSON.stringify(String(folderId))});
+      const btn = card.querySelector('.open-folder-btn');
+      if (!btn) throw new Error('no open button in folder card ' + ${JSON.stringify(String(folderId))});
+      btn.click();
+      return true;
+    })()`);
+  }
+
   /** Resolves <root>/files/<relPath>, refusing `..` or an absolute path. */
   filesPath(relPath) {
+    return this.localPath('files', relPath);
+  }
+
+  /** Resolves a path under one of the flow's local roots, refusing an escape. */
+  localPath(rootName, relPath) {
     if (path.isAbsolute(relPath)) throw new Error('path is absolute: ' + relPath);
-    const base = path.resolve(this.root, 'files');
+    const base = path.resolve(this.root, rootName);
     const abs = path.resolve(base, relPath);
     if (abs !== base && !abs.startsWith(base + path.sep)) {
-      throw new Error('path escapes the flow files dir: ' + relPath);
+      throw new Error('path escapes the flow ' + rootName + ' dir: ' + relPath);
     }
     return abs;
   }
 
+  /** Resolves <root>/files2/<relPath>, the second linked folder. */
+  secondFilesPath(relPath) {
+    return this.localPath('files2', relPath);
+  }
+
   readLocal(relPath) {
+    return this.readLocalAt('files', relPath);
+  }
+
+  readLocalAt(rootName, relPath) {
     try {
-      return fs.readFileSync(this.filesPath(relPath));
+      return fs.readFileSync(this.localPath(rootName, relPath));
     } catch (err) {
       if (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR') return null;
       throw err;
     }
+  }
+
+  readSecondLocal(relPath) {
+    return this.readLocalAt('files2', relPath);
   }
 
   localExists(relPath) {
@@ -96,9 +173,18 @@ class SmokeClient {
   }
 
   writeLocal(relPath, data) {
-    const abs = this.filesPath(relPath);
+    this.writeLocalAt('files', relPath, data);
+  }
+
+  writeLocalAt(rootName, relPath, data) {
+    const abs = this.localPath(rootName, relPath);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, data);
+  }
+
+  /** Writes a file in the second linked folder's local dir. */
+  writeSecondLocal(relPath, data) {
+    this.writeLocalAt('files2', relPath, data);
   }
 
   /** Deletes <root>/files/<relPath>; fails clearly when it was not there. */
@@ -127,19 +213,32 @@ class SmokeClient {
     throw new Error(message);
   }
 
-  // ---- DOM helpers -------------------------------------------------------
+  // ---- Folders -----------------------------------------------------------
 
-  /** Id of the harness's single seeded folder, read from the server. */
-  async folderId() {
-    if (this.folderIdCache) return this.folderIdCache;
-    const res = await this.api('GET', 'folders');
-    const folders = (res.body && res.body.folders) || [];
-    // Flows assume one folder; a second one would silently redirect them.
-    if (folders.length !== 1) {
-      this.fail('expected exactly one folder on the fake server, found ' + folders.length);
+  /** The id of the one folder with this name; fails on missing or duplicate. */
+  async folderIdByName(name) {
+    if (!this.foldersCache) {
+      const res = await this.api('GET', 'folders');
+      this.foldersCache = (res.body && res.body.folders) || [];
     }
-    this.folderIdCache = folders[0].id;
-    return this.folderIdCache;
+    const found = this.foldersCache.filter((folder) => folder.name === name);
+    if (found.length === 0) {
+      this.fail('no folder named ' + JSON.stringify(name) + ' on the fake server');
+    }
+    if (found.length > 1) {
+      this.fail('expected one folder named ' + JSON.stringify(name) + ', found ' + found.length);
+    }
+    return found[0].id;
+  }
+
+  /** Id of the seeded Documents folder; the second folder no longer confuses it. */
+  async folderId() {
+    return this.folderIdByName('Documents');
+  }
+
+  /** Id of the seeded second folder, Projects. */
+  async secondFolderId() {
+    return this.folderIdByName('Projects');
   }
 
   /** GET one file's metadata; the path is encoded, the response is not judged. */

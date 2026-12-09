@@ -16,13 +16,15 @@ const { createLocalFiles } = require('./local-files');
 const { BackupEngine } = require('./engine');
 const { scanFolder, hashFile } = require('./scanner');
 const { createScheduler } = require('./scheduler');
+const { createTray } = require('./tray-icon');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
 
 /** Starts the app. Defaults: signin.startSignIn and os.hostname. */
 async function startApp(electron, {
-  startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null,
+  startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
+  keepAliveWithoutTray = false,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
@@ -32,15 +34,31 @@ async function startApp(electron, {
   }
 
   let win = null;
+  let tray = null;
+  let booted = false;
+
+  // With no tray there is no way back in and no way to quit, so a missing tray
+  // means no keep-alive unless the caller says a headless host is fine.
+  function keepsRunning() {
+    return keepAlive && (tray !== null || keepAliveWithoutTray);
+  }
+
+  function trayOpen() {
+    showWindow();
+  }
+
+  function trayQuit() {
+    app.quit();
+  }
 
   // Registered before the first await, so an early second instance is handled.
+  // Before the app is ready there is nothing to show yet.
   app.on('second-instance', () => {
-    if (!win || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    if (!booted) return;
+    showWindow();
   });
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform !== 'darwin' && !keepsRunning()) app.quit();
   });
 
   await app.whenReady();
@@ -184,14 +202,52 @@ async function startApp(electron, {
     w.loadFile(pagePath).catch((err) => {
       console.error('[main] page load failed:', err && (err.code || err.name));
     });
+    return w;
+  }
+
+  /** Shows the live window, or builds a new one if it was closed. */
+  function showWindow() {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      return win;
+    }
+    return createWindow();
   }
 
   createWindow();
+  booted = true;
+  if (keepAlive) {
+    try {
+      // A placeholder glyph until real artwork exists. The packaged layout has no
+      // build config today, so this relative path is correct for `npm start` and
+      // for a future packaged build that keeps src/ and assets/ siblings.
+      const iconPath = path.join(__dirname, '..', '..', 'assets', 'tray.png');
+      const nativeImage = electron.nativeImage;
+      let icon;
+      if (nativeImage && typeof nativeImage.createFromPath === 'function') {
+        icon = nativeImage.createFromPath(iconPath);
+        if (icon && typeof icon.isEmpty === 'function' && icon.isEmpty()) icon = undefined;
+      }
+      if (!icon && nativeImage && typeof nativeImage.createEmpty === 'function') {
+        icon = nativeImage.createEmpty();
+      }
+      tray = createTray({
+        electron, icon, tooltip: 'Cloud Backup', onOpen: trayOpen, onQuit: trayQuit,
+      });
+    } catch (err) {
+      // A tray is optional. Without one, keepsRunning() decides whether to stay.
+      tray = null;
+    }
+  }
   app.on('activate', () => {
     if (!win || win.isDestroyed()) createWindow();
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
   app.on('before-quit', () => scheduler.stop());
+
+  return { trayOpen, trayQuit };
 }
 
 /**

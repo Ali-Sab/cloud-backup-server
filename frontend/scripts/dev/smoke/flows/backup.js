@@ -32,10 +32,9 @@ module.exports = {
     t.writeLocal('smoke-new.txt', NEW_TEXT);
     t.writeLocal('smoke-empty.bin', Buffer.alloc(0));
 
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
-    await t.waitRow('smoke-new.txt');
-    await t.waitRow('smoke-empty.bin');
+    await t.waitRow('smoke-new.txt');    await t.waitRow('smoke-empty.bin');
 
     await t.click('#backup-now-btn');
     // The button reads "Backing up…" while the run is in flight (files.js:746).

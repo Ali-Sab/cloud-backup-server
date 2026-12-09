@@ -16,7 +16,7 @@ module.exports = {
     await t.wait("document.querySelector('.folder-card')");
     const folderId = await t.folderId();
 
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
     await t.waitRow('notes');
     // The seeded notes children are already on the server, so the folder starts done.

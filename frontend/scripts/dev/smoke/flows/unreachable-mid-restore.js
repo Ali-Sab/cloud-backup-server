@@ -14,10 +14,10 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    await t.click('.folder-card .open-folder-btn');
+    const folderId = await t.folderId();
+    await t.openFolderCard(folderId);
     await t.waitRow('readme.txt');
 
-    const folderId = await t.folderId();
     const v1 = await t.versionByNumber(folderId, 'readme.txt', 1);
 
     await t.clickRowButton('readme.txt', '.file-info-btn');

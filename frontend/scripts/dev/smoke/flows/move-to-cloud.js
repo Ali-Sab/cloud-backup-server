@@ -15,16 +15,15 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
+    const folderId = await t.folderId();
 
     // Written before the folder opens, so the first listing sees it whether or
     // not the file watcher fires.
     t.writeLocal('smoke-move.txt', MOVE_TEXT);
     const expectedSha = sha256(MOVE_TEXT);
 
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.waitRow('smoke-move.txt');
-
-    const folderId = await t.folderId();
 
     await assertIconGeometry(
       t,

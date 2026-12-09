@@ -21,12 +21,18 @@ const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT 
 const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
 const USER_DATA = path.join(ROOT, 'userdata');
 const FILES = path.join(ROOT, 'files');
+const FILES2 = path.join(ROOT, 'files2');
 const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
   ? 9222
   : Number(process.env.HARNESS_DEBUG_PORT);
 // Seeds a pre-migration config and a token before boot, so the scheduler must
 // hold the catch-up until the renderer reports the migrated value.
 const MIGRATE_SEED = process.env.HARNESS_MIGRATE_SEED === 'on';
+// A flow that closes the window proves auto-backup survives without one.
+const KEEP_ALIVE = process.env.HARNESS_KEEP_ALIVE === 'on';
+// The tray icon cannot be shown under xvfb, so a flow drives its real Open and
+// Quit handlers through this probe file instead.
+const TRAY_PROBE = process.env.HARNESS_TRAY_PROBE === '1';
 
 app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
 app.commandLine.appendSwitch('disable-gpu');
@@ -54,6 +60,8 @@ function seedFiles() {
     fs.writeFileSync(abs, text);
   }
   fs.mkdirSync(path.join(FILES, 'empty folder'), { recursive: true });
+  // The second linked folder starts empty: a flow fills it.
+  fs.mkdirSync(FILES2, { recursive: true });
 }
 
 /** The local bytes of a demo file, so the seeded server and the PC agree. */
@@ -66,7 +74,7 @@ function seedConfig(port) {
   fs.writeFileSync(path.join(USER_DATA, 'config.json'), JSON.stringify({
     serverUrl: 'http://127.0.0.1:' + port,
     account: { id: ACCOUNT_ID, name: SUBJECT },
-    folders: { 7: { localPath: FILES } },
+    folders: { 7: { localPath: FILES }, 8: { localPath: FILES2 } },
     autoBackup: MIGRATE_SEED ? true : false,
     autoBackupMigrated: !MIGRATE_SEED,
     startAtLogin: false,
@@ -101,6 +109,45 @@ function fakeSignIn() {
     }),
     cancel() {},
   };
+}
+
+/**
+ * Drives the real tray handlers from a flow. The tray icon itself cannot be
+ * shown under xvfb, so a flow writes { action, nonce } to tray-probe.json; this
+ * loop executes the same function the tray menu calls and writes the result.
+ */
+function startTrayProbe(handles) {
+  const probeFile = path.join(ROOT, 'tray-probe.json');
+  const resultFile = path.join(ROOT, 'tray-probe-result.json');
+  const handled = new Set();
+  function answer(request) {
+    const tmp = resultFile + '.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(request));
+      fs.renameSync(tmp, resultFile);
+    } catch (err) {
+      // A missing result only costs the flow its wait; the action still ran.
+    }
+  }
+  setInterval(() => {
+    let request;
+    try {
+      request = JSON.parse(fs.readFileSync(probeFile, 'utf8'));
+    } catch {
+      return;
+    }
+    if (!request || typeof request !== 'object') return;
+    const nonce = String(request.nonce);
+    if (handled.has(nonce)) return;
+    handled.add(nonce);
+    if (request.action === 'open') {
+      answer({ action: 'open', nonce, done: true });
+      handles.trayOpen();
+    } else if (request.action === 'quit') {
+      answer({ action: 'quit', nonce, done: true });
+      handles.trayQuit();
+    }
+  }, 250);
 }
 
 /** True when something is already listening on the port. */
@@ -155,6 +202,7 @@ async function main() {
     scenarioFile: path.join(ROOT, 'scenario.json'),
   });
   const folder = fake.addFolder('Documents');
+  fake.addFolder('Projects');
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
     created_at: Date.now() - 86_400_000,
     device_name: 'alicomputer',
@@ -183,11 +231,15 @@ async function main() {
   console.log('[harness] fake server on http://127.0.0.1:' + port);
   console.log('[harness] debug port ' + DEBUG_PORT + ', data in ' + ROOT);
 
-  await startApp(require('electron'), {
+  const handles = await startApp(require('electron'), {
     startSignIn: fakeSignIn,
     hostname: () => DEVICE_NAME,
     seedToken: MIGRATE_SEED ? TOKEN : null,
+    keepAlive: KEEP_ALIVE,
+    // xvfb has no tray host, so the probe drives the handlers without one.
+    keepAliveWithoutTray: KEEP_ALIVE,
   });
+  if (TRAY_PROBE && handles) startTrayProbe(handles);
 
   const win = BrowserWindow.getAllWindows()[0];
   if (!win) throw new Error('no window');

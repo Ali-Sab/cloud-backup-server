@@ -11,7 +11,8 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    await t.click('.folder-card .open-folder-btn');
+    const folderId = await t.folderId();
+    await t.openFolderCard(folderId);
     // The first paint can be the "Empty folder" placeholder, which is also a
     // list item, so wait for the named row instead of any li.
     await t.waitRow('readme.txt');

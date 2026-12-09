@@ -27,7 +27,14 @@ module.exports = {
 
     t.removeLocal(MISSING_FILE);
 
-    await t.click('.folder-card .backup-folder-btn');
+    await t.eval(`(() => {
+      const card = ${t.cardJs(folderId)};
+      if (!card) throw new Error('no Documents folder card');
+      const btn = card.querySelector('.backup-folder-btn');
+      if (!btn) throw new Error('no backup button in the Documents card');
+      btn.click();
+      return true;
+    })()`);
     // The dashboard reloads the folder list when the run reports done; poll the
     // server instead, so a stale card cannot pass.
     const folder = await t.waitFor(async () => {
@@ -40,12 +47,13 @@ module.exports = {
 
     // Wait for the card to rebuild with the new count, not the pre-delete one.
     await t.wait(`(() => {
-      const control = document.querySelector('.folder-card .folder-attention');
+      const card = ${t.cardJs(folderId)};
+      const control = card && card.querySelector('.folder-attention');
       return !!control && control.textContent === ${JSON.stringify(expected)};
     })()`, 60000);
 
     const state = await t.eval(`(() => {
-      const card = document.querySelector('.folder-card');
+      const card = ${t.cardJs(folderId)};
       const dot = card.querySelector('.folder-health-dot');
       const control = card.querySelector('.folder-attention');
       return {
@@ -67,7 +75,13 @@ module.exports = {
         + ', expected ' + JSON.stringify(expected));
     }
 
-    await t.click('.folder-card .folder-attention');
+    await t.eval(`(() => {
+      const card = ${t.cardJs(folderId)};
+      const control = card && card.querySelector('.folder-attention');
+      if (!control) throw new Error('no attention control in the Documents card');
+      control.click();
+      return true;
+    })()`);
     await t.wait("!document.getElementById('file-browser').classList.contains('hidden')", 10000);
     await t.wait("document.querySelector('.breadcrumb-root')", 10000);
     const root = await t.eval("(() => { const el = document.querySelector('.breadcrumb-root'); return el ? el.textContent : null; })()");

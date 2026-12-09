@@ -14,10 +14,9 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
-    await t.click('.folder-card .open-folder-btn');
-    await t.waitRow('server only.txt');
-
     const folderId = await t.folderId();
+    await t.openFolderCard(folderId);
+    await t.waitRow('server only.txt');
 
     await assertIconGeometry(
       t,

@@ -21,7 +21,7 @@ module.exports = {
     if (typeof before !== 'number') t.fail('the seeded folder has no last_backup_at');
 
     t.writeLocal('smoke-quota.txt', NEW_TEXT);
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
     await t.waitRow('smoke-quota.txt');
 

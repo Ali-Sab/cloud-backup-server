@@ -40,7 +40,7 @@ afterEach(() => {
 });
 
 /** A fake of the Electron object that records every call. */
-function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, packaged = false } = {}) {
+function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, packaged = false, tray = true, iconExists = true } = {}) {
   const userData = makeTmp();
   if (config) fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify(config));
   if (token) {
@@ -87,6 +87,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       this.webContents = webContents;
       this.loadFile = jest.fn(async () => { this.log.push('loadFile'); });
       this.restore = jest.fn();
+      this.show = jest.fn();
       this.focus = jest.fn();
       fake.windows.push(this);
     }
@@ -108,11 +109,48 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
     },
   });
 
+  fake.trays = [];
+  fake.menuTemplates = [];
+  fake.iconPaths = [];
+  class Tray extends EventEmitter {
+    constructor(icon) {
+      super();
+      if (!tray) throw new Error('no tray host');
+      this.icon = icon;
+      this.destroyed = false;
+      fake.trays.push(this);
+    }
+
+    setToolTip(tooltip) { this.tooltip = tooltip; }
+
+    setContextMenu(template) {
+      this.menu = template;
+      fake.menuTemplates.push(template);
+    }
+
+    isDestroyed() { return this.destroyed; }
+  }
+  const Menu = {
+    buildFromTemplate: jest.fn((template) => template),
+  };
+  const nativeImage = {
+    // An empty image means a missing or unreadable file.
+    createFromPath: jest.fn((file) => {
+      fake.iconPaths.push(file);
+      const empty = iconExists ? !fs.existsSync(file) : true;
+      return { empty, isEmpty: () => empty };
+    }),
+    createEmpty: jest.fn(() => ({ empty: true, isEmpty: () => true })),
+  };
+
   fake.netAnswer = async () => new Response('{}', { status: 200 });
   fake.electron = {
     app,
     BrowserWindow,
     safeStorage,
+    Tray,
+    Menu,
+    nativeImage,
     ipcMain: {
       handle: jest.fn((channel, fn) => {
         if (fake.handlers.has(channel)) throw new Error('second handler for ' + channel);
@@ -154,7 +192,7 @@ const config = (extra = {}) => ({
 
 async function boot(options = {}, deps = {}) {
   const fake = fakeElectron(options);
-  await startApp(fake.electron, deps);
+  fake.started = await startApp(fake.electron, deps);
   return fake;
 }
 
@@ -295,6 +333,96 @@ describe('start', () => {
   test('registers one handler for each channel', async () => {
     const fake = await boot();
     expect([...fake.handlers.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+  });
+});
+
+describe('tray and keep-alive', () => {
+  test('keepAlive builds a tray whose menu items open and quit', async () => {
+    const fake = await boot({}, { keepAlive: true });
+    expect(fake.trays).toHaveLength(1);
+    const [tray] = fake.trays;
+    expect(tray.tooltip).toBe('Cloud Backup');
+    expect(tray.menu.filter((item) => item.type !== 'separator').map((item) => item.label))
+      .toEqual(['Open Cloud Backup', 'Quit']);
+    // The real placeholder asset is loaded, not an empty image.
+    expect(fake.iconPaths).toHaveLength(1);
+    expect(fake.iconPaths[0]).toMatch(/assets[/\\]tray\.png$/);
+    expect(tray.icon.empty).toBe(false);
+
+    const [first] = fake.windows;
+    fake.closeWindow(first);
+    tray.menu.find((item) => item.label === 'Open Cloud Backup').click();
+    expect(fake.windows).toHaveLength(2);
+    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+
+    tray.menu.find((item) => item.label === 'Quit').click();
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  test('a missing tray asset falls back to an empty image', async () => {
+    const fake = await boot({ iconExists: false }, { keepAlive: true });
+    const [tray] = fake.trays;
+    expect(tray.icon.isEmpty()).toBe(true);
+    expect(fake.electron.nativeImage.createEmpty).toHaveBeenCalledTimes(1);
+  });
+
+  test('trayOpen and trayQuit are the same handlers the tray menu uses', async () => {
+    const fake = await boot({}, { keepAlive: true });
+    const { trayOpen, trayQuit } = fake.started;
+    trayOpen();
+    expect(fake.windows).toHaveLength(1);
+    expect(fake.windows[0].show).toHaveBeenCalledTimes(1);
+    trayQuit();
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['linux', 'win32', 'darwin'])(
+    'with a tray, closing all windows does not quit on %s',
+    async (platform) => {
+      const fake = await boot({}, { keepAlive: true });
+      expect(fake.trays).toHaveLength(1);
+      Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
+      fake.electron.app.emit('window-all-closed');
+      expect(fake.electron.app.quit).not.toHaveBeenCalled();
+    },
+  );
+
+  test('second-instance recreates a destroyed window', async () => {
+    const fake = await boot();
+    const [first] = fake.windows;
+    fake.closeWindow(first);
+    fake.electron.app.emit('second-instance');
+    expect(fake.windows).toHaveLength(2);
+    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+  });
+
+  test('keepAlive with no tray host quits on the last window, not an invisible app', async () => {
+    const fake = await boot({ tray: false }, { keepAlive: true });
+    expect(fake.trays).toEqual([]);
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
+    fake.electron.app.emit('window-all-closed');
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  test('keepAliveWithoutTray keeps the app alive with no tray host', async () => {
+    const fake = await boot({ tray: false }, { keepAlive: true, keepAliveWithoutTray: true });
+    expect(fake.trays).toEqual([]);
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
+    fake.electron.app.emit('window-all-closed');
+    expect(fake.electron.app.quit).not.toHaveBeenCalled();
+    // The returned Open handler still rebuilds a window.
+    fake.closeWindow(fake.windows[0]);
+    fake.started.trayOpen();
+    expect(fake.windows).toHaveLength(2);
+  });
+
+  test('without keepAlive no tray is built and closing quits', async () => {
+    const fake = await boot();
+    expect(fake.trays).toEqual([]);
+    expect(fake.iconPaths).toEqual([]);
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
+    fake.electron.app.emit('window-all-closed');
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -568,11 +696,12 @@ describe('wiring', () => {
 describe('main.js', () => {
   const source = () => fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
 
-  test('W9: only starts the app module', () => {
+  test('W9: only starts the app module, with keep-alive on', () => {
     for (const gone of ['ipcMain', 'createServer', 'E2E_', '--user-data-dir']) {
       expect(source()).not.toContain(gone);
     }
     expect(source()).toMatch(/require\(\s*'\.\/main\/app'\s*\)/);
-    expect(source()).toMatch(/startApp\(\s*electron\s*\)/);
+    // The shipped entry opts in, so the real app has a tray and runs after close.
+    expect(source()).toMatch(/startApp\(\s*electron\s*,\s*\{\s*keepAlive:\s*true\s*\}\s*\)/);
   });
 });

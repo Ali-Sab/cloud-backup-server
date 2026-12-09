@@ -32,8 +32,8 @@ function waitVersions(t, folderId, name, count, timeoutMs = 30000) {
   }, count + ' version(s) of ' + name, timeoutMs);
 }
 
-async function openFolder(t) {
-  await t.click('.folder-card .open-folder-btn');
+async function openFolder(t, folderId) {
+  await t.openFolderCard(folderId);
   await t.wait("document.querySelector('#backup-now-btn')");
 }
 
@@ -64,7 +64,7 @@ module.exports = {
     await waitVersions(t, folderId, 'notes/auto-sub.txt', 1);
 
     // (c) Leaving the folder view before the debounce must not cancel the run.
-    await openFolder(t);
+    await openFolder(t, folderId);
     t.writeLocal('auto-leave.txt', LEAVE_TEXT);
     await backToDashboard(t);
     await waitVersions(t, folderId, 'auto-leave.txt', 1);
@@ -121,7 +121,7 @@ module.exports = {
       match: { route: 'put-file-content', path: 'auto-dedupe.txt' },
       action: { type: 'delay', ms: 8000 },
     }]);
-    await openFolder(t);
+    await openFolder(t, folderId);
     await t.eval(`(() => {
       window.__autoScans = 0;
       window.electronAPI.onBackupProgress((e) => {

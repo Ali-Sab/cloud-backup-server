@@ -195,19 +195,28 @@ async function runFlow(flow) {
   let harness;
   let cdp;
   try {
-    harness = await startHarness(root, () => {}, flow.env || {});
+    const env = {
+      ...(flow.env || {}),
+      ...(flow.keepAlive ? { HARNESS_KEEP_ALIVE: 'on' } : {}),
+    };
+    harness = await startHarness(root, () => {}, env);
     cdp = await connect(harness.debugBaseUrl);
     const t = new SmokeClient({
-      root, cdp, apiBaseUrl: harness.apiBaseUrl,
+      root, cdp, apiBaseUrl: harness.apiBaseUrl, debugBaseUrl: harness.debugBaseUrl,
     });
-    await withTimeout(flow.run(t), flow.timeoutMs || 120000, flow.name, () => t.cancel());
+    await withTimeout(flow.run(t, harness), flow.timeoutMs || 120000, flow.name, () => t.cancel());
     return { pass: true, durationMs: Date.now() - started };
   } catch (err) {
     // A failure screenshot helps only while the app is still up.
     if (cdp) {
       try {
-        const t = new SmokeClient({ root, cdp, apiBaseUrl: harness.apiBaseUrl });
-        await t.shot(flow.name + '-failure');
+        const t = new SmokeClient({
+          root, cdp, apiBaseUrl: harness.apiBaseUrl, debugBaseUrl: harness.debugBaseUrl,
+        });
+        await Promise.race([
+          t.shot(flow.name + '-failure'),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
       } catch { /* ignore */ }
     }
     return {

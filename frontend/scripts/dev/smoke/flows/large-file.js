@@ -21,16 +21,15 @@ module.exports = {
 
   async run(t) {
     await t.wait("document.querySelector('.folder-card')");
+    const folderId = await t.folderId();
 
     const data = payload();
     const expectedSha = sha256(data);
     t.writeLocal('smoke-large.bin', data);
 
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
     await t.waitRow('smoke-large.bin');
-
-    const folderId = await t.folderId();
 
     await t.click('#backup-now-btn');
     await t.waitRowStatus('smoke-large.bin', 'done', 170000);

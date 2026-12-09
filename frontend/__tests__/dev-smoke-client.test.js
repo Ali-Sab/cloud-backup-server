@@ -52,3 +52,59 @@ describe('filesPath containment', () => {
     expect(client.readLocal('notes/todo.md').toString()).toBe('one\ntwo\n');
   });
 });
+
+describe('second folder local helpers', () => {
+  const escapes = ['../escape', 'notes/../../escape', path.resolve('/escape-target')];
+
+  test.each(escapes)('readSecondLocal rejects %s', (relPath) => {
+    expect(() => client.readSecondLocal(relPath)).toThrow();
+  });
+
+  test.each(escapes)('writeSecondLocal rejects %s', (relPath) => {
+    expect(() => client.writeSecondLocal(relPath, 'nope')).toThrow();
+  });
+
+  test('a write lands under <root>/files2, not <root>/files', () => {
+    client.writeSecondLocal('notes/todo.md', 'second\n');
+
+    expect(fs.readFileSync(path.join(root, 'files2', 'notes', 'todo.md'), 'utf8')).toBe('second\n');
+    expect(client.localExists('notes/todo.md')).toBe(false);
+    expect(client.readSecondLocal('notes/todo.md').toString()).toBe('second\n');
+    expect(client.readLocal('notes/todo.md')).toBeNull();
+  });
+});
+
+describe('cardJs', () => {
+  test('targets one card by its data-folder-id', () => {
+    const js = client.cardJs(8);
+    expect(js).toContain('document.querySelectorAll(\'.folder-card\')');
+    expect(js).toContain('card.dataset.folderId === "8"');
+  });
+});
+
+describe('folderIdByName', () => {
+  function foldersClient(folders) {
+    const c = new SmokeClient({ root, cdp: {}, apiBaseUrl: 'http://127.0.0.1:1' });
+    c.api = jest.fn(async () => ({ status: 200, body: { folders } }));
+    return c;
+  }
+
+  test('returns the id of the one matching folder and caches it', async () => {
+    const c = foldersClient([
+      { id: 7, name: 'Documents' }, { id: 8, name: 'Projects' },
+    ]);
+    await expect(c.folderIdByName('Documents')).resolves.toBe(7);
+    await expect(c.secondFolderId()).resolves.toBe(8);
+    expect(c.api).toHaveBeenCalledTimes(1);
+  });
+
+  test('fails when the name is missing', async () => {
+    const c = foldersClient([{ id: 7, name: 'Documents' }]);
+    await expect(c.folderIdByName('Nope')).rejects.toThrow(/no folder named "Nope"/);
+  });
+
+  test('fails when the name is not unique', async () => {
+    const c = foldersClient([{ id: 7, name: 'Documents' }, { id: 8, name: 'Documents' }]);
+    await expect(c.folderIdByName('Documents')).rejects.toThrow(/one folder named "Documents", found 2/);
+  });
+});

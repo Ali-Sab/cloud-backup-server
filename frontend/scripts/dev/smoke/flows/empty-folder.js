@@ -22,7 +22,7 @@ module.exports = {
     const folderId = await t.folderId();
     const before = await t.folder(folderId);
 
-    await t.click('.folder-card .open-folder-btn');
+    await t.openFolderCard(folderId);
     await t.wait("document.querySelector('#backup-now-btn')");
     await t.waitRow(DIR);
 

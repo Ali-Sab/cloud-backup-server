@@ -106,13 +106,12 @@ function page(items, after, limit) {
 function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME, scenarioFile = null }) {
   const now = Date.now();
   const folders = new Map();
-  const files = new Map(); // path -> versions, oldest first
-  const fileFolder = new Map(); // path -> owning folder id
+  // Each folder owns its own tree, so the same relative path can exist in two
+  // folders with different bytes and different missing state.
+  const trees = new Map(); // folder id -> { files: Map, dirs: Map, missing: Map }
   const content = new Map(); // version id -> Buffer
-  const dirs = new Map(); // path -> missing_since | null
-  const dirFolder = new Map(); // path -> owning folder id
   const history = [];
-  const scans = new Map(); // scan id -> { seen:Set, sawDirs:boolean, complete:boolean }
+  const scans = new Map(); // scan id -> { folderId, seen:Set, sawDirs:boolean, complete:boolean }
   let nextVersionId = 1;
   let nextScanId = 1;
   let nextTrashId = 1;
@@ -150,14 +149,31 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     return value;
   }
 
+  function treeOf(folderId) {
+    let tree = trees.get(folderId);
+    if (!tree) {
+      tree = { files: new Map(), dirs: new Map(), missing: new Map() };
+      trees.set(folderId, tree);
+    }
+    return tree;
+  }
+
+  /** The first folder, for a dev factory call that gives no folder id. */
+  function firstFolderId() {
+    const [id] = folders.keys();
+    return id;
+  }
+
   function addFolder(name) {
     const id = nextFolderId++;
     folders.set(id, { id, name, created_at: now });
+    treeOf(id);
     return folders.get(id);
   }
 
   function addVersion(folderId, filePath, data, extra = {}) {
-    const versions = files.get(filePath) || [];
+    const tree = treeOf(folderId);
+    const versions = tree.files.get(filePath) || [];
     const version = {
       id: nextVersionId++,
       version: versions.length + 1,
@@ -170,8 +186,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       ...extra,
     };
     versions.push(version);
-    files.set(filePath, versions);
-    fileFolder.set(filePath, folderId);
+    tree.files.set(filePath, versions);
     content.set(version.id, Buffer.from(data));
     history.unshift({
       version_id: version.id,
@@ -187,21 +202,22 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     return version;
   }
 
-  function current(filePath) {
-    const versions = files.get(filePath);
+  function current(folderId, filePath) {
+    const versions = treeOf(folderId).files.get(filePath);
     return versions ? versions[versions.length - 1] : undefined;
   }
 
-  function fileObject(filePath) {
-    const cur = current(filePath);
-    return cur ? { path: filePath, missing_since: missingOf(filePath), current: { ...cur } } : null;
+  function fileObject(folderId, filePath) {
+    const cur = current(folderId, filePath);
+    return cur ? { path: filePath, missing_since: missingOf(folderId, filePath), current: { ...cur } } : null;
   }
 
   function folderJSON(folder) {
-    const list = [...files.keys()].filter((p) => fileFolder.get(p) === folder.id);
+    const tree = treeOf(folder.id);
+    const list = [...tree.files.keys()];
     let lastBackupAt = null;
     for (const filePath of list) {
-      for (const version of files.get(filePath)) {
+      for (const version of tree.files.get(filePath)) {
         if (lastBackupAt === null || version.created_at > lastBackupAt) {
           lastBackupAt = version.created_at;
         }
@@ -212,22 +228,22 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       name: folder.name,
       created_at: folder.created_at,
       file_count: list.length,
-      total_bytes: list.reduce((sum, p) => sum + current(p).size, 0),
-      missing_count: list.filter((p) => missingOf(p) !== null).length
-        + [...dirs].filter(([p, since]) => since !== null && dirFolder.get(p) === folder.id).length,
+      total_bytes: list.reduce((sum, p) => sum + current(folder.id, p).size, 0),
+      missing_count: list.filter((p) => missingOf(folder.id, p) !== null).length
+        + [...tree.dirs.values()].filter((since) => since !== null).length,
       last_backup_at: lastBackupAt,
     };
   }
 
-  const missing = new Map(); // path -> since, for files
-  function missingOf(filePath) {
-    return missing.has(filePath) ? missing.get(filePath) : null;
+  function missingOf(folderId, filePath) {
+    return treeOf(folderId).missing.get(filePath) ?? null;
   }
 
-  function treeAt(dir) {
+  function treeAt(folderId, dir) {
+    const tree = treeOf(folderId);
     const prefix = dir === '' ? '' : dir + '/';
     const entries = new Map();
-    for (const filePath of files.keys()) {
+    for (const filePath of tree.files.keys()) {
       if (!filePath.startsWith(prefix)) continue;
       const rest = filePath.slice(prefix.length);
       const slash = rest.indexOf('/');
@@ -235,7 +251,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       if (!entries.has(name)) entries.set(name, slash === -1 ? 'file' : 'dir');
       else if (slash !== -1) entries.set(name, 'dir');
     }
-    for (const dirPath of dirs.keys()) {
+    for (const dirPath of tree.dirs.keys()) {
       if (!dirPath.startsWith(prefix)) continue;
       const rest = dirPath.slice(prefix.length);
       if (rest === '') continue;
@@ -245,24 +261,24 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     const out = [];
     for (const [name, type] of [...entries.entries()].sort((a, b) => comparePath(a[0], b[0]))) {
       const full = prefix + name;
-      if (type === 'file') out.push({ name, type: 'file', file: fileObject(full) });
+      if (type === 'file') out.push({ name, type: 'file', file: fileObject(folderId, full) });
       else {
         const entry = { name, type: 'dir' };
-        if (dirs.get(full) != null) entry.missing_since = dirs.get(full);
+        if (tree.dirs.get(full) != null) entry.missing_since = tree.dirs.get(full);
         out.push(entry);
       }
     }
     return out;
   }
 
-  function decide(entry, folderId) {
+  function decide(folderId, entry) {
+    const tree = treeOf(folderId);
     if (entry.kind === 'dir') {
-      const seen = dirs.has(entry.path);
-      if (!seen) dirs.set(entry.path, null);
-      dirFolder.set(entry.path, folderId);
+      const seen = tree.dirs.has(entry.path);
+      if (!seen) tree.dirs.set(entry.path, null);
       return { path: entry.path, status: seen ? 'unchanged' : 'created', in_bin: false };
     }
-    const cur = current(entry.path);
+    const cur = current(folderId, entry.path);
     return {
       path: entry.path,
       status: cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload',
@@ -390,37 +406,38 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
 
     if (rest === 'tree' && m === 'GET') {
       const dir = q.get('dir') || '';
-      return json(res, 200, { dir, entries: treeAt(dir), truncated: false });
+      return json(res, 200, { dir, entries: treeAt(folderId, dir), truncated: false });
     }
     if (rest === 'files' && m === 'GET') {
       const limit = Math.min(Number(q.get('limit') || 1000), 1000);
-      const all = [...files.keys()].sort(comparePath);
+      const all = [...treeOf(folderId).files.keys()].sort(comparePath);
       const { slice, next } = page(all, q.get('after') || '', limit);
-      return json(res, 200, { files: slice.map(fileObject), next_after: next });
+      return json(res, 200, { files: slice.map((p) => fileObject(folderId, p)), next_after: next });
     }
     if (rest === 'dirs' && m === 'GET') {
+      const tree = treeOf(folderId);
       const limit = Math.min(Number(q.get('limit') || 1000), 1000);
-      const all = [...dirs.keys()].sort(comparePath);
+      const all = [...tree.dirs.keys()].sort(comparePath);
       const { slice, next } = page(all, q.get('after') || '', limit);
       return json(res, 200, {
-        dirs: slice.map((path) => ({ path, missing_since: dirs.get(path) })),
+        dirs: slice.map((path) => ({ path, missing_since: tree.dirs.get(path) })),
         next_after: next,
       });
     }
     if (rest === 'search' && m === 'GET') {
       const needle = (q.get('q') || '').toLowerCase();
-      const found = [...files.keys()]
+      const found = [...treeOf(folderId).files.keys()]
         .filter((path) => path.toLowerCase().includes(needle))
         .sort(comparePath)
         .slice(0, 50)
-        .map(fileObject);
+        .map((p) => fileObject(folderId, p));
       return json(res, 200, { files: found });
     }
     if (rest === 'file' && m === 'GET') {
       const filePath = q.get('path') || '';
-      const file = fileObject(filePath);
+      const file = fileObject(folderId, filePath);
       if (!file) return json(res, 404, { error: 'not found' });
-      let versions = [...files.get(filePath)].reverse().map((v) => ({ ...v }));
+      let versions = [...treeOf(folderId).files.get(filePath)].reverse().map((v) => ({ ...v }));
       // Drops ids from the list only, so file.current still names one of them.
       if (action && action.type === 'hideVersions') {
         const hidden = new Set((Array.isArray(action.ids) ? action.ids : []).map(String));
@@ -429,8 +446,9 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       return json(res, 200, { file, versions });
     }
     if (rest === 'file' && m === 'DELETE') {
-      files.delete(q.get('path') || '');
-      missing.delete(q.get('path') || '');
+      const tree = treeOf(folderId);
+      tree.files.delete(q.get('path') || '');
+      tree.missing.delete(q.get('path') || '');
       return json(res, 200, { trash_id: nextTrashId++, kind: 'file' });
     }
     if (rest === 'file/content' && m === 'GET') {
@@ -438,10 +456,10 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       const versionId = q.get('version_id');
       let version;
       if (versionId) {
-        const found = (files.get(filePath) || []).find((v) => String(v.id) === versionId);
+        const found = (treeOf(folderId).files.get(filePath) || []).find((v) => String(v.id) === versionId);
         version = found;
       } else {
-        version = current(filePath);
+        version = current(folderId, filePath);
       }
       if (!version) return json(res, 404, { error: 'not found' });
       let data = content.get(version.id) || Buffer.alloc(0);
@@ -481,11 +499,11 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
           return json(res, 400, { error: 'invalid X-Restored-From-Version-Id' });
         }
         // The header is ignored when the version is not one of this file's.
-        const found = (files.get(filePath) || []).find((v) => v.id === id);
+        const found = (treeOf(folderId).files.get(filePath) || []).find((v) => v.id === id);
         restoredFrom = found ? found.id : null;
       }
 
-      const cur = current(filePath);
+      const cur = current(folderId, filePath);
       const created = !cur || cur.sha256 !== sha;
       const version = created
         ? addVersion(folderId, filePath, body, {
@@ -498,7 +516,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     }
     if (rest === 'scans' && m === 'POST') {
       const id = nextScanId++;
-      scans.set(id, { seen: new Set(), sawDirs: false, complete: false });
+      scans.set(id, { folderId, seen: new Set(), sawDirs: false, complete: false });
       return json(res, 201, { scan_id: id });
     }
 
@@ -506,28 +524,30 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     if (scan) {
       const run = scans.get(Number(scan[1]));
       if (!run) return json(res, 404, { error: 'not found' });
+      // A scan changes only its own folder's tree, so the other folder stays live.
+      const tree = treeOf(run.folderId);
       if (scan[2] === 'entries' && m === 'POST') {
         const entries = (body && body.entries) || [];
         for (const entry of entries) if (entry.kind === 'dir') run.sawDirs = true;
         return json(res, 200, { results: entries.map((entry) => {
           run.seen.add(entry.path);
-          return decide(entry, folderId);
+          return decide(run.folderId, entry);
         }) });
       }
       if (scan[2] === 'finish' && m === 'POST') {
         run.complete = !!(body && body.complete);
         let count = 0;
         if (run.complete) {
-          for (const filePath of files.keys()) {
-            if (!run.seen.has(filePath) && missingOf(filePath) === null) {
-              missing.set(filePath, Date.now());
+          for (const filePath of tree.files.keys()) {
+            if (!run.seen.has(filePath) && missingOf(run.folderId, filePath) === null) {
+              tree.missing.set(filePath, Date.now());
               count += 1;
             }
           }
           if (run.sawDirs) {
-            for (const [dirPath, since] of dirs) {
+            for (const [dirPath, since] of tree.dirs) {
               if (!run.seen.has(dirPath) && since === null) {
-                dirs.set(dirPath, Date.now());
+                tree.dirs.set(dirPath, Date.now());
                 count += 1;
               }
             }
@@ -539,12 +559,13 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
 
     const versionDelete = /^versions\/(\d+)$/.exec(rest);
     if (versionDelete && m === 'DELETE') {
-      for (const [filePath, versions] of files) {
+      const tree = treeOf(folderId);
+      for (const [filePath, versions] of tree.files) {
         const idx = versions.findIndex((v) => String(v.id) === versionDelete[1]);
         if (idx === -1) continue;
         const removed = versions.splice(idx, 1)[0];
         content.delete(removed.id);
-        if (versions.length === 0) files.delete(filePath);
+        if (versions.length === 0) tree.files.delete(filePath);
         return json(res, 200, { trash_id: nextTrashId++, kind: 'version' });
       }
       return json(res, 404, { error: 'not found' });
@@ -610,14 +631,12 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     addFolder,
     addVersion,
     addDir: (dirPath, folderId) => {
-      dirs.set(dirPath, null);
-      if (folderId != null) dirFolder.set(dirPath, folderId);
+      treeOf(folderId ?? firstFolderId()).dirs.set(dirPath, null);
     },
     addDirMissing: (dirPath, folderId) => {
-      dirs.set(dirPath, now);
-      if (folderId != null) dirFolder.set(dirPath, folderId);
+      treeOf(folderId ?? firstFolderId()).dirs.set(dirPath, now);
     },
-    markFileMissing: (filePath) => missing.set(filePath, now),
+    markFileMissing: (filePath, folderId) => treeOf(folderId ?? firstFolderId()).missing.set(filePath, now),
     // A harness stand-in for POST device/token, never an HTTP route. The real
     // route creates a session row and returns its id; here a session is a device
     // row, so a fresh sign-in gets a new device id. The token is random so the

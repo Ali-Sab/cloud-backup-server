@@ -4832,3 +4832,19 @@ describe('device list subgrid', () => {
     expect(found.start).toBeGreaterThan(baseAt);
   });
 });
+
+describe('header avatar contrast tokens', () => {
+  test('HC1: the avatar fills with the darker primary token and white text', () => {
+    const styles = sourceOf('styles.css');
+    // White on --color-primary (#4f8ef7, dark) is 3.2:1 — the audit's
+    // number. The avatar is 0.78rem small text, so it must stay on the
+    // fill token (4.74:1 dark, 5.17:1 light). The flow measures the
+    // rendered values in both themes; this pin keeps the mechanism.
+    expect(styles).toMatch(/\.header-avatar\s*\{[^}]*background\s*:\s*var\(--color-primary-fill\)/);
+    expect(styles).toMatch(/\.header-avatar\s*\{[^}]*color\s*:\s*#fff/);
+    expect(styles).toMatch(/:root\s*\{[^}]*--color-primary-fill\s*:\s*#2f6fdc/);
+    expect(styles).toMatch(
+      /html\[data-theme="light"\]\s*\{[^}]*--color-primary-fill\s*:\s*#2563eb/,
+    );
+  });
+});

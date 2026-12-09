@@ -39,6 +39,13 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 
 - `scripts/dev/steps/ui-alignment.js` — opens `versions.txt`'s metadata and checks the version-history layout: dates share one left edge, the actions row sits below each row's facts, the actions fit inside the list, and the seeded v1–v12 badges really do differ in width, and the Current pill sits beside the badge on the same line, unclipped, with the badge group owning the badge column (computed `gridColumnStart === '1'`) and never overlapping the date. It throws on a regression.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows, the event column shares one right edge, and each header label lines up with the row cell it names; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
+- `scripts/dev/steps/narrow-layout.js` — checks a narrow window keeps content
+  readable: a folder card's body is not crushed and does not overlap its
+  action row, the folder name keeps width, the four summary stats stay inside
+  their box, and a device row's last-used meta neither runs under the Revoke
+  button nor clips. Run it at `HARNESS_WINDOW=560x520` and `320x520` (the
+  window has no minimum width); it also passes at the default size. It throws
+  and names the card or row index.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
 ## Smoke suite
@@ -313,6 +320,9 @@ assert fires, revert. All of these are recorded here.
 | Jest DF5 | `dashboard.js`: `absLabel` back to the old inline `toLocaleString(undefined, {…})` options | `DF5: no renderer source but the owner and the retry clock formats a date itself` — `Expected` `["dashboard.js", false]`, `Received` `["dashboard.js", true]` |
 | Jest A14 | unscoped the cursor back onto the base rule (`styles.css`: `.history-item-time { cursor: pointer; … }`) | `A14: an activity time older than 30 days is plain text with no toggle` — `Expected pattern: not /\.history-item-time\s*\{[^}]*cursor\s*:\s*pointer/` |
 | Jest DF3b | changed the minute boundary from `< 60` to `<= 60` (`date-format.js`) | `DF3b: each unit boundary rounds down exactly…` — `Expected: "1m ago", Received: "just now"` at `relativeTime(now - 60_000)` |
+| `narrow-layout` (560x520) | remove the `@media (max-width: 700px)` folder-card rule | `card 0 body is crushed to 0 px` |
+| `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` device rule | `device row 1 meta runs under the Revoke button` |
+| `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` summary rule | `summary stats overflow: 338 > 197` |
 | `ui-alignment` | re-pin `.backup-history-item > .version-badge-group` to `1 / 2` in `styles.css` | `badge group gridColumnStart is 2, expected 1` |
 | `ui-alignment` | remove `.backup-history-item > .version-badge-group { grid-area: 1 / 1 }` | `badge group gridColumnStart is auto, expected 1`; Jest `V8`: `Expected pattern: /\.backup-history-item\s*>\s*\.version-badge-group\s*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/` |
 | Jest `V8` | restore the light `--color-success` to `#059669` | `Expected pattern: /html\[data-theme="light"\]\s*\{[^}]*--color-success\s*:\s*#047857/` |

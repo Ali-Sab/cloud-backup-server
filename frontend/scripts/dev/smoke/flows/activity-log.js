@@ -106,12 +106,21 @@ module.exports = {
     // --- The time toggle still swaps relative and absolute, both ways. The
     // second click only has to leave the absolute form: the relative text is
     // recomputed, so an exact match would race the minute boundary.
+    // The time track reserves the absolute width, so toggling must not
+    // reflow the columns to its left: the Event header's right edge stays put.
+    const headEvent = "document.querySelector('#history-list .history-header-row .history-head-event')";
+    const eventRightBefore = await t.eval(`(${headEvent}).getBoundingClientRect().right`);
     const timeRow = t.historyRowJs('server only.txt');
     await t.clickInRow(timeRow, 'server only.txt', 'activity row', '.history-item-time');
     await t.wait(`(() => {
       const el = (${timeRow}).querySelector('.history-item-time');
       return el.textContent === el.getAttribute('title');
     })()`);
+    const eventRightAfter = await t.eval(`(${headEvent}).getBoundingClientRect().right`);
+    if (Math.abs(eventRightAfter - eventRightBefore) > 0.5) {
+      t.fail('the Event header moved ' + (eventRightAfter - eventRightBefore).toFixed(2)
+        + 'px when the time toggled; the time track must reserve the absolute width');
+    }
     const absolute = await t.eval(
       `(${timeRow}).querySelector('.history-item-time').textContent`);
     await t.clickInRow(timeRow, 'server only.txt', 'activity row', '.history-item-time');

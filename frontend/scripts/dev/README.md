@@ -102,6 +102,12 @@ Most flows assert on the DOM, the server, the local files and the engine index;
 the table says which surfaces each one proves. A flow that cannot fail on a
 real regression is a defect in the flow.
 
+`t.pressKey(key)` sends a real `Input.dispatchKeyEvent` keyDown/keyUp pair
+(Enter, Space) through the page's input pipeline, so the renderer's keydown
+listeners and the browser's default activation both see it; and
+`t.focusKeyboardControl(js, what)` asserts focus, `:focus-visible` and the 2px
+DR-16 ring — verified on this harness 2026-12-09.
+
 ### Flows
 
 | Flow | What it does | What it proves |
@@ -130,7 +136,8 @@ real regression is a defect in the flow.
 | `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
 | `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
 | `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock), the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
-| `activity-log` | opens Activity from the header, reads the seeded feed, toggles `server only.txt`'s time, and switches the folder filter to Projects and back | the header row names the columns and leads the list (a static first row, not sticky), every row states `Backup` or `Restore` matching the real history route in order, the seeded restore keeps its provenance title, the device column shows (and a version without one shows no cell), the time toggle round-trips, and the empty state shows no header |
+| `activity-log` | opens Activity from the header, reads the seeded feed, toggles `server only.txt`'s time, and switches the folder filter to Projects and back | the header row names the columns and leads the list (a static first row, not sticky), every row states `Backup` or `Restore` matching the real history route in order, the seeded restore keeps its provenance title, the device column shows (and a version without one shows no cell), the time toggle round-trips without reflowing the Event header, and the empty state shows no header |
+| `keyboard-controls` | opens Documents, focuses the `notes` folder name and presses Enter, then opens Activity, focuses the `server only.txt` time cell and presses Space then Enter | both formerly mouse-only controls are real tab stops that show the DR-16 focus ring and activate from real key events — the folder name opens its folder (breadcrumb names `notes` and `todo.md` reads as a visible row), the time cell toggles relative/absolute — each press follows a poll that the focused element is still `document.activeElement`, while their click behaviour is unchanged (pinned by `activity-log` and Jest `S5`/`A5b`) |
 
 ### Tray probe
 
@@ -291,6 +298,7 @@ assert fires, revert. All of these are recorded here.
 | `activity-log` | append the header on the empty state too | `timed out waiting for:` the Projects empty poll (it requires no `.history-header-row`) |
 | `activity-log` | drop the `device_name` cell from `_buildRow` | `timed out waiting for:` the `alicomputer` device poll |
 | `activity-log` | make the time-toggle listener a no-op | `timed out waiting for:` the `textContent === title` poll |
+| `activity-log` | revert the 4th `.history-list` track to `auto` (drop the reserved time width) | `the Event header moved -78.13px when the time toggled; the time track must reserve the absolute width` |
 | `activity-log` | set the `:is` meta rule's `color` to `var(--color-border)` | `restore event word contrast is 1.47:1, expected at least 4.5:1` |
 | `activity-log` Jest `A7` | remove `.history-header-row { display: none; }` from the 600px block | `Expected pattern: /\.history-header-row\s*\{[^}]*display\s*:\s*none/` |
 | `activity-log` Jest `A7` | move the narrow `.history-item-event` pin off the name line (`grid-area: 2 / 2`) | `Expected pattern: /\.history-item\s*>\s*\.history-item-event[^{]*\{[^}]*grid-area\s*:\s*1\s*\/\s*3/` |
@@ -298,6 +306,20 @@ assert fires, revert. All of these are recorded here.
 | `activity-log` Jest `A9` | drop `.history-item-event` from the `:is` rule | `Expected substring: ".history-item-event"` |
 | `activity-log` Jest `H1` | make `_loadPage` append the header on every page | `expect(received).toHaveLength(expected)` — `Expected length: 1, Received length: 2` (needs the `before_id` route so the second page renders) |
 | `activity-log` `list-alignment` | re-pin `.history-head-event` to `1 / 4` in the base header block | `.history-head-event right 1020 does not line up with .history-item-event right 958.8` |
+| `keyboard-controls` | drop the `tabindex` set in `buildDirectoryRow` | `the notes folder name did not take focus (tabindex missing?)` |
+| `keyboard-controls` | queue a `renderView()` microtask from the folder name's `focus` event (steal focus after the focus assert) | `timed out waiting for:` the `activeElement === el` focus poll |
+| `keyboard-controls` | make the folder-name keydown listener a no-op | `timed out waiting for:` the breadcrumb + visible-`todo.md` poll |
+| `keyboard-controls` Jest `S5` | accept only `Enter` in the folder-name keydown (drop `' '`) | `Expected: false, Received: true` (the Space dispatch-return assert fires first) |
+| `keyboard-controls` Jest `S5` | drop `e.preventDefault()` in the folder-name keydown | `Expected: false, Received: true` |
+| `keyboard-controls` Jest `S5` | drop the click listener's `navigateInto` call | `Expected value: "photos"` / `Received array: ["Docs"]` |
+| `keyboard-controls` Jest `S5` | drop the `role` set in `buildDirectoryRow` | `Expected: "button", Received: null` |
+| `keyboard-controls` Jest `S6` | drop the `if (entry)` guard around the folder name's role/tabindex/keydown | `expect(received).toBeNull()` — `Received: "button"` (the intermediate `x` row) |
+| `keyboard-controls` | drop the `tabindex` set on the time cell | `the server only.txt time cell did not take focus (tabindex missing?)` |
+| `keyboard-controls` | make the time-cell keydown listener a no-op | `timed out waiting for:` the `textContent === title` poll |
+| `keyboard-controls` | accept only `' '` in the time-cell keydown (drop `Enter`) | `timed out waiting for:` the final departure-from-absolute poll |
+| `keyboard-controls` Jest `A13` | drop `e.preventDefault()` in the time-cell keydown | `Expected: false, Received: true` |
+| `keyboard-controls` | remove `[tabindex]` from the DR-16 focus rule | `the notes folder name keyboard ring is "auto 1px", expected "solid 2px"` (the UA default ring still shows; with that assert bypassed the time cell fails the same way) |
+| `keyboard-controls` | make `pressKey` send nothing and return | `timed out waiting for:` the breadcrumb poll |
 | any cloud-button flow | drop its button from the `padding: 0` rule | `icon geometry: <class>: icon is 0xN` (`cloud-archive-btn` in `move-to-cloud`, `cloud-download-btn` in `download`, `cloud-delete-btn` in `delete-cloud`) |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in

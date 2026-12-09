@@ -3039,6 +3039,79 @@ describe('file tree subgrid', () => {
     expect(mediaAt).toBeGreaterThan(metaPinAt);
     expect(mediaAt).toBeGreaterThan(actionsPinAt);
   });
+
+  test('S5: the folder name is keyboard operable — click, Enter and Space all open the folder', async () => {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(nestedEntries());
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    // renderView() rebuilds the list on every navigation: re-query before
+    // each dispatch, never reuse a span a navigation has detached.
+    const nameNow = () => rowFor('photos').querySelector('.file-name.folder-link');
+    const breadcrumb = () => [...document.querySelectorAll('#breadcrumb .breadcrumb-seg')]
+      .map((s) => s.textContent);
+
+    const name = nameNow();
+    expect(name.getAttribute('role')).toBe('button');
+    expect(name.getAttribute('tabindex')).toBe('0');
+    // Ring premise: the DR-16 rule keys on [tabindex].
+    expect(sourceOf('styles.css')).toMatch(/\[tabindex\]\s*:focus-visible/);
+
+    // Click still opens.
+    await click(name);
+    expect(breadcrumb()).toContain('photos');
+    expect(rowFor('a.png')).toBeTruthy();
+    expect(rowFor('notes.txt')).toBeFalsy();
+
+    // Enter opens: back to the root view, then a keydown on the FRESH
+    // span. A cancelable dispatch that was preventDefault'ed returns false.
+    await click($('.breadcrumb-root'));
+    const enterEl = nameNow();
+    expect(
+      enterEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })),
+    ).toBe(false);
+    await settle();
+    expect(breadcrumb()).toContain('photos');
+    expect(rowFor('a.png')).toBeTruthy();
+
+    // Space opens deeper: from inside photos, the fresh raw row's keydown.
+    const rawEl = rowFor('raw').querySelector('.file-name.folder-link');
+    expect(
+      rawEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })),
+    ).toBe(false);
+    await settle();
+    expect(breadcrumb()).toContain('raw');
+    expect(rowFor('b.jpg')).toBeTruthy();
+  });
+
+  test('S6: an intermediate folder node with no entry gets no button role or key handler', async () => {
+    const env = load({});
+    // `x` is only a path segment: no entry names it, but it is a directory
+    // row because it has a child. The role/tabindex/keydown all hang off
+    // `if (entry)`, so this node must stay a plain span.
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse([
+      fileEntry('y.txt', { relativePath: 'x/y.txt' }),
+    ]));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([]));
+    await openFiles(env);
+
+    const name = rowFor('x').querySelector('.file-name.folder-link');
+    expect(name.getAttribute('role')).toBeNull();
+    expect(name.getAttribute('tabindex')).toBeNull();
+
+    const breadcrumb = () => [...document.querySelectorAll('#breadcrumb .breadcrumb-seg')]
+      .map((s) => s.textContent);
+    const before = breadcrumb();
+    // With no listener to preventDefault, the cancelable dispatch returns true
+    // and nothing navigates.
+    expect(
+      name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })),
+    ).toBe(true);
+    await settle();
+    expect(breadcrumb()).toEqual(before);
+    expect(rowFor('x')).toBeTruthy();
+  });
 });
 
 describe('per-file skip in the file browser', () => {
@@ -3961,7 +4034,7 @@ describe('activity subgrid', () => {
     const base = styles.slice(0, found.start);
     expect(base).toMatch(/\.history-list\s*\{[^}]*display\s*:\s*grid/);
     expect(base).toMatch(
-      /\.history-list\s*\{[^}]*grid-template-columns\s*:[^;}]*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s+auto\s+auto\s+auto\s+auto\s+minmax\(\s*0\s*,\s*auto\s*\)/,
+      /\.history-list\s*\{[^}]*grid-template-columns\s*:[^;}]*24px\s+minmax\(\s*0\s*,\s*1fr\s*\)\s+auto\s+minmax\(\s*150px\s*,\s*auto\s*\)\s+auto\s+auto\s+minmax\(\s*0\s*,\s*auto\s*\)/,
     );
     expect(base).toMatch(/\.history-list\s*\{[^}]*align-content\s*:\s*start/);
 
@@ -4103,6 +4176,25 @@ describe('activity subgrid', () => {
   test('A12: the event cell keeps one line', () => {
     const styles = sourceOf('styles.css');
     expect(styles).toMatch(/\.history-item-event\s*\{[^}]*white-space\s*:\s*nowrap/);
+  });
+
+  test('A13: the time cell is keyboard operable — role, tabindex, and Space/Enter toggle both ways', async () => {
+    const createdAt = Date.now() - 5 * 60 * 1000;
+    await openActivity([activityItem(0, { created_at: createdAt })]);
+    const time = $('#history-list .history-item-time');
+    expect(time.getAttribute('role')).toBe('button');
+    expect(time.getAttribute('tabindex')).toBe('0');
+    const relative = time.textContent;
+    expect(
+      time.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })),
+    ).toBe(false);
+    await settle();
+    expect(time.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(
+      time.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })),
+    ).toBe(false);
+    await settle();
+    expect(time.textContent).toBe(relative);
   });
 });
 

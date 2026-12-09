@@ -237,10 +237,18 @@
     const ts = new Date(item.created_at);
     time.textContent = _relativeTime(ts);
     time.setAttribute('title', ts.toLocaleString());
+    // The title stays the absolute date — the toggle reveals it. role +
+    // tabindex make the cell a tab stop; the keys share the click's toggle.
+    time.setAttribute('role', 'button');
+    time.setAttribute('tabindex', '0');
     let showRelative = true;
-    time.addEventListener('click', function () {
+    const toggleTime = function () {
       showRelative = !showRelative;
       time.textContent = showRelative ? _relativeTime(ts) : ts.toLocaleString();
+    };
+    time.addEventListener('click', toggleTime);
+    time.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTime(); }
     });
 
     const size = make('span', _formatSize(item.size), { class: 'history-item-size' });

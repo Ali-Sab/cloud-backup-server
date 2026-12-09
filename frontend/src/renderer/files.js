@@ -1084,6 +1084,15 @@ if (typeof module !== 'undefined') {
     nameEl.addEventListener('click', function () {
       if (entry) navigateInto(entry);
     });
+    if (entry) {
+      // Same pattern as the file rows below: the name is a real tab stop,
+      // and Enter/Space open the folder like a click does.
+      nameEl.setAttribute('role', 'button');
+      nameEl.setAttribute('tabindex', '0');
+      nameEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigateInto(entry); }
+      });
+    }
     li.appendChild(nameEl);
 
     if (entry) {

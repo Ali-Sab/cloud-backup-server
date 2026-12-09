@@ -383,6 +383,58 @@ class SmokeClient {
     );
   }
 
+  /** A real key event to the focused element through CDP's Input domain —
+   *  the renderer's keydown listeners and the browser's default activation
+   *  both see it (verified on this harness, 2026-12-09). `key` is 'Enter'
+   *  or ' '. */
+  async pressKey(key) {
+    this.checkCancelled();
+    const KEYS = {
+      Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' },
+      ' ': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: ' ' },
+    };
+    const k = KEYS[key];
+    if (!k) throw new Error('pressKey: unsupported key ' + JSON.stringify(key));
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 0, ...k });
+    await this.cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', modifiers: 0,
+      key: k.key, code: k.code,
+      windowsVirtualKeyCode: k.windowsVirtualKeyCode, nativeVirtualKeyCode: k.nativeVirtualKeyCode,
+    });
+    return true;
+  }
+
+  /** Focuses the element `js` resolves to and asserts keyboard focus took:
+   *  activeElement, :focus-visible, and the DR-16 ring (2px solid outline).
+   *  A detached or unrendered element fails on its own message, before the
+   *  tabindex hint, so a stale query is not mistaken for a lost focus.
+   *  Runs inside a user-gesture eval, where script focus matches
+   *  :focus-visible (verified on this harness). */
+  async focusKeyboardControl(js, what) {
+    this.checkCancelled();
+    const state = await this.eval(`(() => {
+      const el = ${js};
+      if (!el) throw new Error('no ' + ${JSON.stringify(what)});
+      el.focus();
+      const cs = getComputedStyle(el);
+      return {
+        active: document.activeElement === el,
+        focusVisible: el.matches(':focus-visible'),
+        outline: cs.outlineStyle + ' ' + cs.outlineWidth,
+        connected: el.isConnected,
+        rects: el.getClientRects().length,
+      };
+    })()`);
+    if (!state.connected) this.fail(what + ' is detached from the document');
+    if (state.rects === 0) this.fail(what + ' is not rendered (no client rects)');
+    if (!state.active) this.fail(what + ' did not take focus (tabindex missing?)');
+    if (!state.focusVisible) this.fail(what + ' is focused but :focus-visible does not match');
+    if (state.outline !== 'solid 2px') {
+      this.fail(what + ' keyboard ring is ' + JSON.stringify(state.outline) + ', expected "solid 2px"');
+    }
+    return true;
+  }
+
   /** The raw ipc envelope from window.electronAPI.getAppState(). */
   async getAppState() {
     return this.eval('window.electronAPI.getAppState()');

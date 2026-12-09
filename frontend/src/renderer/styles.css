@@ -2166,7 +2166,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   overflow-y: auto;
   flex: 1;
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto auto auto auto minmax(0, auto);
+  grid-template-columns: 24px minmax(0, 1fr) auto minmax(150px, auto) auto auto minmax(0, auto);
   column-gap: 12px;
   align-items: center;
   align-content: start;

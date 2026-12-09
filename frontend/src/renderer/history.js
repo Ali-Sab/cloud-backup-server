@@ -234,22 +234,29 @@
     body.appendChild(path);
 
     const time = make('span', undefined, { class: 'history-item-time' });
-    const ts = new Date(item.created_at);
-    time.textContent = _relativeTime(ts);
-    time.setAttribute('title', ts.toLocaleString());
-    // The title stays the absolute date — the toggle reveals it. role +
-    // tabindex make the cell a tab stop; the keys share the click's toggle.
-    time.setAttribute('role', 'button');
-    time.setAttribute('tabindex', '0');
-    let showRelative = true;
-    const toggleTime = function () {
-      showRelative = !showRelative;
-      time.textContent = showRelative ? _relativeTime(ts) : ts.toLocaleString();
-    };
-    time.addEventListener('click', toggleTime);
-    time.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTime(); }
-    });
+    const rel = window.DateFormat.relativeTime(item.created_at);
+    const abs = window.DateFormat.formatDateTime(item.created_at);
+    time.textContent = rel;
+    // Past 30 days the relative form is the absolute date, so there is
+    // nothing to toggle: a plain span, no role, tabindex, title or listener.
+    if (rel !== abs) {
+      // The title stays the absolute date — the toggle reveals it. role +
+      // tabindex make the cell a tab stop; the keys share the click's toggle.
+      time.setAttribute('title', abs);
+      time.setAttribute('role', 'button');
+      time.setAttribute('tabindex', '0');
+      let showRelative = true;
+      const toggleTime = function () {
+        showRelative = !showRelative;
+        time.textContent = showRelative
+          ? window.DateFormat.relativeTime(item.created_at)
+          : window.DateFormat.formatDateTime(item.created_at);
+      };
+      time.addEventListener('click', toggleTime);
+      time.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTime(); }
+      });
+    }
 
     const size = make('span', _formatSize(item.size), { class: 'history-item-size' });
 
@@ -273,19 +280,6 @@
   }
 
   // ---- Helpers ----------------------------------------------------------------
-
-  function _relativeTime(date) {
-    const diff = Date.now() - date.getTime();
-    const s = Math.floor(diff / 1000);
-    if (s < 60)  return 'just now';
-    const m = Math.floor(s / 60);
-    if (m < 60)  return m + 'm ago';
-    const h = Math.floor(m / 60);
-    if (h < 24)  return h + 'h ago';
-    const d = Math.floor(h / 24);
-    if (d < 30)  return d + 'd ago';
-    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  }
 
   function _formatSize(bytes) {
     if (bytes == null) return '—';

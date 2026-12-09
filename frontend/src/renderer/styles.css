@@ -2249,8 +2249,11 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 .history-header-row > .history-head-version { grid-area: 1 / 6; text-align: center; }
 .history-header-row > .history-head-device { grid-area: 1 / 7; text-align: right; }
 
-.history-item-time { cursor: pointer; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
-.history-item-time:hover { color: var(--color-text); }
+.history-item-time { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+/* Only the interactive (toggle) cell moves the cursor and lifts on hover. The
+   plain ≥30-day label is static text and must not look clickable. */
+.history-item-time[role="button"] { cursor: pointer; }
+.history-item-time[role="button"]:hover { color: var(--color-text); }
 .history-item-size { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 .history-item-version {
   background: var(--color-bg);

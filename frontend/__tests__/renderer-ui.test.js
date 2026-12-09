@@ -13,9 +13,11 @@ const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\
 
 const SCRIPTS = [
   'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'folder-state-text.js',
+  'date-format.js',
   'dashboard.js', 'files.js', 'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
 ];
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
+const dateFormat = require('../src/renderer/date-format');
 const allSources = () => SCRIPTS.map(sourceOf).join('\n');
 
 const childClasses = (row) => [...row.children].map((el) => el.className);
@@ -84,7 +86,7 @@ function load(state = {}, storage = {}, options = {}) {
   localStorage.clear();
   for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
   delete window._testMode;
-  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons', 'FolderStateText']) delete window[name];
+  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons', 'FolderStateText', 'DateFormat']) delete window[name];
 
   const env = {
     app: {
@@ -169,6 +171,7 @@ function load(state = {}, storage = {}, options = {}) {
   // Under Jest `module` is defined, so diff.js never sets window.Diff itself.
   window.Diff = require('../src/renderer/diff');
   window.FolderStateText = require('../src/renderer/folder-state-text');
+  window.DateFormat = dateFormat;
   if (options.icons !== false) window.Icons = require('../src/renderer/icons').Icons;
   require('../src/renderer/dashboard');
   require('../src/renderer/files');
@@ -661,7 +664,7 @@ describe('account panel', () => {
     expect(shown).toContain('This PC');
     expect(shown).toContain('Old laptop');
     expect(shown).toContain('This device');
-    expect(shown).toContain('Last used ' + new Date(1700000000000).toLocaleString());
+    expect(shown).toContain('Last used ' + dateFormat.formatDateTime(1700000000000));
     expect(shown).toContain('To delete server data, use the web page at ' + SERVER + '/backup/.');
     expect(account().querySelectorAll('a, input')).toHaveLength(0);
     expect(revokeButtons()).toHaveLength(1);
@@ -1165,7 +1168,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the thirteen listed scripts, in order', () => {
+  test('the page loads exactly the fourteen listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
@@ -1491,6 +1494,29 @@ describe('dashboard on the engine', () => {
       method: 'DELETE', path: '/backup/api/folders/1', body: { confirm_name: 'NewDocs' },
     });
     expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
+  });
+
+  test('D11: the Last backup stat is relative first and toggles to the one absolute format', async () => {
+    const last = Date.now() - 2 * 60 * 60 * 1000; // 2h ago, stable across the test
+    await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    const btn = folderCard('Docs').querySelector('.rel-time-btn');
+    expect(btn).toBeTruthy();
+    expect(text(btn)).toBe('2h ago');
+    await click(btn);
+    expect(text(btn)).toBe(dateFormat.formatDateTime(last));
+    await click(btn);
+    expect(text(btn)).toBe('2h ago');
+  });
+
+  test('D11b: a Last backup older than 30 days is a plain span, not a toggle', async () => {
+    const last = Date.now() - 45 * 24 * 60 * 60 * 1000;
+    await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    const cardEl = folderCard('Docs');
+    expect(cardEl.querySelector('.rel-time-btn')).toBeNull();
+    const shown = cardEl.querySelector('.rel-time');
+    expect(shown).toBeTruthy();
+    expect(text(shown)).toBe(dateFormat.formatDateTime(last));
+    expect(shown.getAttribute('title')).toBeNull();
   });
 });
 
@@ -2313,9 +2339,7 @@ describe('version compare', () => {
   const CURRENT_CREATED = 1690000000000;
   const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
 
-  const dateLabel = (ms) => new Date(ms).toLocaleString(undefined, {
-    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-  });
+  const dateLabel = (ms) => dateFormat.formatDateTime(ms);
   const bytes = (value) => {
     const buf = Buffer.from(value, 'utf8');
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -3610,8 +3634,10 @@ describe('history on before_id paging', () => {
     expect(time).toBeTruthy();
     expect(time.textContent).not.toBe('');
     expect(time.textContent).not.toContain('Invalid Date');
-    expect(time.getAttribute('title')).toBe(new Date(createdAt).toLocaleString());
-    expect(time.getAttribute('title')).not.toBe('Invalid Date');
+    // 2021 is past the 30-day cutoff, so the cell is the plain branch.
+    expect(time.textContent).toBe(dateFormat.formatDateTime(createdAt));
+    expect(time.getAttribute('title')).toBeNull();
+    expect(time.getAttribute('role')).toBeNull();
 
     await click($('#history-load-more-btn'));
     const paths = env.bridge.apiRequest.mock.calls.map(([r]) => r.path);
@@ -4098,7 +4124,7 @@ describe('activity subgrid', () => {
     expect(relative).toMatch(/ago$/);
 
     await click(time);
-    expect(time.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(time.textContent).toBe(dateFormat.formatDateTime(createdAt));
     expect(time.textContent).not.toBe(relative);
 
     // A second click returns to the relative form, so the toggle is not one-way.
@@ -4215,7 +4241,7 @@ describe('activity subgrid', () => {
     expect(body).toMatch(/color\s*:\s*var\(--color-muted\)/);
 
     const hoverMatch = styles.match(
-      /\.history-item-time\s*:\s*hover\s*\{[^}]*color\s*:\s*var\(--color-text\)[^}]*\}/,
+      /\.history-item-time\[role\s*=\s*"button"\]\s*:\s*hover\s*\{[^}]*color\s*:\s*var\(--color-text\)[^}]*\}/,
     );
     expect(hoverMatch).toBeTruthy();
 
@@ -4270,12 +4296,34 @@ describe('activity subgrid', () => {
       time.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })),
     ).toBe(false);
     await settle();
-    expect(time.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(time.textContent).toBe(dateFormat.formatDateTime(createdAt));
     expect(
       time.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })),
     ).toBe(false);
     await settle();
     expect(time.textContent).toBe(relative);
+  });
+
+  test('A14: an activity time older than 30 days is plain text with no toggle', async () => {
+    const createdAt = Date.now() - 45 * 24 * 60 * 60 * 1000;
+    await openActivity([activityItem(0, { created_at: createdAt })]);
+    const time = $('#history-list .history-item-time');
+    expect(time.textContent).toBe(dateFormat.formatDateTime(createdAt));
+    expect(time.getAttribute('title')).toBeNull();
+    expect(time.getAttribute('role')).toBeNull();
+    expect(time.getAttribute('tabindex')).toBeNull();
+
+    // The plain stale label must not look clickable: the cursor and hover
+    // affordances are scoped to the interactive [role="button"] case only.
+    const styles = sourceOf('styles.css');
+    expect(styles).toMatch(
+      /\.history-item-time\[role\s*=\s*"button"\]\s*\{[^}]*cursor\s*:\s*pointer/,
+    );
+    expect(styles).toMatch(
+      /\.history-item-time\[role\s*=\s*"button"\]\s*:\s*hover\s*\{[^}]*color\s*:\s*var\(--color-text\)/,
+    );
+    // The base rule may still carry layout, but never the pointer cursor.
+    expect(styles).not.toMatch(/\.history-item-time\s*\{[^}]*cursor\s*:\s*pointer/);
   });
 });
 

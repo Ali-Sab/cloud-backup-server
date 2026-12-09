@@ -72,7 +72,8 @@
       if (d.current) {
         li.appendChild(make('span', 'This device', { class: 'device-current' }));
       }
-      li.appendChild(make('span', 'Last used ' + new Date(d.last_used_at).toLocaleString(),
+      li.appendChild(make('span',
+        'Last used ' + window.DateFormat.formatDateTime(d.last_used_at),
         { class: 'device-meta' }));
       if (!d.current) {
         li.appendChild(action('Revoke', function () { revoke(d, list); },

@@ -78,18 +78,15 @@ function fileTypeIcon(filename) {
 }
 
 /**
- * Format a millisecond timestamp as a locale-aware date+time string.
- * Returns '—' for falsy or zero values.
- * Pure function — no DOM or IPC dependencies.
+ * Format a millisecond timestamp with the app's one absolute format.
+ * Delegates to window.DateFormat.formatDateTime (date-format.js); the Jest
+ * harnesses set window.DateFormat before this module loads. Returns '—'
+ * for falsy or zero values.
  * @param {number} ms
  * @returns {string}
  */
 function formatDate(ms) {
-  if (!ms) return '—';
-  return new Date(ms).toLocaleString(undefined, {
-    year: 'numeric', month: 'short', day: 'numeric',
-    hour: '2-digit', minute: '2-digit',
-  });
+  return window.DateFormat.formatDateTime(ms);
 }
 
 /**

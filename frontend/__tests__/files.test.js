@@ -9,6 +9,9 @@
 global.window = global.window || {};
 window._testMode = true;
 
+// files.js's formatDate delegates to the shared rule; provide it first.
+window.DateFormat = require('../src/renderer/date-format');
+
 const {
   engineSummaryToast,
   restoreResultText,
@@ -209,6 +212,11 @@ describe('formatDate', () => {
     expect(typeof result).toBe('string');
     expect(result.length).toBeGreaterThan(0);
     expect(result).not.toBe('—');
+  });
+
+  test('delegates to the shared rule (window.DateFormat.formatDateTime)', () => {
+    expect(formatDate(1_700_000_000_000))
+      .toBe(window.DateFormat.formatDateTime(1_700_000_000_000));
   });
 });
 

@@ -935,19 +935,18 @@ if (typeof module !== 'undefined') {
 
   /**
    * Build a <button class="rel-time-btn"> that toggles between relative time
-   * display and the absolute date on click.
+   * display and the absolute date on click. A timestamp at least 30 days old
+   * has no relative form left, so it is a plain <span class="rel-time">.
    * @param {number} ms  Unix milliseconds
-   * @returns {HTMLButtonElement}
+   * @returns {HTMLButtonElement|HTMLSpanElement}
    */
   function buildRelTimeButton(ms) {
+    const relLabel = window.DateFormat.relativeTime(ms);
+    const absLabel = window.DateFormat.formatDateTime(ms);
+    if (relLabel === absLabel) return make('span', absLabel, { class: 'rel-time' });
+
     const btn = make('button', undefined, { class: 'rel-time-btn', type: 'button' });
     btn.title = 'Click to toggle absolute date';
-
-    const relLabel = relativeTime(ms);
-    const absLabel = new Date(ms).toLocaleString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit',
-    });
 
     let showingRel = true;
     btn.textContent = relLabel;
@@ -966,17 +965,6 @@ if (typeof module !== 'undefined') {
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
     if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
-  }
-
-  function relativeTime(ms) {
-    const secs = Math.floor((Date.now() - ms) / 1000);
-    if (secs < 60) return 'just now';
-    const mins = Math.floor(secs / 60);
-    if (mins < 60) return mins + 'm ago';
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return hours + 'h ago';
-    const days = Math.floor(hours / 24);
-    return days + 'd ago';
   }
 
   // ---- Expose -------------------------------------------------------------

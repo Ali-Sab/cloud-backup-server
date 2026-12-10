@@ -391,6 +391,17 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 	require.NotContains(t, css, "user-select")
 }
 
+// TestAppJSBrowse pins when the cached file list is dropped. The web-browse smoke flow
+// cannot show these: paths of one account must not stay in the page after it signs out,
+// and each request that changes data makes the list stale.
+func TestAppJSBrowse(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	require.Contains(t, signIn, "media = null;")
+	request := appSection(t, src, "function api(", "function viewSignIn()")
+	require.Regexp(t, `method !== 'GET'[\s\S]*media = null;`, request)
+}
+
 func TestStyleCSSHasDarkMode(t *testing.T) {
 	src := readStatic(t, "static/style.css")
 	require.NotEmpty(t, src)

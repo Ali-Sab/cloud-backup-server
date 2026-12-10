@@ -84,6 +84,31 @@ function seed(fake, mp4) {
   media('VID_0002.MP4', mp4);
   media('VID_0003.MOV', broken);
   media('VID_0004.mp4', Buffer.from('<!doctype html><script>window.__pwned=1;document.title="pwned"</script>'));
+
+  // Day folders, for the sort order and the type lists. Times are local.
+  const at = (y, m, d, h = 12) => new Date(y, m - 1, d, h).getTime();
+  const camera = fake.addFolder('Camera');
+  const addAt = (name, data, mtime) => fake.addVersion(camera.id, name, data, { mtime_ms: mtime });
+  addAt('2026-01-05/IMG_0001.JPG', still, at(2026, 1, 5, 11));
+  // The date of the folder wins over this file time.
+  addAt('2026-01-05/IMG_0002.JPG', still, at(2026, 4, 20));
+  addAt('2026-01-05/Live/IMG_0001.JPG.MOV', mov, at(2026, 1, 5, 11));
+  addAt('2026-01-05/Live/IMG_0099.MOV', mov, at(2026, 1, 5, 9));
+  addAt('2026-02-10/IMG_0003.JPG', still, at(2026, 2, 10));
+  // Equal times: the number in the name gives the order.
+  addAt('2026-02-10/BURST_2.JPG', still, at(2026, 2, 10, 8));
+  addAt('2026-02-10/BURST_10.JPG', still, at(2026, 2, 10, 8));
+  fake.markFileMissing('2026-02-10/BURST_2.JPG', camera.id);
+  addAt('2026-02-10/Live/IMG_0003.MOV', mov, at(2026, 2, 10));
+  addAt('2026-02-10/Video/VID_0001.MOV', mov, at(2026, 2, 10));
+  addAt('2026-03-15/IMG_0004.JPG', still, at(2026, 3, 15, 12));
+  addAt('2026-03-15/IMG_0005.JPG', still, at(2026, 3, 15, 11));
+  addAt('2026-03-15/Live/IMG_0004.JPG.MOV', mov, at(2026, 3, 15, 12));
+  addAt('2026-03-15/VID_0002.MP4', mp4, at(2026, 3, 15, 10));
+  addAt('Extras/notes.txt', Buffer.from('x\n'), at(2026, 1, 1));
+  addAt('old.png', bitmap(64, 48, [90, 90, 90]).toPNG(), at(2025, 6, 1));
+  const papers = fake.addFolder('Papers');
+  fake.addVersion(papers.id, 'a.txt', Buffer.from('x\n'));
 }
 
 async function main() {

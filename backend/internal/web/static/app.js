@@ -10,6 +10,16 @@
   var siblings = null;   // {id, dir, paths}: photo paths of one listed folder
   var lastFile = null;   // {id, path}: the list scrolls back to this row
   var steppedBy = null;  // id of the step button that opens the next photo
+  var media = null;      // {id, files: Promise}: every file of one folder, for the type lists
+  var filtered = new WeakMap();  // a file list of media -> its type lists, dropped with it
+  var sortKey = 'cb-sort';
+  var sortChoice = readSort();   // 'newest' | 'oldest' | 'name'
+  var collator = new Intl.Collator(undefined, {numeric: true});
+  var kinds = {
+    photos: {title: 'Photos', one: 'Photo', empty: 'No photos in this folder.'},
+    live: {title: 'Live Photos', one: 'Live Photo', empty: 'No Live Photos in this folder.'},
+    videos: {title: 'Videos', one: 'Video', empty: 'No videos in this folder.'}
+  };
 
   function el(tag) {
     return document.createElement(tag);
@@ -120,8 +130,222 @@
     });
   }
 
-  function fileHash(id, path) {
-    return '#/f/' + id + '/file?path=' + encodeURIComponent(path);
+  // The browser can refuse storage. The choice then lasts until a reload.
+  function readSort() {
+    var v = null;
+    try {
+      v = localStorage.getItem(sortKey);
+    } catch (e) {
+      // Use the default.
+    }
+    return v === 'oldest' || v === 'name' ? v : 'newest';
+  }
+
+  function saveSort(value) {
+    sortChoice = value;
+    siblings = null;  // it holds the old order
+    try {
+      localStorage.setItem(sortKey, value);
+    } catch (e) {
+      // The choice still applies to this page.
+    }
+  }
+
+  function sortControl(onChange) {
+    var label = el('label');
+    label.className = 'sort';
+    addText(label, 'Sort');
+    var select = el('select');
+    select.id = 'sort';
+    [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name (A to Z)']].forEach(function (o) {
+      var option = el('option');
+      option.value = o[0];
+      option.textContent = o[1];
+      select.appendChild(option);
+    });
+    select.value = sortChoice;
+    select.addEventListener('change', function () {
+      saveSort(select.value);
+      onChange();
+    });
+    label.appendChild(select);
+    return label;
+  }
+
+  // A date at the start of a folder name wins over the file time.
+  function dayOf(path, mtime) {
+    var segments = path.split('/').slice(0, -1);
+    for (var i = 0; i < segments.length; i += 1) {
+      var match = /^\d{4}-\d{2}-\d{2}(?!\d)/.exec(segments[i]);
+      if (match) {
+        return match[0];
+      }
+    }
+    var d = new Date(mtime);
+    if (!(mtime > 0) || isNaN(d.getTime())) {
+      return '';
+    }
+    return String(d.getFullYear()).padStart(4, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function dayLabel(day) {
+    if (day === '') {
+      return '';
+    }
+    var parts = day.split('-');
+    return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+      .toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+  }
+
+  // a and b also carry day, from dayOf.
+  function compareFiles(a, b) {
+    if (a.day !== b.day) {
+      return a.day < b.day ? -1 : 1;
+    }
+    return a.mtime - b.mtime || collator.compare(a.path, b.path);
+  }
+
+  // The server order is the name order.
+  function sortEntries(dir, entries) {
+    if (sortChoice === 'name') {
+      return entries.slice();
+    }
+    var sign = sortChoice === 'newest' ? -1 : 1;
+    var dirs = entries.filter(function (e) {
+      return e.type === 'dir';
+    });
+    var files = entries.filter(function (e) {
+      return e.type !== 'dir';
+    });
+    dirs.sort(function (a, b) {
+      var aDated = /^\d{4}-\d{2}/.test(a.name);
+      var bDated = /^\d{4}-\d{2}/.test(b.name);
+      if (aDated !== bDated) {
+        return aDated ? 1 : -1;
+      }
+      return aDated ? sign * collator.compare(a.name, b.name) : 0;
+    });
+    var keys = new Map();
+    files.forEach(function (e) {
+      var path = dir === '' ? e.name : dir + '/' + e.name;
+      var mtime = e.file ? e.file.current.mtime_ms : 0;
+      keys.set(e, {path: path, mtime: mtime, day: dayOf(path, mtime)});
+    });
+    files.sort(function (a, b) {
+      return sign * compareFiles(keys.get(a), keys.get(b));
+    });
+    return dirs.concat(files);
+  }
+
+  // The phone app keeps the photo extension in the clip name, or replaces it.
+  function clipNames(name) {
+    var lower = name.toLowerCase();
+    return [lower + '.mov', lower.replace(/\.[^.]*$/, '') + '.mov'];
+  }
+
+  function inLiveDir(path) {
+    var d = parentDir(path);
+    return d === 'Live' || d.slice(-5) === '/Live';
+  }
+
+  function baseName(path) {
+    return path.slice(path.lastIndexOf('/') + 1);
+  }
+
+  function liveDirOf(dir) {
+    return dir === '' ? 'Live' : dir + '/Live';
+  }
+
+  function listFiles(id, after, out) {
+    return api('GET', '/folders/' + id + '/files?limit=1000&after=' + encodeURIComponent(after)).then(function (data) {
+      (data.files || []).forEach(function (f) {
+        out.push({
+          path: f.path,
+          size: f.current.size,
+          mtime: f.current.mtime_ms,
+          missing: f.missing_since !== null && f.missing_since !== undefined,
+          day: dayOf(f.path, f.current.mtime_ms)
+        });
+      });
+      return data.next_after ? listFiles(id, data.next_after, out) : out;
+    });
+  }
+
+  function loadMedia(id) {
+    if (media !== null && media.id === id) {
+      return media.files;
+    }
+    var entry = {id: id, files: null};
+    media = entry;
+    entry.files = listFiles(id, '', []).catch(function (err) {
+      if (media === entry) {
+        media = null;
+      }
+      throw err;
+    });
+    return entry.files;
+  }
+
+  // Keeps each result, so that a step does not sort the whole list again.
+  function filterMedia(files, kind) {
+    var lists = filtered.get(files);
+    if (lists === undefined) {
+      lists = {};
+      filtered.set(files, lists);
+    }
+    var key = kind + ' ' + sortChoice;
+    if (lists[key] !== undefined) {
+      return lists[key];
+    }
+    var clips = new Set();
+    files.forEach(function (f) {
+      if (inLiveDir(f.path) && /\.mov$/i.test(f.path)) {
+        clips.add(parentDir(f.path) + '/' + baseName(f.path).toLowerCase());
+      }
+    });
+    var out = [];
+    files.forEach(function (f) {
+      var liveDir = liveDirOf(parentDir(f.path));
+      var live = isLiveStillName(f.path) && clipNames(baseName(f.path)).some(function (name) {
+        return clips.has(liveDir + '/' + name);
+      });
+      var keep = kind === 'photos' ? isPhotoName(f.path) :
+        kind === 'live' ? live : isVideoName(f.path) && !inLiveDir(f.path);
+      if (keep) {
+        out.push({path: f.path, size: f.size, mtime: f.mtime, missing: f.missing, live: live, day: f.day});
+      }
+    });
+    var sign = sortChoice === 'newest' ? -1 : 1;
+    out.sort(function (a, b) {
+      if (sortChoice === 'name') {
+        return collator.compare(baseName(a.path), baseName(b.path)) || collator.compare(a.path, b.path);
+      }
+      return sign * compareFiles(a, b);
+    });
+    lists[key] = out;
+    return out;
+  }
+
+  function typeHash(id, kind) {
+    return '#/f/' + id + '/type?kind=' + kind;
+  }
+
+  function kindBar(id, current) {
+    var bar = el('div');
+    bar.className = 'types';
+    ['', 'photos', 'live', 'videos'].forEach(function (k) {
+      var a = k === '' ? link('#/f/' + id + '?dir=', 'By day') : link(typeHash(id, k), kinds[k].title);
+      a.className = 'button';
+      if (k === current) {
+        a.setAttribute('aria-current', 'page');
+      }
+      bar.appendChild(a);
+    });
+    return bar;
+  }
+
+  function fileHash(id, path, kind) {
+    return '#/f/' + id + '/file?path=' + encodeURIComponent(path) + (kind ? '&type=' + kind : '');
   }
 
   function previewURL(id, path, versionID) {
@@ -208,11 +432,8 @@
   // Lists only the Live folder next to the photo, not the whole backup folder.
   // Resolves to {path, versionID} or null.
   function findClip(id, filePath) {
-    var dir = parentDir(filePath);
-    var liveDir = dir === '' ? 'Live' : dir + '/Live';
-    var name = filePath.slice(filePath.lastIndexOf('/') + 1).toLowerCase();
-    // The phone app keeps the photo extension in the clip name, or replaces it.
-    var wanted = [name + '.mov', name.replace(/\.[^.]*$/, '') + '.mov'];
+    var liveDir = liveDirOf(parentDir(filePath));
+    var wanted = clipNames(baseName(filePath));
     return api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(liveDir)).then(function (tree) {
       var entries = tree.entries || [];
       for (var w = 0; w < wanted.length; w += 1) {
@@ -317,7 +538,7 @@
     video.src = src;
   }
 
-  function stepButton(buttonID, text, id, path) {
+  function stepButton(buttonID, text, id, path, kind) {
     var button = el('button');
     button.type = 'button';
     button.id = buttonID;
@@ -326,19 +547,19 @@
     button.addEventListener('click', function () {
       steppedBy = buttonID;
       // replace, so that Back returns to the list and not through every photo.
-      location.replace(fileHash(id, path));
+      location.replace(fileHash(id, path, kind));
     });
     return button;
   }
 
-  function renderPhotoNav(row, id, filePath, paths, focusID) {
+  function renderPhotoNav(row, id, filePath, paths, focusID, kind) {
     var i = paths.indexOf(filePath);
     if (i < 0 || paths.length < 2) {
       return;
     }
-    row.appendChild(stepButton('photo-prev', 'Previous', id, paths[i - 1]));
-    addText(row, 'Photo ' + (i + 1) + ' of ' + paths.length, 'span', 'meta');
-    row.appendChild(stepButton('photo-next', 'Next', id, paths[i + 1]));
+    row.appendChild(stepButton('photo-prev', 'Previous', id, paths[i - 1], kind));
+    addText(row, (kind ? kinds[kind].one : 'Photo') + ' ' + (i + 1).toLocaleString() + ' of ' + paths.length.toLocaleString(), 'span', 'meta');
+    row.appendChild(stepButton('photo-next', 'Next', id, paths[i + 1], kind));
     if (focusID !== null) {
       var target = row.querySelector('#' + focusID);
       if (target.disabled) {
@@ -349,18 +570,32 @@
     }
   }
 
-  function loadPhotoNav(token, row, id, filePath, focusID) {
+  function loadPhotoNav(token, row, id, filePath, focusID, kind) {
+    if (kind) {
+      loadMedia(id).then(function (files) {
+        if (token !== routeToken) {
+          return;
+        }
+        var paths = filterMedia(files, kind).map(function (f) {
+          return f.path;
+        });
+        renderPhotoNav(row, id, filePath, paths, focusID, kind);
+      }).catch(function () {
+        // The file still shows without the step buttons.
+      });
+      return;
+    }
     var dir = parentDir(filePath);
     if (siblings !== null && siblings.id === id && siblings.dir === dir && siblings.paths.indexOf(filePath) >= 0) {
-      renderPhotoNav(row, id, filePath, siblings.paths, focusID);
+      renderPhotoNav(row, id, filePath, siblings.paths, focusID, null);
       return;
     }
     api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(dir)).then(function (tree) {
       if (token !== routeToken) {
         return;
       }
-      siblings = {id: id, dir: dir, paths: photoPaths(dir, tree.entries || [])};
-      renderPhotoNav(row, id, filePath, siblings.paths, focusID);
+      siblings = {id: id, dir: dir, paths: photoPaths(dir, sortEntries(dir, tree.entries || []))};
+      renderPhotoNav(row, id, filePath, siblings.paths, focusID, null);
     }).catch(function () {
       // The photo still shows without the step buttons.
     });
@@ -404,16 +639,26 @@
   }
 
   function api(method, path, body) {
+    // A change on the server makes the type lists stale. Drop them before the request,
+    // after a lost reply and after the answer: a read can start in between.
+    function dropMedia() {
+      if (method !== 'GET') {
+        media = null;
+      }
+    }
+    dropMedia();
     return fetch('/backup/api' + path, {
       method: method,
       credentials: 'same-origin',
       headers: body === undefined ? {} : {'Content-Type': 'application/json'},
       body: body === undefined ? undefined : JSON.stringify(body)
     }).catch(function () {
+      dropMedia();
       var err = new Error('network');
       err.status = 0;
       throw err;
     }).then(function (res) {
+      dropMedia();
       if (res.status === 204) {
         setSignedIn(true);
         return null;
@@ -461,6 +706,7 @@
     setSignedIn(false);
     siblings = null;
     lastFile = null;
+    media = null;
     stopMedia();
     view.textContent = '';
     var p = el('p');
@@ -591,6 +837,11 @@
     var path = qIndex === -1 ? hash : hash.slice(0, qIndex);
     var query = new URLSearchParams(qIndex === -1 ? '' : hash.slice(qIndex + 1));
 
+    // Only the type lists and their files share the file list. Any other page drops it.
+    if (!/^#\/f\/\d+\/type$/.test(path) && !(/^#\/f\/\d+\/file$/.test(path) && query.has('type'))) {
+      media = null;
+    }
+
     if (path === '#/' || path === '') {
       viewFolders(token);
       return;
@@ -611,7 +862,17 @@
       viewDevices(token);
       return;
     }
-    var m = /^#\/f\/(\d+)$/.exec(path);
+    var m = /^#\/f\/(\d+)\/type$/.exec(path);
+    if (m) {
+      var kind = query.get('kind');
+      if (Object.prototype.hasOwnProperty.call(kinds, kind)) {
+        viewType(token, m[1], kind);
+      } else {
+        location.hash = '#/f/' + m[1] + '?dir=';
+      }
+      return;
+    }
+    m = /^#\/f\/(\d+)$/.exec(path);
     if (m) {
       viewTree(token, m[1], query.get('dir') || '');
       return;
@@ -623,7 +884,8 @@
         location.hash = '#/';
         return;
       }
-      viewFile(token, m[1], filePath);
+      var type = query.get('type');
+      viewFile(token, m[1], filePath, Object.prototype.hasOwnProperty.call(kinds, type) ? type : null);
       return;
     }
     location.hash = '#/';
@@ -691,11 +953,63 @@
     return nav;
   }
 
-  function renderTree(token, id, dir, folder, tree) {
+  function folderTop(id, dir, folder) {
     view.appendChild(breadcrumb(id, dir));
-    var heading = el('h2');
-    heading.textContent = folder.name;
-    view.appendChild(heading);
+    addText(view, folder.name, 'h2');
+  }
+
+  function renderTree(token, id, dir, folder, tree) {
+    folderTop(id, dir, folder);
+    if (dir === '') {
+      view.appendChild(kindBar(id, ''));
+    }
+
+    var entries = tree.entries || [];
+    if (entries.length === 0) {
+      addText(view, 'This folder is empty.', 'p', 'meta');
+    } else {
+      view.appendChild(sortControl(renderRows));
+    }
+    var list = el('div');
+    view.appendChild(list);
+
+    function renderRows() {
+      list.textContent = '';
+      var lastRow = null;
+      var sorted = sortEntries(dir, entries);
+      sorted.forEach(function (entry) {
+        var full = dir === '' ? entry.name : dir + '/' + entry.name;
+        var row = el('div');
+        row.className = 'row';
+        if (entry.type === 'dir') {
+          row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), entry.name));
+          if (entry.missing_since !== null && entry.missing_since !== undefined) {
+            addText(row, 'missing', 'span', 'badge');
+          }
+        } else {
+          row.appendChild(link(fileHash(id, full), entry.name));
+          if (lastFile !== null && lastFile.id === id && lastFile.path === full) {
+            lastRow = row;
+          }
+          if (entry.file) {
+            addText(row, fmtBytes(entry.file.current.size), 'span', 'meta');
+            if (entry.file.missing_since !== null && entry.file.missing_since !== undefined) {
+              addText(row, 'missing', 'span', 'badge');
+            }
+          }
+        }
+        list.appendChild(row);
+      });
+      siblings = {id: id, dir: dir, paths: photoPaths(dir, sorted)};
+      lastFile = null;
+      if (lastRow !== null) {
+        lastRow.scrollIntoView({block: 'center'});
+      }
+    }
+
+    if (tree.truncated) {
+      addText(view, 'The list is truncated.', 'p', 'meta');
+    }
 
     var actions = el('div');
     actions.className = 'actions';
@@ -708,39 +1022,7 @@
     actions.appendChild(renameButton);
     actions.appendChild(deleteButton);
     view.appendChild(actions);
-
-    var entries = tree.entries || [];
-    if (entries.length === 0) {
-      addText(view, 'This folder is empty.', 'p', 'meta');
-    }
-    var lastRow = null;
-    entries.forEach(function (entry) {
-      var full = dir === '' ? entry.name : dir + '/' + entry.name;
-      var row = el('div');
-      row.className = 'row';
-      if (entry.type === 'dir') {
-        row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), entry.name));
-        if (entry.missing_since !== null && entry.missing_since !== undefined) {
-          addText(row, 'missing', 'span', 'badge');
-        }
-      } else {
-        row.appendChild(link(fileHash(id, full), entry.name));
-        if (lastFile !== null && lastFile.id === id && lastFile.path === full) {
-          lastRow = row;
-        }
-        if (entry.file) {
-          addText(row, fmtBytes(entry.file.current.size), 'span', 'meta');
-          if (entry.file.missing_since !== null && entry.file.missing_since !== undefined) {
-            addText(row, 'missing', 'span', 'badge');
-          }
-        }
-      }
-      view.appendChild(row);
-    });
-
-    if (tree.truncated) {
-      addText(view, 'The list is truncated.', 'p', 'meta');
-    }
+    renderRows();
 
     renameButton.addEventListener('click', function () {
       askRename(folder.name).then(function (value) {
@@ -787,20 +1069,10 @@
         });
       });
     });
-
-    siblings = {id: id, dir: dir, paths: photoPaths(dir, entries)};
-    lastFile = null;
-    if (lastRow !== null) {
-      lastRow.scrollIntoView({block: 'center'});
-    }
   }
 
-  function viewTree(token, id, dir) {
-    clearView();
-    api('GET', '/folders').then(function (data) {
-      if (token !== routeToken) {
-        return;
-      }
+  function getFolder(id) {
+    return api('GET', '/folders').then(function (data) {
       var folder = null;
       var folders = data.folders || [];
       folders.forEach(function (f) {
@@ -813,6 +1085,16 @@
         missing.status = 404;
         missing.code = 'folder_in_bin';
         throw missing;
+      }
+      return folder;
+    });
+  }
+
+  function viewTree(token, id, dir) {
+    clearView();
+    getFolder(id).then(function (folder) {
+      if (token !== routeToken) {
+        return;
       }
       return api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(dir)).then(function (tree) {
         if (token !== routeToken) {
@@ -828,7 +1110,82 @@
     });
   }
 
-  function viewFile(token, id, filePath) {
+  function viewType(token, id, kind) {
+    clearView();
+    getFolder(id).then(function (folder) {
+      if (token !== routeToken) {
+        return;
+      }
+      folderTop(id, '', folder);
+      view.appendChild(kindBar(id, kind));
+      var body = el('div');
+      view.appendChild(body);
+      addText(body, 'Loading…', 'p', 'meta');
+
+      return loadMedia(id).then(function (files) {
+        if (token !== routeToken) {
+          return;
+        }
+        body.textContent = '';
+        if (filterMedia(files, kind).length === 0) {
+          addText(body, kinds[kind].empty, 'p', 'meta');
+          lastFile = null;
+          return;
+        }
+        body.appendChild(sortControl(render));
+        var count = addText(body, '', 'p', 'meta count');
+        var list = el('div');
+        body.appendChild(list);
+
+        function render() {
+          var rows = filterMedia(files, kind);
+          count.textContent = rows.length.toLocaleString() + ' ' + (rows.length === 1 ? kinds[kind].one : kinds[kind].title);
+          var fragment = document.createDocumentFragment();
+          var lastRow = null;
+          rows.forEach(function (item) {
+            var row = el('div');
+            row.className = 'row';
+            row.appendChild(link(fileHash(id, item.path, kind), baseName(item.path)));
+            var label = dayLabel(item.day);
+            if (label !== '') {
+              addText(row, label, 'span', 'meta');
+            }
+            addText(row, fmtBytes(item.size), 'span', 'meta');
+            if (kind === 'photos' && item.live) {
+              addText(row, 'Live Photo', 'span', 'meta');
+            }
+            if (item.missing) {
+              addText(row, 'missing', 'span', 'badge');
+            }
+            if (lastFile !== null && lastFile.id === id && lastFile.path === item.path) {
+              lastRow = row;
+            }
+            fragment.appendChild(row);
+          });
+          list.textContent = '';
+          list.appendChild(fragment);
+          lastFile = null;
+          if (lastRow !== null) {
+            lastRow.scrollIntoView({block: 'center'});
+          }
+        }
+
+        render();
+      }).catch(function (err) {
+        if (token !== routeToken) {
+          return;
+        }
+        showError(body, err);
+      });
+    }).catch(function (err) {
+      if (token !== routeToken) {
+        return;
+      }
+      showError(view, err);
+    });
+  }
+
+  function viewFile(token, id, filePath, kind) {
     var stepped = steppedBy;
     steppedBy = null;
     clearView();
@@ -840,7 +1197,9 @@
       var versions = data.versions || [];
       var parent = parentDir(file.path);
 
-      view.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(parent), 'Back'));
+      var back = kind ? typeHash(id, kind) : '#/f/' + id + '?dir=' + encodeURIComponent(parent);
+
+      view.appendChild(link(back, 'Back'));
 
       var heading = el('h2');
       heading.textContent = file.path;
@@ -859,6 +1218,7 @@
       }
 
       lastFile = {id: id, path: file.path};
+      var videoNav = null;
       if (isPhotoName(file.path)) {
         var photoNav = el('div');
         photoNav.className = 'photo-nav';
@@ -874,7 +1234,7 @@
             resolve();
           });
         });
-        loadPhotoNav(token, photoNav, id, file.path, stepped);
+        loadPhotoNav(token, photoNav, id, file.path, stepped, kind);
         if (isLiveStillName(file.path)) {
           // No motion control until the photo shows: a browser that cannot show it gets no button.
           Promise.all([shown, findClip(id, file.path)]).then(function (results) {
@@ -885,6 +1245,12 @@
           });
         }
       } else if (isVideoName(file.path)) {
+        if (kind) {
+          videoNav = el('div');
+          videoNav.className = 'photo-nav';
+          view.appendChild(videoNav);
+          loadPhotoNav(token, videoNav, id, file.path, stepped, kind);
+        }
         var videoBox = el('div');
         videoBox.className = 'video-box';
         view.appendChild(videoBox);
@@ -936,11 +1302,15 @@
         deleteVersionButton.type = 'button';
         deleteVersionButton.textContent = 'Delete version';
         deleteVersionButton.addEventListener('click', function () {
-          deleteVersion(token, id, file, versions, v, parent);
+          deleteVersion(token, id, file, versions, v, back);
         });
         row.appendChild(deleteVersionButton);
         view.appendChild(row);
       });
+      // Only now is the page long enough to scroll to the step buttons.
+      if (videoNav !== null && stepped !== null) {
+        videoNav.scrollIntoView({block: 'start'});
+      }
 
       deleteFileButton.addEventListener('click', function () {
         var warns = [];
@@ -961,7 +1331,7 @@
               return;
             }
             setNotice('The file went to the bin.');
-            navigate('#/f/' + id + '?dir=' + encodeURIComponent(parent));
+            navigate(back);
           }).catch(function (err) {
             if (token !== routeToken) {
               return;
@@ -978,7 +1348,7 @@
     });
   }
 
-  function deleteVersion(token, id, file, versions, v, parent) {
+  function deleteVersion(token, id, file, versions, v, back) {
     var warns = [];
     if (versions.length === 1) {
       warns.push('This is the only remaining version. The whole file goes to the bin.');
@@ -1001,7 +1371,7 @@
         }
         if (resp && resp.kind === 'file') {
           setNotice('The file went to the bin.');
-          navigate('#/f/' + id + '?dir=' + encodeURIComponent(parent));
+          navigate(back);
         } else {
           route();
         }

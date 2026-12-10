@@ -207,6 +207,36 @@ select {
   margin-top: 8px;
 }
 
+.types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+@media (max-width: 479px) {
+  .types {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+a.button[aria-current] {
+  border: 2px solid var(--accent);
+  font-weight: 600;
+}
+
+.sort {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.sort select {
+  margin: 0;
+}
+
 .photo-nav {
   display: flex;
   justify-content: space-between;

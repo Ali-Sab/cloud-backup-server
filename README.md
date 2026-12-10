@@ -112,6 +112,9 @@ version. In the version list you can also compare a version with the current one
 
 The same service serves the web page at `/backup/`. No extra deploy is needed. Sign in through
 account-manager. The page can browse folders and versions, search, view history and manage devices.
+Folder lists sort newest first by default. The sort choice (oldest first, or name) is remembered in
+that browser. The top of a backup folder has a **By day** tab and **Photos**, **Live Photos** and
+**Videos** lists. Search matches part of the file path, not only the file name.
 JPG and PNG photos show on the file page. HEIC photos show in Safari (version 17 or later, and any
 browser on iOS 17 or later); other browsers say to download them. Videos (MOV, MP4) play on the file
 page. A Live Photo with its motion backed up has a **Play motion** button. Tap the photo or the button

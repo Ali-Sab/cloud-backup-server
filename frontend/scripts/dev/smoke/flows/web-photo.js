@@ -187,6 +187,17 @@ async function noScriptRan(t) {
   }
 }
 
+/** The steps below expect the name order. */
+async function sortByName(t) {
+  await t.wait("document.getElementById('sort')");
+  await t.eval(`(() => {
+    const select = document.getElementById('sort');
+    select.value = 'name';
+    select.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+}
+
 module.exports = {
   name: 'web-photo',
   web: true,
@@ -197,6 +208,7 @@ module.exports = {
     await viewport(t, 390, 844, 2, true);
 
     await open(t, 'Phone photos');
+    await sortByName(t);
     await open(t, DIR);
     await t.wait(linkJs('IMG_0001.JPG'));
     await shot(t, 'web-photo-list');

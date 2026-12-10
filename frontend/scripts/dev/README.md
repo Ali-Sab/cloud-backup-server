@@ -52,7 +52,9 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 
 `web-run.js` opens the shipping web page (`backend/internal/web/`) in a browser
 window, served by the fake server, with a session cookie in place of sign-in and
-generated photos and videos in one folder. No live server is used. From `frontend/`:
+generated photos and videos. No live server is used. The folders are
+`Phone photos`, `Camera` (day folders with photos, Live Photo clips and videos,
+set local file times and one missing file) and `Papers` (one text file). From `frontend/`:
 
 ```sh
 xvfb-run -a npx electron scripts/dev/web-run.js
@@ -176,6 +178,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `phone-import` | `HARNESS_PHONE_IMPORT=1`: imports from the Projects card, imports again, then backs up a new local file from this PC | the button is only on the import folder's card, a run reports progress and its result, the server holds one version per phone file with its sha (also after the second run), the card counts move, and the backup leaves `missing_count` at 0 |
 | `web-photo` | `web: true`, phone viewport: opens a JPG on the web page, steps with Previous and Next through the folder, opens HTML and SVG content named `.jpg`, goes Back, steps onto a HEIC file, opens a photo far down the list, opens the HEIC file again with faked HEIC support (first with its own bytes, then with a JPG address), opens a text file, reloads a photo page, and opens the photo in a one-photo folder | the image loads the listed version with the server's bytes under the page CSP, the count and the disabled ends are right, other content shows the error, runs nothing and answers 415, one Back returns to the list and scrolls to the last row, a HEIC file that the browser cannot show gives the HEIC message and no preview request, the preview route answers `image/heic` with the server's bytes, with faked support the page asks once for the listed version and a decoded picture fits its box on a short screen, leaving that page takes the HEIC source out of its picture, a text file page has no photo parts, a direct load still gets the step buttons, no loading line stays after a photo loads, after a Next tap the step row is at the top of the viewport and Next has focus, a first open and a reload leave the page at the top with no focused element, a step onto the last photo puts focus on Previous, and a one-photo folder shows no step buttons |
 | `web-video` | `web: true`, phone viewport: opens Live Photos (a clip with the photo extension in its name, one without, none, and a broken one) and plays the motion with a tap and with the button, opens MOV and MP4 videos, a broken video and HTML content named `.mp4`, opens a HEIC photo that has a clip, holds the Live listing back past a page change and past an error, answers Delete with 500 and 503 on a video page, and fakes a lost connection | the clip is the listed version and the server gives its bytes and ranges, the motion is muted and idle until a tap, a second tap stops it, one button click toggles once, the natural end puts the still back, nothing covers the still or takes its long press, leaving a page takes the source out of its video, a photo with no clip has no motion parts, a broken clip or video shows its message, and a video has a player that waits for the user; the button reads `Loading…` until the motion plays and a second tap then stops, the button and the note sit at the top centre of the picture, the video leaves no empty box, a photo that cannot show gets no motion, a late listing attaches nothing, an error that empties the page takes the source out of its video, and a lost connection says so and keeps Download |
+| `web-browse` | `web: true`, mostly phone viewport: changes the sort order on the top of a folder and in a day folder, reloads, opens the Live Photos, Photos and Videos lists (the first from a `files` route cut into pages of 2), steps and goes Back from files of a list, deletes a version (faked) and a file, fails a list with 500, opens unknown kinds in the address and a folder with no video | the newest day is first by default, the order is kept after a reload and the step buttons follow it, the lists hold the right files from every page and match the server, a Live Photo clip is not a video, Previous, Next, Back and a delete stay in the list, Back scrolls to the row, a step to a video keeps the step buttons on screen and in focus, the file list is read once for the type lists and again after the folder page, a failed read is not kept, a type list has the same top as By day (folder name, then the type buttons), Sort is above the rows and Rename and Delete from server are below them, the type buttons are two by two on a phone and in one line on a desktop, the date of a folder wins over the file time, equal times sort by the number in the name, a missing file says so, a new order on a type list reaches the steps of a day folder, a delete with a lost reply reads the file list again, and no page scrolls sideways |
 
 ### Tray probe
 
@@ -452,7 +455,7 @@ assert fires, revert. All of these are recorded here.
 | `web-photo` | remove the HEIC branch in `fake-server.js` | `preview of IMG_0006.HEIC answered 415 application/json` |
 | `web-photo` | remove the `source.remove()` block in `clearView` | `the HEIC source stays in its picture after the page is left` |
 | `web-video` | remove the `'qt  '` mapping in `fake-server.js` | `timed out waiting for:` the poll for the `IMG_0201.JPG` still and its `Play motion` button |
-| `web-video` | remove the stem name from `wanted` in `findClip` | `timed out waiting for:` the poll for the `IMG_0202.JPG` still and its button |
+| `web-video` | remove the stem name from `clipNames` | `timed out waiting for:` the poll for the `IMG_0202.JPG` still and its button |
 | `web-video` | remove the `stopMedia()` call in `clearView` | `the clip keeps its source after the page is left` |
 | `web-video` | remove `video.controls = true;` in `showVideo` | `video page: controls is false, expected true` |
 | `web-video` | `web.go`: add `media-src 'none';` to the CSP | `timed out waiting for:` the poll for the `IMG_0201.JPG` still and its `Play motion` button |
@@ -474,6 +477,26 @@ assert fires, revert. All of these are recorded here.
 | `web-video` | `style.css`: remove `-webkit-tap-highlight-color` | `idle Live Photo: tapColor is "rgba(51, 181, 229, 0.4)"` |
 | `web-video` | `style.css`: put `.live-button` on the left (also in a desktop-only media query) | `the Play motion button is not at the top centre of the picture` (`the desktop Play motion button …`) |
 | `web-video` | `style.css`: put `.live-note` on the left | `the motion error note is not at the top centre of the picture` |
+| `web-browse` | `sortEntries` always returns `entries.slice()` | `rows are ["2026-01-05","2026-02-10","2026-03-15","Extras","old.png"], expected ["Extras","2026-03-15","2026-02-10","2026-01-05","old.png"]` |
+| `web-browse` | `renderTree` builds `siblings` from `entries`, not `sorted` | `timed out waiting for:` the poll for `Photo 1 of 2` |
+| `web-browse` | `saveSort` does not call `setItem` | `rows are ["Live","IMG_0004.JPG","IMG_0005.JPG","VID_0002.MP4"], expected ["Live","VID_0002.MP4","IMG_0005.JPG","IMG_0004.JPG"]` (after the reload) |
+| `web-browse` | `listFiles` ignores `next_after` | `rows are [], expected ["IMG_0004.JPG","IMG_0003.JPG","IMG_0001.JPG"]` |
+| `web-browse` | remove the stem name from `clipNames` | `rows are ["IMG_0004.JPG","IMG_0001.JPG"], expected ["IMG_0004.JPG","IMG_0003.JPG","IMG_0001.JPG"]` |
+| `web-browse` | remove `!inLiveDir(f.path)` for videos in `filterMedia` | `rows are ["IMG_0004.JPG.MOV","VID_0002.MP4","VID_0001.MOV","IMG_0003.MOV","IMG_0001.JPG.MOV","IMG_0099.MOV"], expected ["VID_0002.MP4","VID_0001.MOV"]` |
+| `web-browse` | `stepButton` omits `kind` | `timed out waiting for:` the poll for `Live Photo 3 of 3` |
+| `web-browse` | the `Back` link always goes to the parent folder | `timed out waiting for:` the poll for the `type?kind=live` hash |
+| `web-browse` | remove `lastRow.scrollIntoView` in `viewType` | `timed out waiting for:` the poll for the `old.png` link inside the viewport |
+| `web-browse` | `dropMedia` in `api()` does nothing | `rows are ["IMG_0004.JPG","IMG_0003.JPG","IMG_0001.JPG"], expected ["IMG_0004.JPG","IMG_0001.JPG"]` |
+| `web-browse` | in `api()`, keep only the `dropMedia()` call after the answer | `a type list after a lost delete: the page read the file list 0 times, expected 1` |
+| `web-browse` | `renderTree` puts the Rename and Delete row above the list | `the folder page has the wrong page order: {…"buttonsBelowRows":false}` |
+| `web-browse` | `viewType` passes the type name to `folderTop` as the folder name | `the headings are ["Live Photos"], expected ["Camera"]` |
+| `web-browse` | `viewType` adds a line between the folder name and the type buttons | `the type buttons are not directly under the folder name` |
+| `web-browse` | `style.css`: four columns in the narrow `.types` grid | `the type buttons on a phone are in lines of [4]` |
+| `web-browse` | `style.css`: use the two column grid up to 4000 px | `the type buttons on a desktop are in lines of [2,2]` |
+| `web-browse` | remove `siblings = null` in `saveSort` | `timed out waiting for:` the poll for `Photo 1 of 2` (after the new order on the Photos list) |
+| `web-browse` | `dayOf` ignores the date in the folder name | `rows are ["IMG_0002.JPG","IMG_0004.JPG",…], expected ["IMG_0004.JPG","IMG_0005.JPG",…]` |
+| `web-browse` | the collator has `numeric: false` | `rows are [… "BURST_2.JPG","BURST_10.JPG" …], expected [… "BURST_10.JPG","BURST_2.JPG" …]` |
+| `web-browse` | `viewType` adds no `missing` badge | `the badges of the Photos list are []` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action
@@ -519,7 +542,7 @@ stays 0 while its `last_backup_at` reads three days back.
   (no bin routes, no rate limits; account-data deletion marks folders binned
   and answers 410 on their routes).
 - It also serves the web page files and the preview route (photos, video and
-  Range), for the `web-photo` and `web-video` flows.
+  Range), for the `web-photo`, `web-video` and `web-browse` flows.
 - Chromium cannot decode HEIC, so the `web-photo` flow does not prove that a
   HEIC picture shows.
 - The `web-video` clip is H.264 that Chromium records in the harness. Chromium

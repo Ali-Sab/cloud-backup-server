@@ -258,6 +258,13 @@ clip at once, so it plays without a delay. HEVC video (common on iPhone) plays i
 browsers may say that the video cannot be played. A video that fails shows a note that says to use Download.
 If the connection is lost, the note says to reload the page.
 
+The type lists (Photos, Live Photos, Videos) read every file in the folder through the `files` route,
+1000 per page, and follow `next_after` until the last page. They filter and sort in the browser. A
+photo is in Live Photos when a `.mov` clip with the same two name forms (as above) sits in the `Live`
+folder beside it. Photos includes Live stills. Videos excludes videos inside a `Live` folder. The
+list is kept in memory for the folder only. The page drops it on sign-out, after any change the page
+sends to the server (a non-GET request), and when the route leaves the type lists or a type file page.
+
 The remaining risk is a flaw in the browser's image or video decoder. Other file types are downloaded
 only. The desktop app previews files in its own sandboxed window without the cookie.
 

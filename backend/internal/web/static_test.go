@@ -349,6 +349,9 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 		"'The connection was lost. Reload the page to try again.'",
 		"'The motion could not be played here.'",
 		"'This video could not be played here. Use Download to get the file.'",
+		// A HEIC Live Photo in a browser without HEIC: the clip is the picture.
+		"'This browser cannot show HEIC photos. The picture below is from the motion clip. Use Download to get the photo.'",
+		"'This browser cannot play its motion either.'",
 	} {
 		require.Contains(t, src, want)
 	}
@@ -362,6 +365,8 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 	live := appSection(t, src, "function addLiveMotion(", "\n  }\n")
 	require.Contains(t, live, "video.muted = true;")
 	require.Contains(t, live, "video.preload = 'auto';")
+	// With no still, the page reads only the metadata first.
+	require.Contains(t, live, "video.preload = 'metadata';")
 	require.Contains(t, live, "setAttribute('playsinline', '')")
 	require.NotContains(t, live, "controls")
 

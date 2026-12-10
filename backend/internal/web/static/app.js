@@ -355,8 +355,10 @@
   // A browser that cannot show HEIC skips the source element and loads this empty image,
   // which fails. So the browser does not download the photo.
   var noHEIC = 'data:,';
+  var heicUnsupported = 'This browser cannot show HEIC photos. Use Download to get the file.';
 
-  function showPhoto(box, src, alt, heic, onLoad) {
+  // onDone(unsupported): called after the photo shows (false), or when this browser cannot show HEIC (true).
+  function showPhoto(box, src, alt, heic, onDone) {
     box.textContent = '';
     var status = addText(box, 'Loading photo…', 'p', 'meta');
     var img = el('img');
@@ -364,14 +366,15 @@
     img.alt = alt;
     img.addEventListener('load', function () {
       status.remove();
-      onLoad();
+      onDone(false);
     });
     img.addEventListener('error', function () {
       var unsupported = img.currentSrc === noHEIC;
       box.textContent = '';
       box.classList.add('failed');
       if (unsupported) {
-        addText(box, 'This browser cannot show HEIC photos. Use Download to get the file.', 'p', 'meta photo-unsupported');
+        addText(box, heicUnsupported, 'p', 'meta photo-unsupported');
+        onDone(true);
         return;
       }
       addText(box, 'This photo could not be shown. Reload the page to try again, or use Download to get the file.', 'p', 'meta photo-error');
@@ -450,17 +453,24 @@
     });
   }
 
-  function addLiveMotion(box, src) {
+  // clipOnly: there is no still, so the clip is also the picture, and the button waits until
+  // the browser proves that it can decode the picture.
+  // label and onPicture apply only to clipOnly.
+  function addLiveMotion(box, src, clipOnly, label, onPicture) {
     var video = el('video');
     video.className = 'live-video';
     video.muted = true;
     video.preload = 'auto';
+    if (clipOnly) {
+      video.preload = 'metadata';
+    }
     video.setAttribute('playsinline', '');
     video.setAttribute('aria-hidden', 'true');
     var button = el('button');
     button.type = 'button';
     button.className = 'live-button';
     button.textContent = 'Play motion';
+    var note = box.querySelector('.photo-unsupported');
     var wanted = false;
     var failed = false;
 
@@ -475,14 +485,20 @@
         return;
       }
       failed = true;
-      var message = isNetworkError(video) ? connectionLost : 'The motion could not be played here.';
+      // Read the error first: load() clears it.
+      var lost = isNetworkError(video);
       stop();
       video.removeAttribute('src');
       video.load();
       video.remove();
       button.remove();
-      box.classList.remove('live');
-      addText(box, message, 'p', 'meta live-note');
+      box.classList.remove('live', 'clip-only');
+      if (clipOnly) {
+        note.textContent = heicUnsupported;
+        addText(box, lost ? connectionLost : 'This browser cannot play its motion either.', 'p', 'meta clip-note');
+        return;
+      }
+      addText(box, lost ? connectionLost : 'The motion could not be played here.', 'p', 'meta live-note');
     }
     function start() {
       if (wanted || failed || !video.isConnected) {
@@ -521,10 +537,22 @@
     video.addEventListener('loadedmetadata', function () {
       if (video.videoWidth === 0) {
         fail();
+        return;
+      }
+      if (clipOnly && !failed) {
+        note.textContent = 'This browser cannot show HEIC photos. The picture below is from the motion clip. Use Download to get the photo.';
+        box.classList.add('live', 'clip-only');
+        box.insertBefore(button, video);
+        video.removeAttribute('aria-hidden');
+        video.setAttribute('aria-label', label);
+        onPicture();
       }
     });
     // The button has no listener of its own: its click reaches the box, so it toggles once.
     box.addEventListener('click', function () {
+      if (clipOnly && !box.classList.contains('clip-only')) {
+        return;
+      }
       if (wanted) {
         stop();
       } else {
@@ -532,6 +560,12 @@
       }
     });
 
+    if (clipOnly) {
+      box.appendChild(video);
+      // The time fragment makes iOS show the first frame.
+      video.src = src + '#t=0.001';
+      return;
+    }
     box.classList.add('live');
     box.appendChild(video);
     box.appendChild(button);
@@ -1227,21 +1261,25 @@
         photoBox.className = 'photo-box';
         view.appendChild(photoBox);
         var shown = new Promise(function (resolve) {
-          showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function () {
-            if (stepped !== null) {
+          showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function (unsupported) {
+            if (!unsupported && stepped !== null) {
               photoNav.scrollIntoView({block: 'start'});
             }
-            resolve();
+            resolve(unsupported);
           });
         });
         loadPhotoNav(token, photoNav, id, file.path, stepped, kind);
         if (isLiveStillName(file.path)) {
-          // No motion control until the photo shows: a browser that cannot show it gets no button.
+          // Motion waits for the photo, or for the news that this browser cannot show it.
           Promise.all([shown, findClip(id, file.path)]).then(function (results) {
             if (token !== routeToken || results[1] === null || !photoBox.isConnected) {
               return;
             }
-            addLiveMotion(photoBox, previewURL(id, results[1].path, results[1].versionID));
+            addLiveMotion(photoBox, previewURL(id, results[1].path, results[1].versionID), results[0], file.path, function () {
+              if (stepped !== null) {
+                photoNav.scrollIntoView({block: 'start'});
+              }
+            });
           });
         }
       } else if (isVideoName(file.path)) {

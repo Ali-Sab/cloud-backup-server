@@ -118,7 +118,8 @@ that browser. The top of a backup folder has a **By day** tab and **Photos**, **
 JPG and PNG photos show on the file page. HEIC photos show in Safari (version 17 or later, and any
 browser on iOS 17 or later); other browsers say to download them. Videos (MOV, MP4) play on the file
 page. A Live Photo with its motion backed up has a **Play motion** button. Tap the photo or the button
-to play the motion, with no sound. Some computer browsers cannot play iPhone video, so use Download
+to play the motion, with no sound. When a browser cannot show a HEIC Live Photo but can play its
+motion, the page shows the clip with **Play motion**. Some computer browsers cannot play iPhone video, so use Download
 for those files. Other files download as attachments only. Every server delete goes to the bin first. Delete forever and empty
 bin free space. Destructive actions ask for a typed confirmation.
 

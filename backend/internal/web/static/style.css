@@ -313,6 +313,25 @@ a.button[aria-current] {
   background: var(--surface);
 }
 
+/* No still: the clip is the picture. */
+.photo-box.clip-only .live-video {
+  position: static;
+  height: auto;
+  max-height: 60vh;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.photo-box.clip-only .live-button {
+  position: static;
+  margin: 0 0 8px;
+}
+
+.clip-note {
+  align-self: stretch;
+  margin-top: 0;
+}
+
 .video {
   display: block;
   width: 100%;

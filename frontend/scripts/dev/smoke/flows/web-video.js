@@ -16,6 +16,10 @@ const LOST = 'The connection was lost. Reload the page to try again.';
 const LOADING = 'Loading…';
 const SIGN_IN_CHECK = 'The server cannot check your sign-in right now. Try again later.';
 const MOTION_PARTS = 'video, .live-button, .live-note, .live';
+const HEIC_ONLY = 'This browser cannot show HEIC photos. Use Download to get the file.';
+const HEIC_CLIP = 'This browser cannot show HEIC photos. The picture below is from the motion clip. '
+  + 'Use Download to get the photo.';
+const NO_MOTION = 'This browser cannot play its motion either.';
 
 const js = (value) => JSON.stringify(value);
 
@@ -23,6 +27,7 @@ const BOX = "document.querySelector('.photo-box')";
 const LIVE = "document.querySelector('.photo-box.live video.live-video')";
 const BUTTON = "document.querySelector('.photo-box.live button.live-button')";
 const PLAYER = "document.querySelector('.video-box video.video')";
+const CLIP_BUTTON = "document.querySelector('.photo-box.clip-only button.live-button')";
 
 function linkJs(name) {
   return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
@@ -175,6 +180,56 @@ async function videoFits(t, what) {
   }
 }
 
+/** A HEIC photo that this browser cannot show, with its motion clip as the picture. */
+async function clipPicture(t, name) {
+  await t.wait(`${headingJs(name)} && ${CLIP_BUTTON} && ${CLIP_BUTTON}.textContent === 'Play motion'`);
+}
+
+/** With no still, the button is between the note and the picture and does not cover it. */
+async function buttonAboveClip(t, what) {
+  const [note, button, video] = await t.eval(`['.photo-box p.photo-unsupported', '.photo-box button.live-button',
+    '.photo-box video.live-video'].map((s) => {
+    const r = document.querySelector(s).getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, height: r.height };
+  })`);
+  if (video.height <= 0 || button.height <= 0 || button.bottom > video.top || note.bottom > button.top) {
+    t.fail(what + ': the button is not between the note and the clip: ' + js({ note, button, video }));
+  }
+}
+
+/** Presses a step button from the top of the page, so that only the new page can scroll it. */
+async function step(t, id) {
+  await t.wait(`document.getElementById(${js(id)})`);
+  await t.eval(`window.scrollTo(0, 0); document.getElementById(${js(id)}).click(); true`);
+}
+
+/** The page scrolls in the same task that adds the button, so no poll is necessary. */
+async function stepRowAtTop(t, what) {
+  const [scrolled, top] = await t.eval(
+    "[window.scrollY, document.querySelector('.photo-nav').getBoundingClientRect().top]",
+  );
+  if (!(scrolled > 0) || Math.abs(top) > 1) {
+    t.fail(what + ': the step buttons are not at the top: ' + js({ scrolled, top }));
+  }
+}
+
+/** The clip cannot be the picture: two notes, no motion parts, and Download stays. */
+async function noClipPicture(t, name, why) {
+  await t.wait(`${headingJs(name)} && document.querySelector('.photo-box p.clip-note')`);
+  const state = await t.eval(`({
+    note: document.querySelector('.clip-note').textContent,
+    heic: document.querySelector('.photo-unsupported').textContent,
+    parts: document.querySelectorAll('video, .live-button, .live, .clip-only, .live-note').length,
+    download: (${linkJs('Download')}).getAttribute('href'),
+  })`);
+  if (state.note !== why) t.fail(name + ': the clip note is ' + js(state.note) + ', expected ' + js(why));
+  if (state.heic !== HEIC_ONLY) t.fail(name + ': the HEIC note is ' + js(state.heic));
+  if (state.parts !== 0) t.fail(name + ' keeps motion elements with no clip to show');
+  if (!state.download.includes('/file/content?path=' + encodeURIComponent(DIR + '/' + name))) {
+    t.fail(name + ': Download is not usable: ' + state.download);
+  }
+}
+
 /** `rule` is page code: (url, opts, real) gives a promise of a response, or undefined to pass. */
 async function patchFetch(t, rule) {
   await t.eval(`(() => {
@@ -289,6 +344,8 @@ module.exports = {
         controls: video.controls,
         paused: video.paused,
         preload: video.preload,
+        hidden: video.getAttribute('aria-hidden'),
+        label: video.getAttribute('aria-label'),
         opacity: getComputedStyle(video).opacity,
         cursor: getComputedStyle(${BOX}).cursor,
         tapColor: getComputedStyle(${BOX}).webkitTapHighlightColor,
@@ -298,7 +355,7 @@ module.exports = {
     })()`);
     const wanted = {
       muted: true, inline: true, controls: false, paused: true, preload: 'auto',
-      opacity: '0', cursor: 'pointer', tapColor: 'rgba(0, 0, 0, 0)',
+      opacity: '0', cursor: 'pointer', tapColor: 'rgba(0, 0, 0, 0)', hidden: 'true', label: null,
     };
     for (const [key, value] of Object.entries(wanted)) {
       if (idle[key] !== value) t.fail('idle Live Photo: ' + key + ' is ' + js(idle[key]) + ', expected ' + js(value));
@@ -487,16 +544,134 @@ module.exports = {
     if (refused.status !== 415) t.fail('preview of VID_0004.mp4 answered ' + refused.status + ', expected 415');
     await noScriptRan(t);
 
-    // --- A photo that the browser cannot show gets no motion, also when it has a clip.
+    // --- This browser cannot show HEIC: the motion clip is the picture.
     await open(t, 'Back');
     await t.wait(listJs());
-    await watchLiveListing(t, false);
+    await t.eval('performance.clearResourceTimings(); true');
     await open(t, 'IMG_0205.HEIC');
-    await t.wait(`${headingJs('IMG_0205.HEIC')} && document.querySelector('.photo-box p.photo-unsupported')`);
-    await listingHandled(t);
-    const unshown = await t.eval(`document.querySelectorAll(${js(MOTION_PARTS)}).length`);
-    if (unshown !== 0) t.fail('a photo that cannot show has motion elements');
-    await restoreFetch(t);
+    await clipPicture(t, 'IMG_0205.HEIC');
+    // The button waits for a picture size, so the frame is known here.
+    await t.wait(`${LIVE}.videoWidth === 320`);
+    const heicClipName = 'Live/IMG_0205.HEIC.MOV';
+    const heicClip = await currentVersion(t, folderId, heicClipName);
+    const clipOnly = await t.eval(`(() => {
+      const video = ${LIVE};
+      video.scrollIntoView({ block: 'center' });
+      const r = video.getBoundingClientRect();
+      return {
+        note: document.querySelector('.photo-box p.photo-unsupported').textContent,
+        preload: video.preload,
+        paused: video.paused,
+        muted: video.muted,
+        inline: video.hasAttribute('playsinline'),
+        controls: video.controls,
+        opacity: getComputedStyle(video).opacity,
+        events: getComputedStyle(video).pointerEvents,
+        onTop: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === video,
+        height: video.clientHeight,
+        src: video.getAttribute('src'),
+        hidden: video.getAttribute('aria-hidden'),
+        label: video.getAttribute('aria-label'),
+      };
+    })()`);
+    const clipWanted = {
+      note: HEIC_CLIP, preload: 'metadata', paused: true, muted: true, inline: true,
+      controls: false, opacity: '1', events: 'auto', onTop: true,
+      hidden: null, label: DIR + '/IMG_0205.HEIC',
+    };
+    for (const [key, value] of Object.entries(clipWanted)) {
+      if (clipOnly[key] !== value) {
+        t.fail('clip as the picture: ' + key + ' is ' + js(clipOnly[key]) + ', expected ' + js(value));
+      }
+    }
+    if (!(clipOnly.height > 0)) t.fail('the clip that is the picture has no height');
+    if (!clipOnly.src.includes('/file/preview?path=' + encodeURIComponent(DIR + '/' + heicClipName))
+      || !clipOnly.src.endsWith('&version_id=' + heicClip.id + '#t=0.001')) {
+      t.fail('the picture does not ask for the listed clip version ' + heicClip.id + ': ' + clipOnly.src);
+    }
+    const stills = await t.eval(`performance.getEntriesByType('resource')
+      .filter((e) => e.name.includes('path=' + ${js(encodeURIComponent(DIR + '/IMG_0205.HEIC'))} + '&')).length`);
+    if (stills !== 0) t.fail('the browser downloaded a HEIC still that it cannot show');
+
+    await t.click('.live-button');
+    await waitPlaying(t);
+    await t.click('.live-video');
+    await waitStopped(t);
+    await t.shot('web-video-heic-motion');
+    await noSidewaysScroll(t, 'the HEIC motion page');
+    await buttonAboveClip(t, 'the phone HEIC motion page');
+
+    // --- A clip that cannot play either: the page says both things.
+    await open(t, 'Back');
+    await t.wait(listJs());
+    await open(t, 'IMG_0206.HEIC');
+    await noClipPicture(t, 'IMG_0206.HEIC', NO_MOTION);
+    await t.shot('web-video-heic-no-motion');
+
+    // --- Until the browser reports a picture size, there is no button and a click does nothing.
+    // This holds the metadata event back from the page.
+    await open(t, 'Back');
+    await t.wait(listJs());
+    await t.eval(`(() => {
+      window.__meta = null;
+      window.__hold = (e) => { e.stopPropagation(); window.__meta = e.target; };
+      document.addEventListener('loadedmetadata', window.__hold, true);
+      window.__plays = 0;
+      return true;
+    })()`);
+    await open(t, 'IMG_0205.HEIC');
+    await t.wait(`${headingJs('IMG_0205.HEIC')} && window.__meta !== null && window.__meta.isConnected`);
+    const unproven = await t.eval(`(() => {
+      ${BOX}.click();
+      return {
+        parts: document.querySelectorAll('.live-button, .live, .clip-only, .clip-note').length,
+        note: document.querySelector('.photo-unsupported').textContent,
+        paused: window.__meta.paused,
+        opacity: getComputedStyle(window.__meta).opacity,
+        hidden: window.__meta.getAttribute('aria-hidden'),
+      };
+    })()`);
+    await t.eval("document.removeEventListener('loadedmetadata', window.__hold, true); true");
+    await frames(t);
+    if (js(unproven) !== js({ parts: 0, note: HEIC_ONLY, paused: true, opacity: '0', hidden: 'true' })) {
+      t.fail('before the clip proved that it has a picture: ' + js(unproven));
+    }
+    await playsIs(t, 0, 'a click before the clip proved that it has a picture');
+
+    // --- A lost connection takes the clip away and says why.
+    await open(t, 'Back');
+    await t.wait(listJs());
+    await open(t, 'IMG_0205.HEIC');
+    await clipPicture(t, 'IMG_0205.HEIC');
+    await t.click('.live-button');
+    await waitPlaying(t);
+    await loseConnection(t, LIVE);
+    await noClipPicture(t, 'IMG_0205.HEIC', LOST);
+    await t.shot('web-video-heic-lost');
+
+    // --- After Next or Previous, the page scrolls to the step buttons when the clip picture shows.
+    // The screen is short, so that the page is long enough to scroll.
+    await open(t, 'Back');
+    await t.wait(listJs());
+    await viewport(t, 390, 400, 2, true);
+    await open(t, 'IMG_0204.JPG');
+    await t.wait(stillLoadedJs('IMG_0204.JPG'));
+    await step(t, 'photo-next');
+    await clipPicture(t, 'IMG_0205.HEIC');
+    await stepRowAtTop(t, 'Next onto a clip picture');
+    await step(t, 'photo-next');
+    await noClipPicture(t, 'IMG_0206.HEIC', NO_MOTION);
+    await step(t, 'photo-prev');
+    await clipPicture(t, 'IMG_0205.HEIC');
+    await stepRowAtTop(t, 'Previous onto a clip picture');
+    // An open from the list does not scroll.
+    await open(t, 'Back');
+    await t.wait(listJs());
+    await open(t, 'IMG_0205.HEIC');
+    await clipPicture(t, 'IMG_0205.HEIC');
+    const opened = await t.eval('window.scrollY');
+    if (opened !== 0) t.fail('an open from the list scrolled the clip picture page to ' + opened + ' px');
+    await viewport(t, 390, 844, 2, true);
 
     // --- A Live listing that arrives after the page is left attaches nothing.
     await open(t, 'Back');
@@ -595,6 +770,20 @@ module.exports = {
     await frames(t);
     await onThePicture(t, '.photo-box .live-button', 'the desktop Play motion button');
     await t.shot('web-video-live-desktop');
+    await open(t, 'Back');
+    await open(t, 'IMG_0205.HEIC');
+    await clipPicture(t, 'IMG_0205.HEIC');
+    await buttonAboveClip(t, 'the desktop HEIC motion page');
+    await noSidewaysScroll(t, 'the desktop HEIC motion page');
+    await t.shot('web-video-heic-motion-desktop');
+    await theme(t, 'dark');
+    await t.shot('web-video-heic-motion-desktop-dark');
+    await viewport(t, 390, 844, 2, true);
+    await frames(t);
+    await buttonAboveClip(t, 'the dark phone HEIC motion page');
+    await t.shot('web-video-heic-motion-dark');
+    await theme(t, 'light');
+    await viewport(t, 1280, 900, 1, false);
     await open(t, 'Back');
     await open(t, 'VID_0001.MOV');
     await videoPlayer(t, 'VID_0001.MOV');

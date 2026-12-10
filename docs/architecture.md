@@ -258,6 +258,10 @@ clip at once, so it plays without a delay. HEVC video (common on iPhone) plays i
 browsers may say that the video cannot be played. A video that fails shows a note that says to use Download.
 If the connection is lost, the note says to reload the page.
 
+When a browser cannot show the HEIC still, the clip is also the picture. The page reads only the
+clip's metadata first. The **Play motion** button appears only when the browser reports a picture
+size. This does not promise that every frame decodes; a later failure shows a note.
+
 The type lists (Photos, Live Photos, Videos) read every file in the folder through the `files` route,
 1000 per page, and follow `next_after` until the last page. They filter and sort in the browser. A
 photo is in Live Photos when a `.mov` clip with the same two name forms (as above) sits in the `Live`

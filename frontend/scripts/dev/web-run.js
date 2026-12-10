@@ -78,8 +78,12 @@ function seed(fake, mp4) {
   media('IMG_0204.JPG', still);
   media('Live/IMG_0204.JPG.MOV', broken);
   // Chromium cannot show HEIC: a photo that fails to show and has a good clip.
-  media('IMG_0205.HEIC', Buffer.from('\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicnot a real picture', 'latin1'));
+  const heic = Buffer.from('\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicnot a real picture', 'latin1');
+  media('IMG_0205.HEIC', heic);
   media('Live/IMG_0205.HEIC.MOV', mov);
+  // The same, with a clip that cannot play.
+  media('IMG_0206.HEIC', heic);
+  media('Live/IMG_0206.HEIC.MOV', broken);
   media('VID_0001.MOV', mov);
   media('VID_0002.MP4', mp4);
   media('VID_0003.MOV', broken);

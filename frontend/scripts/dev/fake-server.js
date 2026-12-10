@@ -576,17 +576,45 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         // The compatible brands start at offset 16 and stop at the box end.
         && !(data.toString('latin1', 16, data[3]).match(/.{4}/gs) || [])
           .some((b) => b === 'avif' || b === 'avis')) type = 'image/heic';
+      else if (data.length >= 12 && data[0] === 0 && data[1] === 0 && data[2] === 0 && data[3] >= 16
+        && data.toString('latin1', 4, 8) === 'ftyp') {
+        const compatible = data.toString('latin1', 16, data[3]).match(/.{4}/gs) || [];
+        const brand = data.toString('latin1', 8, 12);
+        if (!compatible.some((b) => ['avif', 'avis', 'heic', 'heix', 'mif1', 'msf1'].includes(b))) {
+          if (brand === 'qt  ') type = 'video/quicktime';
+          else if (['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V '].includes(brand)) {
+            type = 'video/mp4';
+          }
+        }
+      }
       if (!type) return json(res, 415, { error: 'not_a_photo' });
-      res.writeHead(200, {
+      const headers = {
         'content-type': type,
         'content-length': data.length,
+        'accept-ranges': 'bytes',
         'content-disposition': 'attachment',
         'content-security-policy': "sandbox; default-src 'none'",
         'cache-control': 'private, no-store',
         'x-content-type-options': 'nosniff',
         'cross-origin-resource-policy': 'same-origin',
+      };
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+      if (!range) {
+        res.writeHead(200, headers);
+        return res.end(data);
+      }
+      const start = Number(range[1]);
+      const end = range[2] === '' ? data.length - 1 : Math.min(Number(range[2]), data.length - 1);
+      if (start > end) {
+        res.writeHead(416, { 'content-range': `bytes */${data.length}` });
+        return res.end();
+      }
+      res.writeHead(206, {
+        ...headers,
+        'content-range': `bytes ${start}-${end}/${data.length}`,
+        'content-length': end - start + 1,
       });
-      return res.end(data);
+      return res.end(data.subarray(start, end + 1));
     }
     if (rest === 'file/content' && m === 'PUT') {
       const filePath = q.get('path') || '';

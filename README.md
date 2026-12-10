@@ -113,8 +113,10 @@ version. In the version list you can also compare a version with the current one
 The same service serves the web page at `/backup/`. No extra deploy is needed. Sign in through
 account-manager. The page can browse folders and versions, search, view history and manage devices.
 JPG and PNG photos show on the file page. HEIC photos show in Safari (version 17 or later, and any
-browser on iOS 17 or later); other browsers say to download them. Other files download as attachments
-only. Every server delete goes to the bin first. Delete forever and empty
+browser on iOS 17 or later); other browsers say to download them. Videos (MOV, MP4) play on the file
+page. A Live Photo with its motion backed up has a **Play motion** button. Tap the photo or the button
+to play the motion, with no sound. Some computer browsers cannot play iPhone video, so use Download
+for those files. Other files download as attachments only. Every server delete goes to the bin first. Delete forever and empty
 bin free space. Destructive actions ask for a typed confirmation.
 
 ---

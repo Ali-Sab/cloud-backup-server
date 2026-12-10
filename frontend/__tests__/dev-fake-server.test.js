@@ -976,14 +976,19 @@ describe('web page and photo preview', () => {
     expect(Buffer.from(await res.arrayBuffer())).toEqual(data);
   });
 
-  test('content that is not a JPEG, PNG or HEIC answers 415', async () => {
+  test('content that is not a photo or a video answers 415', async () => {
     const cases = {
       'x.jpg': Buffer.from('<!doctype html><script>alert(1)</script>'),
       'x2.jpg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
       'empty.jpg': Buffer.alloc(0),
       'short.png': PNG.subarray(0, 7),
       'avif.heic': Buffer.from('\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1', 'latin1'),
-      'video.heic': Buffer.from('\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ', 'latin1'),
+      'x.mov': Buffer.from('<!doctype html><script>alert(1)</script>'),
+      'm4a.mp4': ftyp(20, 'M4A ', 'M4A '),
+      'still.mp4': ftyp(24, 'isom', 'mif1', 'avif'),
+      'small-box.mov': ftyp(15, 'qt  '),
+      'large-box.mov': Buffer.from('\x00\x00\x01\x18ftypqt  ', 'latin1'),
+      'other-box.mov': Buffer.from('\x00\x00\x00\x18moovqt  ', 'latin1'),
       'bmp.heic': Buffer.from('BM\x00\x18ftypheic', 'latin1'),
       'short.heic': Buffer.from('\x00\x00\x00\x18ftyphei', 'latin1'),
       'small-box.heic': Buffer.from('\x00\x00\x00\x0fftypheic', 'latin1'),
@@ -996,6 +1001,65 @@ describe('web page and photo preview', () => {
       expect([name, res.status]).toEqual([name, 415]);
       expect(await res.json()).toEqual({ error: 'not_a_photo' });
     }
+  });
+
+  test.each([
+    ['qt  ', 'video/quicktime'],
+    ['isom', 'video/mp4'],
+    ['iso2', 'video/mp4'],
+    ['iso3', 'video/mp4'],
+    ['iso4', 'video/mp4'],
+    ['iso5', 'video/mp4'],
+    ['iso6', 'video/mp4'],
+    ['mp41', 'video/mp4'],
+    ['mp42', 'video/mp4'],
+    ['avc1', 'video/mp4'],
+    ['M4V ', 'video/mp4'],
+  ])('a "%s" header answers as %s with the same bytes', async (brand, type) => {
+    const data = Buffer.concat([ftyp(20, brand, brand), Buffer.from('video data')]);
+    fake.addVersion(folder.id, 'a.jpg', data);
+    const res = await preview('a.jpg');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe(type);
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(res.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(data);
+  });
+
+  test.each(['avif', 'avis', 'heic', 'heix', 'mif1', 'msf1'])(
+    'a video header with the still-image brand %s answers 415', async (still) => {
+      fake.addVersion(folder.id, 'a.mp4', ftyp(24, 'isom', 'mp42', still));
+      expect((await preview('a.mp4')).status).toBe(415);
+    },
+  );
+
+  const VIDEO = Buffer.concat([ftyp(20, 'qt  ', 'qt  '), Buffer.from('0123456789abcdefghij')]);
+  const SIZE = VIDEO.length;
+
+  test.each([
+    ['bytes=0-1', 0, 2],
+    ['bytes=4-', 4, SIZE],
+    ['bytes=20-29', 20, 30],
+    ['bytes=30-9999', 30, SIZE],
+  ])('the range %s answers 206 with that part', async (range, from, to) => {
+    fake.addVersion(folder.id, 'a.mov', VIDEO);
+    const res = await preview('a.mov', { headers: { authorization: 'Bearer ' + TOKEN, range } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe(`bytes ${from}-${to - 1}/${SIZE}`);
+    expect(res.headers.get('content-length')).toBe(String(to - from));
+    expect(res.headers.get('content-type')).toBe('video/quicktime');
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(res.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(VIDEO.subarray(from, to));
+  });
+
+  test('a range that starts past the end answers 416', async () => {
+    fake.addVersion(folder.id, 'a.mov', VIDEO);
+    const res = await preview('a.mov',
+      { headers: { authorization: 'Bearer ' + TOKEN, range: `bytes=${SIZE}-` } });
+    expect(res.status).toBe(416);
+    expect(res.headers.get('content-range')).toBe(`bytes */${SIZE}`);
   });
 
   test('the session cookie works, and no token answers 401', async () => {

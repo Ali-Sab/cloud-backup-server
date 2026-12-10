@@ -55,7 +55,7 @@ Session means a bearer token or a valid cookie.
 | GET `/backup/api/folders/{id}/file` | session | `?path=` | `{file, versions}` |
 | DELETE `/backup/api/folders/{id}/file` | session | `?path=` | 200 `{trash_id, kind}` |
 | GET, HEAD `/backup/api/folders/{id}/file/content` | session | `?path=&version_id=` | file bytes |
-| GET `/backup/api/folders/{id}/file/preview` | session | `?path=&version_id=` | JPEG, PNG or HEIC bytes. Other content answers 415 |
+| GET `/backup/api/folders/{id}/file/preview` | session | `?path=&version_id=` | JPEG, PNG, HEIC, QuickTime or MP4 bytes. Other content answers 415 |
 | PUT `/backup/api/folders/{id}/file/content` | session | `?path=&scan_id=`, headers, body | 200 upload result |
 | DELETE `/backup/api/folders/{id}/versions/{versionID}` | session | | 200 `{trash_id, kind}` |
 | POST `/backup/api/folders/{id}/scans` | session | | 201 `{scan_id}` |
@@ -154,30 +154,38 @@ the current version is returned. `Range` requests work.
 Each response has `X-Checksum-SHA256`, `Content-Disposition: attachment`, a sandbox
 `Content-Security-Policy` and `Cache-Control: private, no-store`.
 
-## Photo preview
+## Preview
 
 `GET /backup/api/folders/{id}/file/preview?path=&version_id=` returns the bytes of one version for an
-`<img>` element. It takes the same auth and folder checks as the download route (401, 404, 410).
+`<img>` or `<video>` element. It takes the same auth and folder checks as the download route (401, 404, 410).
 `version_id` selects a version. Without it, the current version is returned. There is no `HEAD`.
 
-The server reads a maximum of 255 bytes from the start of the file. Only a JPEG (`FF D8 FF`), a PNG signature or a HEIC
-header passes. A HEIC header is an `ftyp` box (size 16 to 255) with the main brand `heic` or `heix`.
-The compatible brands are the 4-byte entries from offset 16 to the end of the box. If one of them is
-`avif` or `avis`, the file does not pass. AVIF and video files use the same box layout with other main
-brands, so they do not pass. The file name does not count. The response has:
+The server reads a maximum of 255 bytes from the start of the file. These pass:
 
-- `Content-Type`: `image/jpeg`, `image/png` or `image/heic`, from the signature.
+- A JPEG (`FF D8 FF`) or a PNG signature.
+- A HEIC header: an `ftyp` box (size 16 to 255) with the main brand `heic` or `heix`.
+- A QuickTime header: an `ftyp` box with the main brand `qt  `. Type `video/quicktime`.
+- An MP4 header: an `ftyp` box with a main brand `isom`, `iso2` to `iso6`, `mp41`, `mp42`, `avc1`
+  or `M4V `. Type `video/mp4`.
+
+The compatible brands are the 4-byte entries from offset 16 to the end of the box. If one of them is
+`avif`, `avis`, `heic`, `heix`, `mif1` or `msf1`, a video header does not pass, because a browser could
+decode the file as a still image. A HEIC header with `avif` or `avis` in its compatible brands does not pass
+either. AVIF files use the same box layout with other main brands, so they do not pass. The file name does
+not count. The response has:
+
+- `Content-Type`: `image/jpeg`, `image/png`, `image/heic`, `video/quicktime` or `video/mp4`, from the bytes.
 - `Content-Disposition: attachment`, so that opening the URL does not render a document.
 - `Content-Security-Policy: sandbox; default-src 'none'`.
 - `Cache-Control: private, no-store`.
 - `Cross-Origin-Resource-Policy: same-origin`.
 - `X-Content-Type-Options: nosniff`.
 
-Any other content, including an empty file, answers 415 `{"error": "not_a_photo"}`. A file that
-starts with a JPEG, PNG or HEIC signature but is not a valid image is still sent with that type. The
-browser decodes it.
+Any other content, including an empty file and content that is not a video, answers 415
+`{"error": "not_a_photo"}`. A file that starts with a passing signature but is not a valid image or video is
+still sent with that type. The browser decodes it.
 
-Range requests work.
+Range requests work, and video players need them.
 
 ---
 

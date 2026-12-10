@@ -52,7 +52,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 
 `web-run.js` opens the shipping web page (`backend/internal/web/`) in a browser
 window, served by the fake server, with a session cookie in place of sign-in and
-generated photos in one folder. No live server is used. From `frontend/`:
+generated photos and videos in one folder. No live server is used. From `frontend/`:
 
 ```sh
 xvfb-run -a npx electron scripts/dev/web-run.js
@@ -175,6 +175,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `header-account-contrast` | reads the boot theme, opens the avatar dropdown and sweeps all three menu items while it is open, opens Account through the real menu item, sweeps every header and Account text pair, flips the real theme toggle, reopens the dropdown and sweeps its items and the Account pairs again | the avatar initials (the seeded subject's, 1-2 characters, still 32px round), the brand title, the Activity button, all three dropdown menu items (measured while the dropdown is open), both Account section titles ("Devices" and "Server data"), both seeded device rows' names and meta, the description note and the restore note (the `/backup/.` line) as separate pairs, the This device pill, labels, Revoke, the copy link and Delete all server data buttons, Sign out — clear 4.5:1 in BOTH themes (the icon-only theme toggle clears the 3:1 non-text bar); the audit's "dark avatar ~3.2:1" was the pre-fill-token value and must not return |
 | `phone-import` | `HARNESS_PHONE_IMPORT=1`: imports from the Projects card, imports again, then backs up a new local file from this PC | the button is only on the import folder's card, a run reports progress and its result, the server holds one version per phone file with its sha (also after the second run), the card counts move, and the backup leaves `missing_count` at 0 |
 | `web-photo` | `web: true`, phone viewport: opens a JPG on the web page, steps with Previous and Next through the folder, opens HTML and SVG content named `.jpg`, goes Back, steps onto a HEIC file, opens a photo far down the list, opens the HEIC file again with faked HEIC support (first with its own bytes, then with a JPG address), opens a text file, reloads a photo page, and opens the photo in a one-photo folder | the image loads the listed version with the server's bytes under the page CSP, the count and the disabled ends are right, other content shows the error, runs nothing and answers 415, one Back returns to the list and scrolls to the last row, a HEIC file that the browser cannot show gives the HEIC message and no preview request, the preview route answers `image/heic` with the server's bytes, with faked support the page asks once for the listed version and a decoded picture fits its box on a short screen, leaving that page takes the HEIC source out of its picture, a text file page has no photo parts, a direct load still gets the step buttons, no loading line stays after a photo loads, after a Next tap the step row is at the top of the viewport and Next has focus, a first open and a reload leave the page at the top with no focused element, a step onto the last photo puts focus on Previous, and a one-photo folder shows no step buttons |
+| `web-video` | `web: true`, phone viewport: opens Live Photos (a clip with the photo extension in its name, one without, none, and a broken one) and plays the motion with a tap and with the button, opens MOV and MP4 videos, a broken video and HTML content named `.mp4`, opens a HEIC photo that has a clip, holds the Live listing back past a page change and past an error, answers Delete with 500 and 503 on a video page, and fakes a lost connection | the clip is the listed version and the server gives its bytes and ranges, the motion is muted and idle until a tap, a second tap stops it, one button click toggles once, the natural end puts the still back, nothing covers the still or takes its long press, leaving a page takes the source out of its video, a photo with no clip has no motion parts, a broken clip or video shows its message, and a video has a player that waits for the user; the button reads `Loading…` until the motion plays and a second tap then stops, the button and the note sit at the top centre of the picture, the video leaves no empty box, a photo that cannot show gets no motion, a late listing attaches nothing, an error that empties the page takes the source out of its video, and a lost connection says so and keeps Download |
 
 ### Tray probe
 
@@ -450,6 +451,29 @@ assert fires, revert. All of these are recorded here.
 | `web-photo` | remove the `.photo-box picture` rule in `style.css` | `the HEIC photo does not fit its box: [{"width":720,"height":960},{"width":720,"height":234}]` |
 | `web-photo` | remove the HEIC branch in `fake-server.js` | `preview of IMG_0006.HEIC answered 415 application/json` |
 | `web-photo` | remove the `source.remove()` block in `clearView` | `the HEIC source stays in its picture after the page is left` |
+| `web-video` | remove the `'qt  '` mapping in `fake-server.js` | `timed out waiting for:` the poll for the `IMG_0201.JPG` still and its `Play motion` button |
+| `web-video` | remove the stem name from `wanted` in `findClip` | `timed out waiting for:` the poll for the `IMG_0202.JPG` still and its button |
+| `web-video` | remove the `stopMedia()` call in `clearView` | `the clip keeps its source after the page is left` |
+| `web-video` | remove `video.controls = true;` in `showVideo` | `video page: controls is false, expected true` |
+| `web-video` | `web.go`: add `media-src 'none';` to the CSP | `timed out waiting for:` the poll for the `IMG_0201.JPG` still and its `Play motion` button |
+| `web-video` | remove the box `click` listener in `addLiveMotion` | `timed out waiting for:` the poll for `.playing` and `Stop` after the first tap |
+| `web-video` | add a `click` listener on the button too, so that one click toggles twice | `a button click did not toggle once to playing: {"paused":true,"time":0,"label":"Play motion"}` |
+| `web-video` | set the label to `Stop` in `start` (or on the `play` event) instead of `Loading…` | `before the motion showed, the button said ["Stop"]` |
+| `web-video` | the box click listener tests `.playing` instead of `wanted` | `a second tap while loading did not stop: "Loading…"` |
+| `web-video` | add `.playing` to the box in `start` | `while the clip loads, [label, playing, still visibility] is ["Loading…",true,"hidden"]` |
+| `web-video` | `showVideo`: never use the connection-lost message | `a lost video connection says "This video could not be played here. Use Download to get the file."` |
+| `web-video` | `addLiveMotion`: never use the connection-lost message | `a lost motion connection says "The motion could not be played here."` |
+| `web-video` | `showVideo`: on a network error, also point the Download link at `#` | `Download is not usable after a lost connection: #` |
+| `web-video` | do not wait for the photo before `addLiveMotion` (`shown = Promise.resolve()`) | `a photo that cannot show has motion elements` |
+| `web-video` | remove both the `routeToken` and the `isConnected` guard before `addLiveMotion` (one alone covers a page change) | `a late Live listing attached motion to a page that was left` |
+| `web-video` | remove only the `isConnected` guard | `a late Live listing attached motion to a photo box that an error removed` |
+| `web-video` | remove the `stopMedia()` call in `showError` | `after HTTP 500, the removed video keeps its source` |
+| `web-video` | remove the `stopMedia()` call in the `auth_check_unavailable` branch | `after HTTP 503, the removed video keeps its source` |
+| `web-video` | `style.css`: give `.video-box` a height of `60vh` | `the phone video page leaves a gap around the video` |
+| `web-video` | `style.css`: remove `max-height` from `.video` | `the landscape video page leaves a gap around the video` |
+| `web-video` | `style.css`: remove `-webkit-tap-highlight-color` | `idle Live Photo: tapColor is "rgba(51, 181, 229, 0.4)"` |
+| `web-video` | `style.css`: put `.live-button` on the left (also in a desktop-only media query) | `the Play motion button is not at the top centre of the picture` (`the desktop Play motion button …`) |
+| `web-video` | `style.css`: put `.live-note` on the left | `the motion error note is not at the top centre of the picture` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action
@@ -494,10 +518,14 @@ stays 0 while its `last_backup_at` reads three days back.
 - It implements the routes the desktop uses, not all of `docs/api.md`
   (no bin routes, no rate limits; account-data deletion marks folders binned
   and answers 410 on their routes).
-- It also serves the web page files and the photo preview route, for the
-  `web-photo` flow.
+- It also serves the web page files and the preview route (photos, video and
+  Range), for the `web-photo` and `web-video` flows.
 - Chromium cannot decode HEIC, so the `web-photo` flow does not prove that a
   HEIC picture shows.
+- The `web-video` clip is H.264 that Chromium records in the harness. Chromium
+  cannot play HEVC and does not apply the iOS rules for long press, permission
+  to play or inline playback. So `web-video` does not prove that an iPhone Live
+  Photo moves. Its lost-connection case sets `MediaError` code 2 by hand.
 - import routes: the run advances one file per status read, not on a timer.
 - It is a development tool. Do not use it as a contract test; the Jest and Go
   suites own that.

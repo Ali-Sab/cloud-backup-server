@@ -218,6 +218,7 @@ select {
 
 /* A fixed height, so that the page does not move while photos load. */
 .photo-box {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -238,6 +239,56 @@ select {
 /* The picture element takes no part in layout, so the photo keeps its size limits. */
 .photo-box picture {
   display: contents;
+}
+
+.photo-box.live {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Opacity, not display: iOS may refuse to play a video that is not rendered.
+   The position matches the top-centred still. */
+.live-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.photo-box.playing .live-video {
+  opacity: 1;
+}
+
+.photo-box.playing img.photo {
+  visibility: hidden;
+}
+
+.live-button,
+.live-note {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  width: fit-content;
+  margin: 0 auto;
+}
+
+.live-note {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 60vh;
+  object-fit: contain;
 }
 
 button:disabled,

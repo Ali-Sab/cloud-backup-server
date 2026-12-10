@@ -237,16 +237,29 @@ Destructive actions ask for a typed confirmation: the folder name, `DELETE ALL` 
 delete dialogs warn when a file was on a computer at the last backup. Delete forever of a folder, or
 of all data, names the items listed separately in the bin that are deleted with it.
 
-The page shows JPG, PNG and HEIC photos only. JPG and PNG use an `<img>` element. The server sets
-the type from the file signature, not from the file name, and returns 415 for any other content,
-including SVG and HTML. The response stays an attachment with a sandbox policy, so it is never a
-document. Browsers detect the image format from the bytes, so the signature check limits what the
-browser decodes to JPEG, PNG and HEIC. Safari 17 or later (and any browser on iOS 17 or later) shows
-HEIC. The page offers it through a `<picture>` source with the type `image/heic`, so a browser without
-support does not request the file and says to download it. The server does not convert photos. A Live
-Photo shows only its still picture; its video part is not shown. The remaining risk is a flaw in the
-browser's image decoder. Other file types are downloaded only. The desktop app previews files in its
-own sandboxed window without the cookie.
+The page shows JPG, PNG and HEIC photos, and MOV and MP4 videos. JPG and PNG use an `<img>` element.
+Videos use a `<video>` element with controls. The server sets the type from the file signature, not
+from the file name, and returns 415 for any other content, including SVG and HTML. The response stays
+an attachment with a sandbox policy, so it is never a document. Browsers detect the format from the
+bytes, so the signature check limits what the browser decodes to JPEG, PNG, HEIC, QuickTime and MP4.
+Safari 17 or later (and any browser on iOS 17 or later) shows HEIC. The page offers it through a
+`<picture>` source with the type `image/heic`, so a browser without support does not request the file
+and says to download it. The server does not convert photos or videos.
+
+A video does not start by itself. The page loads its metadata, so the first frame can show. The server
+supports range requests, which the player needs for seeking.
+
+A Live Photo shows its still picture. The page lists only the `Live` folder next to the photo, not the
+whole backup folder. It pairs the photo with a `.mov` file that has the photo name with its extension
+kept (`IMG_0001.HEIC.mov`) or with the extension replaced (`IMG_0001.mov`). The motion button appears
+only when that clip was backed up. A tap on the photo, or the **Play motion** button, plays the clip
+muted, over the still. A second tap, or **Stop**, stops it. Motion has no sound. The page loads the
+clip at once, so it plays without a delay. HEVC video (common on iPhone) plays in Safari. Other
+browsers may say that the video cannot be played. A video that fails shows a note that says to use Download.
+If the connection is lost, the note says to reload the page.
+
+The remaining risk is a flaw in the browser's image or video decoder. Other file types are downloaded
+only. The desktop app previews files in its own sandboxed window without the cookie.
 
 ---
 

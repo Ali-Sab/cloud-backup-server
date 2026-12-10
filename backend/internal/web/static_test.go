@@ -334,6 +334,63 @@ func TestAppJSPhotoPreview(t *testing.T) {
 	require.Contains(t, signIn, "lastFile = null;")
 }
 
+// TestAppJSVideoAndLiveMotion pins the video player and the Live Photo motion: no video
+// starts by itself, motion has no sound, and no hold gesture takes over the long-press menu.
+func TestAppJSVideoAndLiveMotion(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		`/\.(mov|mp4)$/i`,
+		`/\.(jpe?g|heic)$/i`,
+		"video.controls = true;",
+		"'/Live'",
+		"'Play motion'",
+		"'Stop'",
+		"'Loading…'",
+		"'The connection was lost. Reload the page to try again.'",
+		"'The motion could not be played here.'",
+		"'This video could not be played here. Use Download to get the file.'",
+	} {
+		require.Contains(t, src, want)
+	}
+
+	// A top-level function of app.js ends at the first brace with two spaces before it.
+	player := appSection(t, src, "function showVideo(", "\n  }\n")
+	require.Contains(t, player, "video.preload = 'metadata';")
+	require.Contains(t, player, "setAttribute('playsinline', '')")
+	require.NotContains(t, player, "muted")
+
+	live := appSection(t, src, "function addLiveMotion(", "\n  }\n")
+	require.Contains(t, live, "video.muted = true;")
+	require.Contains(t, live, "video.preload = 'auto';")
+	require.Contains(t, live, "setAttribute('playsinline', '')")
+	require.NotContains(t, live, "controls")
+
+	for _, banned := range []string{
+		"autoplay", "contextmenu", "pointerdown", "pointermove", "pointerup", "pointercancel",
+		"pointerleave", "touchstart", "touchend",
+	} {
+		require.NotContains(t, src, banned)
+	}
+
+	// A detached video still downloads, so both paths that empty the view stop it first.
+	clearing := appSection(t, src, "function clearView(", "function setNotice(")
+	requireInOrder(t, clearing, "stopMedia();", "view.textContent = '';")
+	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	requireInOrder(t, signIn, "stopMedia();", "view.textContent = '';")
+
+	// The same for the failed sign-in check and for an error that replaces the page.
+	signInCheck := appSection(t, src, "data.error === 'auth_check_unavailable'", "throw checkErr;")
+	requireInOrder(t, signInCheck, "stopMedia();", "view.textContent = '';")
+	failure := appSection(t, src, "function showError(", "\n  }\n")
+	requireInOrder(t, failure, "stopMedia();", "container.textContent = '';")
+
+	css := readStatic(t, "static/style.css")
+	require.Regexp(t, `\.photo-box\.live\b[^{}]*\{[^}]*-webkit-tap-highlight-color:\s*transparent`, css)
+	require.Regexp(t, `\.photo-box\.live\b[^{}]*\{[^}]*cursor:\s*pointer`, css)
+	require.NotContains(t, css, "-webkit-touch-callout")
+	require.NotContains(t, css, "user-select")
+}
+
 func TestStyleCSSHasDarkMode(t *testing.T) {
 	src := readStatic(t, "static/style.css")
 	require.NotEmpty(t, src)

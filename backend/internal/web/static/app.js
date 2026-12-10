@@ -32,7 +32,17 @@
     return node;
   }
 
+  // A detached video still downloads until its source is removed.
+  function stopMedia() {
+    view.querySelectorAll('video').forEach(function (video) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    });
+  }
+
   function clearView() {
+    stopMedia();
     // A detached image still downloads. Stop it, so quick steps do not queue downloads.
     var source = view.querySelector('.photo-box source');
     if (source !== null) {
@@ -94,6 +104,14 @@
     return /\.heic$/i.test(path);
   }
 
+  function isVideoName(path) {
+    return /\.(mov|mp4)$/i.test(path);
+  }
+
+  function isLiveStillName(path) {
+    return /\.(jpe?g|heic)$/i.test(path);
+  }
+
   function photoPaths(dir, entries) {
     return entries.filter(function (e) {
       return e.type === 'file' && isPhotoName(e.name);
@@ -147,6 +165,156 @@
     picture.appendChild(img);
     box.appendChild(picture);
     img.src = noHEIC;
+  }
+
+  var connectionLost = 'The connection was lost. Reload the page to try again.';
+
+  // MediaError code 2: the network failed, so the file can be good.
+  function isNetworkError(video) {
+    return video.error !== null && video.error.code === 2;
+  }
+
+  function showVideo(box, src, label) {
+    var video = el('video');
+    video.className = 'video';
+    video.controls = true;
+    video.preload = 'metadata';
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-label', label);
+    function fail() {
+      if (!video.isConnected) {
+        return;
+      }
+      // Read the error first: load() clears it.
+      var message = isNetworkError(video) ? connectionLost : 'This video could not be played here. Use Download to get the file.';
+      video.removeAttribute('src');
+      video.load();
+      box.textContent = '';
+      box.classList.add('failed');
+      addText(box, message, 'p', 'meta video-error');
+    }
+    video.addEventListener('error', fail);
+    // A browser that decodes only the sound of an HEVC file reports no picture size.
+    video.addEventListener('loadedmetadata', function () {
+      if (video.videoWidth === 0) {
+        fail();
+      }
+    });
+    box.appendChild(video);
+    // The time fragment makes iOS show the first frame.
+    video.src = src + '#t=0.001';
+  }
+
+  // Lists only the Live folder next to the photo, not the whole backup folder.
+  // Resolves to {path, versionID} or null.
+  function findClip(id, filePath) {
+    var dir = parentDir(filePath);
+    var liveDir = dir === '' ? 'Live' : dir + '/Live';
+    var name = filePath.slice(filePath.lastIndexOf('/') + 1).toLowerCase();
+    // The phone app keeps the photo extension in the clip name, or replaces it.
+    var wanted = [name + '.mov', name.replace(/\.[^.]*$/, '') + '.mov'];
+    return api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(liveDir)).then(function (tree) {
+      var entries = tree.entries || [];
+      for (var w = 0; w < wanted.length; w += 1) {
+        for (var i = 0; i < entries.length; i += 1) {
+          var e = entries[i];
+          if (e.type === 'file' && e.file && e.name.toLowerCase() === wanted[w]) {
+            return {path: liveDir + '/' + e.name, versionID: e.file.current.id};
+          }
+        }
+      }
+      return null;
+    }).catch(function () {
+      return null;
+    });
+  }
+
+  function addLiveMotion(box, src) {
+    var video = el('video');
+    video.className = 'live-video';
+    video.muted = true;
+    video.preload = 'auto';
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-hidden', 'true');
+    var button = el('button');
+    button.type = 'button';
+    button.className = 'live-button';
+    button.textContent = 'Play motion';
+    var wanted = false;
+    var failed = false;
+
+    function stop() {
+      wanted = false;
+      video.pause();
+      box.classList.remove('playing');
+      button.textContent = 'Play motion';
+    }
+    function fail() {
+      if (failed || !video.isConnected) {
+        return;
+      }
+      failed = true;
+      var message = isNetworkError(video) ? connectionLost : 'The motion could not be played here.';
+      stop();
+      video.removeAttribute('src');
+      video.load();
+      video.remove();
+      button.remove();
+      box.classList.remove('live');
+      addText(box, message, 'p', 'meta live-note');
+    }
+    function start() {
+      if (wanted || failed || !video.isConnected) {
+        return;
+      }
+      wanted = true;
+      button.textContent = 'Loading…';
+      video.currentTime = 0;
+      var playing = video.play();
+      if (playing) {
+        playing.catch(function (err) {
+          if (!wanted || err.name === 'AbortError') {
+            return;
+          }
+          stop();
+          if (err.name === 'NotSupportedError') {
+            fail();
+          }
+        });
+      }
+    }
+
+    video.addEventListener('playing', function () {
+      if (wanted) {
+        box.classList.add('playing');
+        button.textContent = 'Stop';
+      }
+    });
+    video.addEventListener('ended', stop);
+    video.addEventListener('pause', function () {
+      if (wanted && video.paused) {
+        stop();
+      }
+    });
+    video.addEventListener('error', fail);
+    video.addEventListener('loadedmetadata', function () {
+      if (video.videoWidth === 0) {
+        fail();
+      }
+    });
+    // The button has no listener of its own: its click reaches the box, so it toggles once.
+    box.addEventListener('click', function () {
+      if (wanted) {
+        stop();
+      } else {
+        start();
+      }
+    });
+
+    box.classList.add('live');
+    box.appendChild(video);
+    box.appendChild(button);
+    video.src = src;
   }
 
   function stepButton(buttonID, text, id, path) {
@@ -203,6 +371,9 @@
   function showError(container, err) {
     if (err && err.signedOut) {
       return;
+    }
+    if (container === view) {
+      stopMedia();
     }
     container.textContent = '';
     var p = el('p');
@@ -267,6 +438,7 @@
       }).then(function (data) {
         if (res.status === 503 && data && data.error === 'auth_check_unavailable') {
           setSignedIn(false);
+          stopMedia();
           view.textContent = '';
           var p = el('p');
           p.textContent = 'The server cannot check your sign-in right now. Try again later.';
@@ -289,6 +461,7 @@
     setSignedIn(false);
     siblings = null;
     lastFile = null;
+    stopMedia();
     view.textContent = '';
     var p = el('p');
     p.textContent = 'You are signed out.';
@@ -693,12 +866,29 @@
         var photoBox = el('div');
         photoBox.className = 'photo-box';
         view.appendChild(photoBox);
-        showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function () {
-          if (stepped !== null) {
-            photoNav.scrollIntoView({block: 'start'});
-          }
+        var shown = new Promise(function (resolve) {
+          showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function () {
+            if (stepped !== null) {
+              photoNav.scrollIntoView({block: 'start'});
+            }
+            resolve();
+          });
         });
         loadPhotoNav(token, photoNav, id, file.path, stepped);
+        if (isLiveStillName(file.path)) {
+          // No motion control until the photo shows: a browser that cannot show it gets no button.
+          Promise.all([shown, findClip(id, file.path)]).then(function (results) {
+            if (token !== routeToken || results[1] === null || !photoBox.isConnected) {
+              return;
+            }
+            addLiveMotion(photoBox, previewURL(id, results[1].path, results[1].versionID));
+          });
+        }
+      } else if (isVideoName(file.path)) {
+        var videoBox = el('div');
+        videoBox.className = 'video-box';
+        view.appendChild(videoBox);
+        showVideo(videoBox, previewURL(id, file.path, current.id), file.path);
       }
 
       var actions = el('div');

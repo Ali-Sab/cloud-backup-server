@@ -571,6 +571,11 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       let type = null;
       if (data.subarray(0, 3).toString('hex') === 'ffd8ff') type = 'image/jpeg';
       else if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') type = 'image/png';
+      else if (data.length >= 12 && data[0] === 0 && data[1] === 0 && data[2] === 0 && data[3] >= 16
+        && ['ftypheic', 'ftypheix'].includes(data.toString('latin1', 4, 12))
+        // The compatible brands start at offset 16 and stop at the box end.
+        && !(data.toString('latin1', 16, data[3]).match(/.{4}/gs) || [])
+          .some((b) => b === 'avif' || b === 'avis')) type = 'image/heic';
       if (!type) return json(res, 415, { error: 'not_a_photo' });
       res.writeHead(200, {
         'content-type': type,

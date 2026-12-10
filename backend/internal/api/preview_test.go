@@ -14,8 +14,20 @@ import (
 const (
 	jpegBytes = "\xff\xd8\xff\xe0data"
 	pngBytes  = "\x89PNG\r\n\x1a\ndata"
+	heicBytes = "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicdata"
 	notAPhoto = "not_a_photo"
 )
+
+// ftyp gives a HEIC header: an ftyp box of the given size with these compatible brands. The
+// bytes follow the size byte even when it does not match their count.
+func ftyp(size byte, major string, compatible ...string) string {
+	return "\x00\x00\x00" + string([]byte{size}) + "ftyp" + major + "\x00\x00\x00\x00" + strings.Join(compatible, "")
+}
+
+// lateAVIF has "avif" as the last whole brand of a long box, at offset 248.
+func lateAVIF() string {
+	return ftyp(252, "heic", strings.Repeat("mif1", 58), "avif")
+}
 
 func (a *actor) preview(fid int64, path string, versionID int64) *result {
 	a.e.t.Helper()
@@ -59,6 +71,48 @@ func TestPhotoType(t *testing.T) {
 		{"jpeg signature after one byte", " \xff\xd8\xff", ""},
 		{"gif", "GIF89a\x00\x00", ""},
 		{"html", "<!doctyp", ""},
+		{"heic", "\x00\x00\x00\x18ftypheic", "image/heic"},
+		{"heic, box size 36", "\x00\x00\x00\x24ftypheic", "image/heic"},
+		{"heix", "\x00\x00\x00\x1cftypheix", "image/heic"},
+		{"heic, smallest box", "\x00\x00\x00\x10ftypheic", "image/heic"},
+		{"heic, largest box", "\x00\x00\x00\xffftypheic", "image/heic"},
+		{"avif brand", "\x00\x00\x00\x18ftypavif", ""},
+		{"avis brand", "\x00\x00\x00\x18ftypavis", ""},
+		{"mif1 brand", "\x00\x00\x00\x18ftypmif1", ""},
+		{"msf1 brand", "\x00\x00\x00\x18ftypmsf1", ""},
+		{"hevc brand", "\x00\x00\x00\x18ftyphevc", ""},
+		{"hevx brand", "\x00\x00\x00\x18ftyphevx", ""},
+		{"quicktime brand", "\x00\x00\x00\x18ftypqt  ", ""},
+		{"mp42 brand", "\x00\x00\x00\x18ftypmp42", ""},
+		{"isom brand", "\x00\x00\x00\x18ftypisom", ""},
+		{"raw brand", "\x00\x00\x00\x18ftypcrx ", ""},
+		{"upper case brand", "\x00\x00\x00\x18ftypHEIC", ""},
+		{"eleven heic bytes", "\x00\x00\x00\x18ftyphei", ""},
+		{"box size 15", "\x00\x00\x00\x0fftypheic", ""},
+		{"icon signature", "\x00\x00\x01\x00ftypheic", ""},
+		{"box size 280", "\x00\x00\x01\x18ftypheic", ""},
+		{"box size 65560", "\x00\x01\x00\x18ftypheic", ""},
+		{"bmp", "BM\x00\x18ftypheic", ""},
+		{"tiff", "MM\x00*ftypheic", ""},
+		{"not an ftyp box", "\x00\x00\x00\x18freeheic", ""},
+		{"first size byte set", "\x01\x00\x00\x18ftypheic", ""},
+		{"ordinary compatible brands", ftyp(40, "heic", "mif1", "MiHE", "MiPr", "miaf", "MiHB", "heic"), "image/heic"},
+		{"avif first compatible brand", ftyp(24, "heic", "avif", "mif1"), ""},
+		{"avif second compatible brand", ftyp(24, "heic", "mif1", "avif"), ""},
+		{"avis compatible brand", ftyp(24, "heic", "mif1", "avis"), ""},
+		{"heix with avif", ftyp(24, "heix", "mif1", "avif"), ""},
+		{"heix with avis", ftyp(24, "heix", "avis", "mif1"), ""},
+		{"avif late in a long box", lateAVIF(), ""},
+		{"avif late in the largest box", ftyp(255, "heic", strings.Repeat("mif1", 58), "avif", "mif"), ""},
+		{"avif as the minor version", "\x00\x00\x00\x18ftypheicavifmif1heic", "image/heic"},
+		{"avif after the box end", ftyp(24, "heic", "mif1", "heic", "avif"), "image/heic"},
+		{"avif after a box with no compatible brands", ftyp(16, "heic", "avif"), "image/heic"},
+		{"avif cut by the box end", ftyp(22, "heic", "mif1", "avif"), "image/heic"},
+		{"avif across two brands", ftyp(24, "heic", "mqav", "ifzz"), "image/heic"},
+		{"box cut short after avif", ftyp(40, "heic", "mif1", "avif"), ""},
+		{"box cut short inside a brand after avif", ftyp(40, "heic", "avif", "mi"), ""},
+		{"box cut short inside avif", ftyp(40, "heic", "mif1", "avi"), "image/heic"},
+		{"box cut short with ordinary brands", ftyp(40, "heic", "mif1", "he"), "image/heic"},
 	} {
 		var got string
 		require.NotPanics(t, func() { got = photoType([]byte(tc.head)) }, tc.name)
@@ -84,6 +138,24 @@ func TestPreviewOfJPEG(t *testing.T) {
 	require.Equal(t, shaOf([]byte(jpegBytes)), dl.header.Get("X-Checksum-SHA256"))
 }
 
+func TestPreviewOfHEIC(t *testing.T) {
+	_, a, fid := setupFolder(t)
+	a.put(fid, "a.heic", heicBytes)
+	a.put(fid, "b.jpg", heicBytes)
+	requirePhoto(t, a.preview(fid, "a.heic", 0), "image/heic", "a.heic", heicBytes)
+	requirePhoto(t, a.preview(fid, "b.jpg", 0), "image/heic", "b.jpg", heicBytes)
+
+	for name, content := range map[string]string{
+		"brands.heic":    ftyp(40, "heic", "mif1", "MiHE", "MiPr", "miaf", "MiHB", "heic") + "data",
+		"after-box.heic": ftyp(24, "heic", "mif1", "heic") + "avifavis",
+		"long-box.heic":  ftyp(252, "heic", strings.Repeat("mif1", 59)) + "avif" + strings.Repeat("d", 1000),
+		"cut-box.heic":   ftyp(40, "heix", "mif1"),
+	} {
+		a.put(fid, name, content)
+		requirePhoto(t, a.preview(fid, name, 0), "image/heic", name, content)
+	}
+}
+
 func TestPreviewTypeComesFromTheBytes(t *testing.T) {
 	_, a, fid := setupFolder(t)
 	a.put(fid, "b.jpg", pngBytes)
@@ -106,7 +178,14 @@ func TestPreviewRefusesOtherContent(t *testing.T) {
 		{"x2.jpg", `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`},
 		{"x3.png", `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>`},
 		{"g.png", "GIF89a\x01\x00\x01\x00"},
-		{"h.jpg", "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"},
+		{"a.heic", "\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1"},
+		{"v.heic", "\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  "},
+		{"m.heic", "\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic"},
+		{"html.heic", "<!doctype html><script>alert(1)</script>"},
+		{"compat-avif.heic", ftyp(24, "heic", "mif1", "avif") + "data"},
+		{"compat-avis.heic", ftyp(24, "heix", "mif1", "avis") + "data"},
+		{"compat-late.heic", lateAVIF() + "data"},
+		{"compat-cut.heic", ftyp(40, "heic", "mif1", "avif")},
 		{"empty.jpg", ""},
 		{"short.jpg", "\xff\xd8"},
 		{"short.png", "\x89PNG\r\n\x1a"},

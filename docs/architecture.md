@@ -237,12 +237,16 @@ Destructive actions ask for a typed confirmation: the folder name, `DELETE ALL` 
 delete dialogs warn when a file was on a computer at the last backup. Delete forever of a folder, or
 of all data, names the items listed separately in the bin that are deleted with it.
 
-The page shows JPG and PNG photos only, in an `<img>` element. The server sets the type from the
-file signature, not from the file name, and returns 415 for any other content, including SVG and
-HTML. The response stays an attachment with a sandbox policy, so it is never a document. Browsers
-detect the image format from the bytes, so the signature check limits what the browser decodes to
-JPEG and PNG. The remaining risk is a flaw in the browser's image decoder. Other file types are
-downloaded only. The desktop app previews files in its own sandboxed window without the cookie.
+The page shows JPG, PNG and HEIC photos only. JPG and PNG use an `<img>` element. The server sets
+the type from the file signature, not from the file name, and returns 415 for any other content,
+including SVG and HTML. The response stays an attachment with a sandbox policy, so it is never a
+document. Browsers detect the image format from the bytes, so the signature check limits what the
+browser decodes to JPEG, PNG and HEIC. Safari 17 or later (and any browser on iOS 17 or later) shows
+HEIC. The page offers it through a `<picture>` source with the type `image/heic`, so a browser without
+support does not request the file and says to download it. The server does not convert photos. A Live
+Photo shows only its still picture; its video part is not shown. The remaining risk is a flaw in the
+browser's image decoder. Other file types are downloaded only. The desktop app previews files in its
+own sandboxed window without the cookie.
 
 ---
 

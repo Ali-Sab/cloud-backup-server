@@ -30,7 +30,7 @@ function seed(fake) {
   add('IMG_0003.PNG', bitmap(800, 600, [150, 80, 150]).toPNG());
   add('IMG_0004.jpg', Buffer.from('<!doctype html><script>window.__pwned=1;document.title="pwned"</script>'));
   add('IMG_0005.jpg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="window.__pwned=1"/>'));
-  add('IMG_0006.HEIC', Buffer.from('not shown here'));
+  add('IMG_0006.HEIC', Buffer.from('\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicnot a real picture', 'latin1'));
   const small = bitmap(64, 48, [90, 90, 90]).toJPEG(85);
   for (let i = 100; i <= 139; i += 1) add('IMG_0' + i + '.JPG', small);
   add('notes.txt', Buffer.from('Notes from the phone.\n'));

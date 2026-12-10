@@ -225,6 +225,11 @@ select {
   max-height: 100%;
 }
 
+/* The picture element takes no part in layout, so the photo keeps its size limits. */
+.photo-box picture {
+  display: contents;
+}
+
 button:disabled,
 button:disabled:hover {
   border-color: var(--line);

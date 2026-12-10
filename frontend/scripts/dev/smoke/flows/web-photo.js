@@ -1,15 +1,17 @@
 'use strict';
 
-// The web page shows JPG and PNG photos. This flow drives the shipping page
-// files in a browser window against the fake server (web-run.js), on a phone
-// viewport: open a photo, step through the folder, refuse content that only
-// has a photo name, and return to the list at the same row.
+// The web page shows JPG, PNG and HEIC photos. This flow drives the shipping
+// page files in a browser window against the fake server (web-run.js), on a
+// phone viewport: open a photo, step through the folder, refuse content that
+// only has a photo name, and return to the list at the same row.
+// Chromium cannot decode HEIC, so the flow checks the message for it, then
+// fakes support to check the path that Safari takes.
 
 const sha256 = require('../../sha256');
 const { TOKEN } = require('../../consts');
 
 const DIR = '2026-11';
-const PHOTOS = 45; // IMG_0001 to IMG_0005 and IMG_0100 to IMG_0139; not the HEIC.
+const PHOTOS = 46; // IMG_0001 to IMG_0006 and IMG_0100 to IMG_0139.
 
 const js = (value) => JSON.stringify(value);
 
@@ -84,6 +86,52 @@ async function errorIs(t, name) {
   if (state.text !== 'This photo could not be shown. Reload the page to try again, or use Download to get the file.') {
     t.fail(name + ' error text is ' + js(state.text));
   }
+}
+
+const previewRequestsJs = (name) => `performance.getEntriesByType('resource').map((e) => e.name)
+  .filter((n) => n.includes('/file/preview?') && n.includes(${js(encodeURIComponent(DIR + '/' + name))}))`;
+
+async function previewRequests(t, name) {
+  return t.eval(previewRequestsJs(name));
+}
+
+async function unsupportedIs(t, name) {
+  await t.wait(`${headingJs(name)} && document.querySelector('.photo-unsupported')`);
+  const state = await t.eval(`({
+    parts: document.querySelectorAll('img.photo, .photo-box picture, .photo-error').length,
+    text: document.querySelector('.photo-unsupported').textContent,
+  })`);
+  if (state.parts !== 0) t.fail(name + ' keeps image or error elements');
+  if (state.text !== 'This browser cannot show HEIC photos. Use Download to get the file.') {
+    t.fail(name + ' message is ' + js(state.text));
+  }
+}
+
+/** Chromium cannot decode HEIC. Make it take the HEIC source, as Safari does. A url replaces
+ *  the source address, so that a picture that Chromium can decode goes through the same elements. */
+async function fakeHeicSupport(t, url) {
+  await t.eval(`(() => {
+    window.__heicUrl = ${js(url)};
+    if (window.__source) return true;
+    const proto = HTMLSourceElement.prototype;
+    const type = Object.getOwnPropertyDescriptor(proto, 'type');
+    const srcset = Object.getOwnPropertyDescriptor(proto, 'srcset');
+    window.__source = { type, srcset };
+    Object.defineProperty(proto, 'type', { ...type,
+      set(v) { type.set.call(this, v === 'image/heic' ? 'image/jpeg' : v); } });
+    Object.defineProperty(proto, 'srcset', { ...srcset,
+      set(v) { srcset.set.call(this, window.__heicUrl === null ? v : window.__heicUrl); } });
+    return true;
+  })()`);
+}
+
+async function endFakeHeicSupport(t) {
+  await t.eval(`(() => {
+    Object.defineProperty(HTMLSourceElement.prototype, 'type', window.__source.type);
+    Object.defineProperty(HTMLSourceElement.prototype, 'srcset', window.__source.srcset);
+    delete window.__source;
+    return true;
+  })()`);
 }
 
 /** The nav loads after the page, so wait for the count and then check the buttons. */
@@ -203,10 +251,32 @@ module.exports = {
       if (res.status !== 415) t.fail('preview of ' + name + ' answered ' + res.status + ', expected 415');
     }
 
-    // --- Next skips the HEIC file.
+    // --- This browser cannot show HEIC: it says so and does not ask for the file.
+    await t.eval('performance.clearResourceTimings(); true');
+    await step(t, 'photo-next');
+    await unsupportedIs(t, 'IMG_0006.HEIC');
+    await navIs(t, 6, false, false);
+    await t.wait(`document.activeElement !== null && document.activeElement.id === 'photo-next'`);
+    if ((await previewRequests(t, 'IMG_0006.HEIC')).length !== 0) {
+      t.fail('the browser asked for a HEIC photo that it cannot show');
+    }
+    await shot(t, 'web-photo-heic');
+    const heic = (await t.fileResponse(folderId, DIR + '/IMG_0006.HEIC')).body.file.current;
+    const heicPreview = await previewResponse(t, folderId, 'IMG_0006.HEIC');
+    if (heicPreview.status !== 200 || heicPreview.headers.get('content-type') !== 'image/heic') {
+      t.fail('preview of IMG_0006.HEIC answered ' + heicPreview.status + ' '
+        + heicPreview.headers.get('content-type'));
+    }
+    if (sha256(Buffer.from(await heicPreview.arrayBuffer())) !== heic.sha256) {
+      t.fail('preview bytes of IMG_0006.HEIC are not the current version');
+    }
     await step(t, 'photo-next');
     await photoIs(t, 'IMG_0100.JPG', 64);
-    await navIs(t, 6, false, false);
+    await navIs(t, 7, false, false);
+    await step(t, 'photo-prev');
+    await unsupportedIs(t, 'IMG_0006.HEIC');
+    await step(t, 'photo-next');
+    await photoIs(t, 'IMG_0100.JPG', 64);
 
     // --- Steps replace the history entry: one Back returns to the list.
     await t.eval('history.back(); true');
@@ -234,12 +304,57 @@ module.exports = {
     await navIs(t, PHOTOS, false, true);
     await t.wait(`document.activeElement !== null && document.activeElement.id === 'photo-prev'`);
 
-    // --- A file that is not JPG or PNG keeps the plain file page.
+    // --- A browser with HEIC support asks for the listed version. These bytes are not
+    // a picture, so it shows the usual error.
     await open(t, 'Back');
+    await t.wait(linkJs('IMG_0006.HEIC'));
+    await fakeHeicSupport(t, null);
+    await t.eval('performance.clearResourceTimings(); true');
     await open(t, 'IMG_0006.HEIC');
-    await t.wait(`${headingJs('IMG_0006.HEIC')} && (${linkJs('Download')})`);
+    await errorIs(t, 'IMG_0006.HEIC');
+    await t.wait(`${previewRequestsJs('IMG_0006.HEIC')}.length > 0`);
+    const asked = await previewRequests(t, 'IMG_0006.HEIC');
+    if (asked.length !== 1 || !asked[0].endsWith('&version_id=' + heic.id)) {
+      t.fail('the HEIC source does not ask once for the listed version ' + heic.id + ': ' + js(asked));
+    }
+
+    // --- A HEIC source that decodes shows inside its box, also on a short screen.
+    await open(t, 'Back');
+    await fakeHeicSupport(t, '/backup/api/folders/' + folderId + '/file/preview?path='
+      + encodeURIComponent(DIR + '/IMG_0002.JPG'));
+    await viewport(t, 844, 390, 2, true);
+    await open(t, 'IMG_0006.HEIC');
+    await t.wait(`${headingJs('IMG_0006.HEIC')} && (() => {
+      const img = document.querySelector('.photo-box picture img.photo');
+      return img !== null && img.complete && img.naturalWidth === 900;
+    })() && !document.querySelector('.photo-box p')`);
+    const [img, box] = await t.eval(`['img.photo', '.photo-box'].map((s) => {
+      const r = document.querySelector(s).getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    })`);
+    if (img.height > box.height + 1 || img.width > box.width + 1) {
+      t.fail('the HEIC photo does not fit its box: ' + js([img, box]));
+    }
+    await viewport(t, 390, 844, 2, true);
+    await endFakeHeicSupport(t);
+
+    // --- Leaving the page takes the source out of its picture, so that its download stops.
+    await t.eval(`(() => {
+      window.__heldSource = document.querySelector('.photo-box picture source');
+      if (!window.__heldSource) throw new Error('the HEIC photo has no source element');
+      return true;
+    })()`);
+    await open(t, 'Back');
+    await t.wait(`!document.querySelector('.photo-box') && (${linkJs('notes.txt')})`);
+    if (!(await t.eval('window.__heldSource.parentNode === null'))) {
+      t.fail('the HEIC source stays in its picture after the page is left');
+    }
+
+    // --- A file that is not a photo keeps the plain file page.
+    await open(t, 'notes.txt');
+    await t.wait(`${headingJs('notes.txt')} && (${linkJs('Download')})`);
     const extra = await t.eval("document.querySelectorAll('img.photo, .photo-nav, .photo-box').length");
-    if (extra !== 0) t.fail('the HEIC page has photo elements');
+    if (extra !== 0) t.fail('the text file page has photo elements');
 
     // --- A direct load of a photo page has no list yet and still gets the steps.
     await open(t, 'Back');

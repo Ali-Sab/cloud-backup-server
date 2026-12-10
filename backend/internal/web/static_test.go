@@ -320,7 +320,7 @@ func TestAppJSPhotoPreview(t *testing.T) {
 		"'&version_id=' + versionID",
 		"previewURL(id, file.path, current.id)",
 		"location.replace(",
-		`/\.(jpe?g|png)$/i`,
+		`/\.(jpe?g|png|heic)$/i`,
 		"'/file/content?path='",
 	} {
 		require.Contains(t, src, want)

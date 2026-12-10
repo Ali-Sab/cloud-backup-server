@@ -927,12 +927,68 @@ describe('web page and photo preview', () => {
     expect(await gone.json()).toEqual({ error: 'not found' });
   });
 
-  test('content that is not a JPEG or PNG answers 415', async () => {
+  test.each(['heic', 'heix'])('a %s header answers as image/heic with the same bytes', async (brand) => {
+    const data = Buffer.from('\x00\x00\x00\x18ftyp' + brand + '\x00\x00\x00\x00mif1heicdata', 'latin1');
+    fake.addVersion(folder.id, 'a.heic', data);
+    const res = await preview('a.heic');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/heic');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(data);
+  });
+
+  // An ftyp box of the given size. The bytes follow the size byte even when it does not match.
+  function ftyp(size, major, ...compatible) {
+    return Buffer.concat([Buffer.from([0, 0, 0, size]),
+      Buffer.from('ftyp' + major + '\x00\x00\x00\x00' + compatible.join(''), 'latin1')]);
+  }
+
+  test.each([
+    ['avif first', ftyp(24, 'heic', 'avif', 'mif1')],
+    ['avif second', ftyp(24, 'heic', 'mif1', 'avif')],
+    ['avis', ftyp(24, 'heic', 'mif1', 'avis')],
+    ['heix with avif', ftyp(24, 'heix', 'mif1', 'avif')],
+    ['avif late in a long box', ftyp(252, 'heic', 'mif1'.repeat(58), 'avif')],
+    ['avif late in the largest box', ftyp(255, 'heic', 'mif1'.repeat(58), 'avif', 'mif')],
+    ['a box cut short after avif', ftyp(40, 'heic', 'mif1', 'avif')],
+    ['a box cut short inside a brand after avif', ftyp(40, 'heic', 'avif', 'mi')],
+  ])('a HEIC header with an AVIF compatible brand answers 415: %s', async (_name, data) => {
+    fake.addVersion(folder.id, 'a.heic', data);
+    const res = await preview('a.heic');
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: 'not_a_photo' });
+  });
+
+  // These hold before and after the AVIF rule. They stop a rule that refuses too much.
+  test.each([
+    ['ordinary compatible brands', ftyp(40, 'heic', 'mif1', 'MiHE', 'MiPr', 'miaf', 'MiHB', 'heic')],
+    ['avif as the minor version', Buffer.from('\x00\x00\x00\x18ftypheicavifmif1heic', 'latin1')],
+    ['avif after the box end', ftyp(24, 'heic', 'mif1', 'heic', 'avif')],
+    ['avif after a box with no compatible brands', ftyp(16, 'heic', 'avif')],
+    ['avif cut by the box end', ftyp(22, 'heic', 'mif1', 'avif')],
+    ['avif across two brands', ftyp(24, 'heic', 'mqav', 'ifzz')],
+    ['a box cut short inside avif', ftyp(40, 'heic', 'mif1', 'avi')],
+  ])('a HEIC header with no AVIF compatible brand answers image/heic: %s', async (_name, data) => {
+    fake.addVersion(folder.id, 'a.heic', data);
+    const res = await preview('a.heic');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/heic');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(data);
+  });
+
+  test('content that is not a JPEG, PNG or HEIC answers 415', async () => {
     const cases = {
       'x.jpg': Buffer.from('<!doctype html><script>alert(1)</script>'),
       'x2.jpg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
       'empty.jpg': Buffer.alloc(0),
       'short.png': PNG.subarray(0, 7),
+      'avif.heic': Buffer.from('\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1', 'latin1'),
+      'video.heic': Buffer.from('\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ', 'latin1'),
+      'bmp.heic': Buffer.from('BM\x00\x18ftypheic', 'latin1'),
+      'short.heic': Buffer.from('\x00\x00\x00\x18ftyphei', 'latin1'),
+      'small-box.heic': Buffer.from('\x00\x00\x00\x0fftypheic', 'latin1'),
+      'large-box.heic': Buffer.from('\x00\x00\x01\x18ftypheic', 'latin1'),
+      'first-size-byte.heic': Buffer.from('\x01\x00\x00\x18ftypheic', 'latin1'),
     };
     for (const [name, data] of Object.entries(cases)) {
       fake.addVersion(folder.id, name, data);

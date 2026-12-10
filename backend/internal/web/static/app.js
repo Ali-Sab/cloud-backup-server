@@ -34,6 +34,10 @@
 
   function clearView() {
     // A detached image still downloads. Stop it, so quick steps do not queue downloads.
+    var source = view.querySelector('.photo-box source');
+    if (source !== null) {
+      source.remove();
+    }
     var img = view.querySelector('img.photo');
     if (img !== null) {
       img.removeAttribute('src');
@@ -83,7 +87,11 @@
 
   // The name only decides whether the page asks. The server checks the bytes.
   function isPhotoName(path) {
-    return /\.(jpe?g|png)$/i.test(path);
+    return /\.(jpe?g|png|heic)$/i.test(path);
+  }
+
+  function isHEICName(path) {
+    return /\.heic$/i.test(path);
   }
 
   function photoPaths(dir, entries) {
@@ -102,7 +110,11 @@
     return '/backup/api/folders/' + id + '/file/preview?path=' + encodeURIComponent(path) + '&version_id=' + versionID;
   }
 
-  function showPhoto(box, src, alt, onLoad) {
+  // A browser that cannot show HEIC skips the source element and loads this empty image,
+  // which fails. So the browser does not download the photo.
+  var noHEIC = 'data:,';
+
+  function showPhoto(box, src, alt, heic, onLoad) {
     box.textContent = '';
     var status = addText(box, 'Loading photo…', 'p', 'meta');
     var img = el('img');
@@ -113,12 +125,28 @@
       onLoad();
     });
     img.addEventListener('error', function () {
+      var unsupported = img.currentSrc === noHEIC;
       box.textContent = '';
       box.classList.add('failed');
+      if (unsupported) {
+        addText(box, 'This browser cannot show HEIC photos. Use Download to get the file.', 'p', 'meta photo-unsupported');
+        return;
+      }
       addText(box, 'This photo could not be shown. Reload the page to try again, or use Download to get the file.', 'p', 'meta photo-error');
     });
-    img.src = src;
-    box.appendChild(img);
+    if (!heic) {
+      img.src = src;
+      box.appendChild(img);
+      return;
+    }
+    var picture = el('picture');
+    var source = el('source');
+    source.type = 'image/heic';
+    source.srcset = src;
+    picture.appendChild(source);
+    picture.appendChild(img);
+    box.appendChild(picture);
+    img.src = noHEIC;
   }
 
   function stepButton(buttonID, text, id, path) {
@@ -665,7 +693,7 @@
         var photoBox = el('div');
         photoBox.className = 'photo-box';
         view.appendChild(photoBox);
-        showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, function () {
+        showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function () {
           if (stepped !== null) {
             photoNav.scrollIntoView({block: 'start'});
           }

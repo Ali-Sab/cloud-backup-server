@@ -70,7 +70,7 @@ func (s *Store) Receive(r io.Reader, maxSize int64) (*Pending, error) {
 	}
 	// Read one byte past the limit, so an oversize body is detected without reading all of it.
 	h := sha256.New()
-	n, err := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(r, maxSize+1), make([]byte, 1<<20))
+	n, err := io.CopyBuffer(io.MultiWriter(&syncWriter{f: f}, h), io.LimitReader(r, maxSize+1), make([]byte, 1<<20))
 	if err != nil {
 		f.Close()
 		os.Remove(f.Name())
@@ -90,6 +90,23 @@ func (s *Store) Receive(r io.Reader, maxSize int64) (*Pending, error) {
 		return nil, err
 	}
 	return &Pending{tmpPath: f.Name(), SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, nil
+}
+
+// syncEvery limits the unwritten page cache of Receive, so memory use stays low in a small container.
+const syncEvery = 8 << 20
+
+type syncWriter struct {
+	f        *os.File
+	unsynced int
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
+	if w.unsynced += n; err == nil && w.unsynced >= syncEvery {
+		w.unsynced = 0
+		err = w.f.Sync()
+	}
+	return n, err
 }
 
 // Precheck runs WITHOUT the blob lock. It hashes an existing blob file (if any) and records its stat.

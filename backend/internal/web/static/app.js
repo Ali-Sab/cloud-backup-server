@@ -703,7 +703,9 @@
 
       var actions = el('div');
       actions.className = 'actions';
-      actions.appendChild(link('/backup/api/folders/' + id + '/file/content?path=' + encodeURIComponent(file.path), 'Download'));
+      var download = link('/backup/api/folders/' + id + '/file/content?path=' + encodeURIComponent(file.path), 'Download');
+      download.className = 'button';
+      actions.appendChild(download);
       var deleteFileButton = el('button');
       deleteFileButton.type = 'button';
       deleteFileButton.textContent = 'Delete file from server';
@@ -734,10 +736,12 @@
             addText(row, 'restored from an earlier version', 'span', 'meta');
           }
         }
-        row.appendChild(link(
+        var versionDownload = link(
           '/backup/api/folders/' + id + '/file/content?path=' + encodeURIComponent(file.path) + '&version_id=' + v.id,
           'Download'
-        ));
+        );
+        versionDownload.className = 'button';
+        row.appendChild(versionDownload);
         var deleteVersionButton = el('button');
         deleteVersionButton.type = 'button';
         deleteVersionButton.textContent = 'Delete version';

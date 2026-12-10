@@ -149,7 +149,8 @@ a {
   color: var(--accent);
 }
 
-button {
+button,
+a.button {
   min-height: 44px;
   min-width: 44px;
   padding: 8px 14px;
@@ -161,8 +162,17 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+button:hover,
+a.button:hover {
   border-color: var(--accent);
+}
+
+/* A link that does an action looks like the buttons next to it. */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
 }
 
 a:focus-visible,

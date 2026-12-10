@@ -112,6 +112,16 @@
       const qs = params.length ? '?' + params.join('&') : '';
       return APIClient.request(BASE + '/history' + qs);
     },
+
+    // ---- Phone import ----
+
+    getImportStatus() {
+      return APIClient.request(BASE + '/import');
+    },
+
+    startImport() {
+      return APIClient.request(BASE + '/import', { method: 'POST' });
+    },
   };
 
   if (typeof module !== 'undefined') {

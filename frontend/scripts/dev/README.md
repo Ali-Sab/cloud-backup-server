@@ -98,6 +98,10 @@ state. The file is server-only like `server only.txt`: with auto-backup off
 nothing scans it, so it is not reported missing. `HARNESS_AGED_FOLDER` implies
 `HARNESS_THIRD_FOLDER`; the seed is fully conditional.
 
+`HARNESS_PHONE_IMPORT=1` (used by `phone-import`) turns on the fake's import
+routes, with **Projects** as the import folder and `consts.PHONE_FILES` as the
+staged phone files. Without it the routes answer 404.
+
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
 harness root, which is git-ignored. A failing flow leaves a screenshot at
@@ -158,6 +162,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `keyboard-controls` | opens Documents, focuses the `notes` folder name and presses Enter, then opens Activity, focuses the `server only.txt` time cell and presses Space then Enter | both formerly mouse-only controls are real tab stops that show the DR-16 focus ring and activate from real key events — the folder name opens its folder (breadcrumb names `notes` and `todo.md` reads as a visible row), the time cell toggles relative/absolute — each press follows a poll that the focused element is still `document.activeElement`, while their click behaviour is unchanged (pinned by `activity-log` and Jest `S5`/`A5b`) |
 | `date-format` | opens the dashboard, toggles Documents' Last backup stat, toggles `server only.txt`'s activity time, reads Account's `old-laptop` line, then opens `readme.txt`'s details | every user-visible timestamp renders through the one shared format — both toggles land on the same absolute string, Account's "Last used" drops seconds and the numeric month, and the details "Last backed up" row and v3 history row both equal the helper's output for the server's `created_at`; every expected string is computed in the page by `window.DateFormat` from the real server value |
 | `header-account-contrast` | reads the boot theme, opens the avatar dropdown and sweeps all three menu items while it is open, opens Account through the real menu item, sweeps every header and Account text pair, flips the real theme toggle, reopens the dropdown and sweeps its items and the Account pairs again | the avatar initials (the seeded subject's, 1-2 characters, still 32px round), the brand title, the Activity button, all three dropdown menu items (measured while the dropdown is open), both Account section titles ("Devices" and "Server data"), both seeded device rows' names and meta, the description note and the restore note (the `/backup/.` line) as separate pairs, the This device pill, labels, Revoke, the copy link and Delete all server data buttons, Sign out — clear 4.5:1 in BOTH themes (the icon-only theme toggle clears the 3:1 non-text bar); the audit's "dark avatar ~3.2:1" was the pre-fill-token value and must not return |
+| `phone-import` | `HARNESS_PHONE_IMPORT=1`: imports from the Projects card, imports again, then backs up a new local file from this PC | the button is only on the import folder's card, a run reports progress and its result, the server holds one version per phone file with its sha (also after the second run), the card counts move, and the backup leaves `missing_count` at 0 |
 
 ### Tray probe
 
@@ -413,6 +418,10 @@ assert fires, revert. All of these are recorded here.
 | `header-account-contrast` | revert root `--color-primary-fill` to `#4f8ef7` | `dark avatar initials contrast is 3.21:1, expected at least 4.5:1` (Jest `HC1` also fires) |
 | `header-account-contrast` | add `.account-note:nth-of-type(3) { color: var(--color-border) }` (dims only the restore note, not the description note) | `light restore note contrast is 1.47:1, expected at least 4.5:1` (proves the pair measures the `/backup/.` note, not the first `.account-note`) |
 | `header-account-contrast` | add `.avatar-dropdown:not(.hidden) .avatar-dropdown-item { color: var(--color-border) }` (dims the items only while the dropdown is open) | `light Account menu item contrast is 1.47:1, expected at least 4.5:1` (proves a dropdown item is measured while the dropdown is open, not from the hidden menu) |
+| `phone-import` | drop the `data-folder-id` filter in `render()` (`phone-import.js`), so the block goes on the first card | `the Documents card shows the import block` |
+| `phone-import` | drop the `schedule()` call in `apply()` (`phone-import.js`) | `timed out waiting for:` the poll ending `.includes('1 file added so far')` |
+| `phone-import` | drop the `imported` condition from the fake's scan finish | `missing_count is 2 after a backup, expected 0` |
+| Go `store` | remove the `NOT EXISTS` clause on `import_ledger` from `FinishScan` | `TestCompleteScanDoesNotLabelAnImportedFileMissing` — `expected: 1, actual: 2`; `TestAnImportedPathStaysUnlabelledAfterANewerUpload` also fails (`Should be zero, but was 1`) |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action
@@ -457,5 +466,6 @@ stays 0 while its `last_backup_at` reads three days back.
 - It implements the routes the desktop uses, not all of `docs/api.md`
   (no bin routes, no rate limits; account-data deletion marks folders binned
   and answers 410 on their routes).
+- import routes: the run advances one file per status read, not on a timer.
 - It is a development tool. Do not use it as a contract test; the Jest and Go
   suites own that.

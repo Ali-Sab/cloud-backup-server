@@ -283,3 +283,46 @@ func TestOpenReadOnlyLeavesTheDatabaseAndTheLogUnchanged(t *testing.T) {
 	require.True(t, string(db) == string(read(path)), "db.sqlite changed")
 	require.True(t, string(wal) == string(read(path+"-wal")), "the log changed")
 }
+
+// The scan that follows an import comes from a computer that never had the phone files.
+func TestCompleteScanDoesNotLabelAnImportedFileMissing(t *testing.T) {
+	st, uid, fid := setup(t)
+	imported := recImport(t, st, uid, fid, "a.jpg", "A")
+	uploaded := rec(t, st, uid, fid, "b.txt", "B")
+
+	require.Equal(t, int64(1), finish(t, st, fid, startScan(t, st, fid), true, 5_000))
+	require.False(t, missingSince(t, st, imported.FileID).Valid, "the imported file")
+	require.Equal(t, sql.NullInt64{Int64: 5_000, Valid: true}, missingSince(t, st, uploaded.FileID))
+
+	require.Zero(t, finish(t, st, fid, startScan(t, st, fid), true, 6_000))
+	require.False(t, missingSince(t, st, imported.FileID).Valid, "a later scan")
+}
+
+func TestAnImportedPathStaysUnlabelledAfterANewerUpload(t *testing.T) {
+	st, uid, fid := setup(t)
+	imported := recImport(t, st, uid, fid, "a.jpg", "A")
+	require.True(t, rec(t, st, uid, fid, "a.jpg", "edited").Created)
+	failImport(t, st, fid, "a.jpg", shaOf("C"), "later failure", 999)
+
+	require.Zero(t, finish(t, st, fid, startScan(t, st, fid), true, 5_000))
+	require.False(t, missingSince(t, st, imported.FileID).Valid)
+}
+
+func TestAFailedImportRowDoesNotProtectAFile(t *testing.T) {
+	st, uid, fid := setup(t)
+	failImport(t, st, fid, "a.jpg", shaOf("A"), "copy failed", 100)
+	uploaded := rec(t, st, uid, fid, "a.jpg", "A")
+
+	require.Equal(t, int64(1), finish(t, st, fid, startScan(t, st, fid), true, 5_000))
+	require.True(t, missingSince(t, st, uploaded.FileID).Valid)
+}
+
+func TestAnImportDoesNotProtectTheSamePathInAnotherFolder(t *testing.T) {
+	st, uid, fid := setup(t)
+	other := folder(t, st, uid, "other").ID
+	recImport(t, st, uid, fid, "a.jpg", "A")
+	uploaded := rec(t, st, uid, other, "a.jpg", "A")
+
+	require.Equal(t, int64(1), finish(t, st, other, startScan(t, st, other), true, 5_000))
+	require.True(t, missingSince(t, st, uploaded.FileID).Valid)
+}

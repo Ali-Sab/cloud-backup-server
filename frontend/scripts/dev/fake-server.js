@@ -124,6 +124,8 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
   let nextFolderId = 7;
   let nextDeviceId = SESSION_ID + 2;
   const scenarioConsumed = new Map(); // rule index -> times fired
+  let phone = null;
+  const imported = new Map(); // folder id -> Set of paths
 
   // Sessions and devices are one thing here: a token names one device. The real
   // server keeps a session row per device and deletes it on logout, which is the
@@ -292,6 +294,42 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     };
   }
 
+  // ---- Phone import --------------------------------------------------------
+
+  function idleStatus(folderId) {
+    return {
+      folder_id: folderId, running: false, started_at: null, finished_at: null,
+      ingested: 0, bytes: 0, skipped: 0, changing: 0, ignored: 0, failed: 0,
+      failures: [], error: '',
+    };
+  }
+
+  function importOne(file) {
+    const cur = current(phone.folderId, file.path);
+    if (cur && cur.sha256 === sha256(file.data)) {
+      phone.status.skipped += 1;
+    } else {
+      addVersion(phone.folderId, file.path, file.data, { device_name: 'phone import' });
+      phone.status.ingested += 1;
+      phone.status.bytes += file.data.length;
+    }
+    if (!imported.has(phone.folderId)) imported.set(phone.folderId, new Set());
+    imported.get(phone.folderId).add(file.path);
+  }
+
+  // Each status read moves the run on, so progress needs no timer.
+  function advanceImport() {
+    if (!phone.status.running) return;
+    phone.polls += 1;
+    if (phone.polls === 1) {
+      importOne(phone.files[0]);
+      return;
+    }
+    phone.files.slice(1).forEach(importOne);
+    phone.status.running = false;
+    phone.status.finished_at = Date.now();
+  }
+
   // ---- HTTP ----------------------------------------------------------------
 
   function json(res, status, body) {
@@ -417,6 +455,21 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         return !!f && !f.trashed;
       });
       return json(res, 200, { items: items.slice(0, 200) });
+    }
+
+    if (p === 'import' && phone) {
+      const target = folders.get(phone.folderId);
+      if (target && target.trashed) return json(res, 410, { error: 'folder_in_bin' });
+      if (m === 'GET') {
+        advanceImport();
+        return json(res, 200, phone.status);
+      }
+      if (m === 'POST') {
+        if (phone.status.running) return json(res, 409, { error: 'import_running' });
+        phone.polls = 0;
+        phone.status = { ...idleStatus(phone.folderId), running: true, started_at: Date.now() };
+        return json(res, 202, phone.status);
+      }
     }
 
     const match = /^folders\/(\d+)\/(.*)$/.exec(p);
@@ -564,7 +617,8 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         let count = 0;
         if (run.complete) {
           for (const filePath of tree.files.keys()) {
-            if (!run.seen.has(filePath) && missingOf(run.folderId, filePath) === null) {
+            if (!run.seen.has(filePath) && missingOf(run.folderId, filePath) === null
+              && !(imported.get(run.folderId) || new Set()).has(filePath)) {
               tree.missing.set(filePath, Date.now());
               count += 1;
             }
@@ -655,6 +709,10 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     server,
     addFolder,
     addVersion,
+    /** Turns the import routes on. files: [{path:string, data:Buffer}], at least one. */
+    setImport: (folderId, files) => {
+      phone = { folderId, files, polls: 0, status: idleStatus(folderId) };
+    },
     addDir: (dirPath, folderId) => {
       treeOf(folderId ?? firstFolderId()).dirs.set(dirPath, null);
     },

@@ -21,6 +21,7 @@ const ALLOWED = [
   ['PATCH', 'folders/10'],
   ['DELETE', 'devices/1'], ['DELETE', 'folders/1'], ['DELETE', 'folders/1/file'],
   ['DELETE', 'folders/1/versions/20'], ['DELETE', 'account/data'],
+  ['GET', 'import'], ['POST', 'import'],
 ];
 
 describe('isAllowedApiRequest', () => {
@@ -53,6 +54,7 @@ describe('isAllowedApiRequest', () => {
     ['GET', 'folders/'], ['GET', 'folders/1/tree/'], ['GET', 'folders/1/treex'], ['GET', 'xfolders'],
     ['GET', 'folders/1/file/x'], ['GET', 'session/x'],
     ['GET', 'account/data'], ['POST', 'account/data'], ['PATCH', 'account/data'], ['PUT', 'account/data'],
+    ['DELETE', 'import'], ['PATCH', 'import'], ['GET', 'import/x'], ['POST', 'import/x'],
   ])('N1: refuses %s %s', (method, rest) => {
     expect(isAllowedApiRequest(method, A + rest)).toBe(false);
   });

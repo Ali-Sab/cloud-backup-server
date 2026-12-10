@@ -776,3 +776,97 @@ describe('scenario injection', () => {
   });
 });
 
+
+describe('phone import', () => {
+  const FILES = [
+    { path: 'IMG_0001.jpg', data: Buffer.from('first phone photo') },
+    { path: 'IMG_0002.jpg', data: Buffer.from('second phone photo') },
+    { path: 'IMG_0003.jpg', data: Buffer.from('third') },
+  ];
+
+  async function call(method, apiPath, body) {
+    const res = await fetch(url(apiPath), {
+      method,
+      headers: { authorization: 'Bearer ' + TOKEN },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  }
+
+  async function runImport() {
+    expect((await call('POST', 'import')).status).toBe(202);
+    await call('GET', 'import');
+    return (await call('GET', 'import')).body;
+  }
+
+  test('the routes are off without setImport', async () => {
+    // setImport is the switch: another server that has it on must not turn this one on.
+    const other = createFakeServer({ accountId: 'b'.repeat(32), subject: 'Other', token: TOKEN });
+    other.setImport(other.addFolder('Phone').id, FILES);
+    expect((await call('GET', 'import')).status).toBe(404);
+    expect((await call('POST', 'import')).status).toBe(404);
+  });
+
+  test('before a run the status is idle for the import folder', async () => {
+    fake.setImport(folder.id, FILES);
+    expect(await call('GET', 'import')).toEqual({
+      status: 200,
+      body: {
+        folder_id: folder.id, running: false, started_at: null, finished_at: null, ingested: 0, bytes: 0,
+        skipped: 0, changing: 0, ignored: 0, failed: 0, failures: [], error: '',
+      },
+    });
+  });
+
+  test('a run moves one step on each status read, and a second start is refused', async () => {
+    fake.setImport(folder.id, FILES);
+    const started = await call('POST', 'import');
+    expect(started.status).toBe(202);
+    expect(started.body).toMatchObject({ folder_id: folder.id, running: true, ingested: 0, finished_at: null });
+    expect(typeof started.body.started_at).toBe('number');
+
+    const again = await call('POST', 'import');
+    expect(again).toEqual({ status: 409, body: { error: 'import_running' } });
+
+    const first = (await call('GET', 'import')).body;
+    expect(first).toMatchObject({ running: true, ingested: 1, bytes: FILES[0].data.length });
+    expect((await getFile(FILES[1].path)).status).toBe(404);
+
+    const second = (await call('GET', 'import')).body;
+    expect(second).toMatchObject({
+      running: false, ingested: FILES.length, skipped: 0, failed: 0, error: '',
+      bytes: FILES.reduce((n, f) => n + f.data.length, 0),
+    });
+    expect(typeof second.finished_at).toBe('number');
+    for (const file of FILES) {
+      const got = await getFile(file.path);
+      expect(got.body.versions.map((v) => v.sha256)).toEqual([sha256(file.data)]);
+    }
+  });
+
+  test('a second run skips what the folder already has', async () => {
+    fake.setImport(folder.id, FILES);
+    await runImport();
+    expect(await runImport()).toMatchObject({ running: false, ingested: 0, bytes: 0, skipped: FILES.length });
+    expect((await getFile(FILES[0].path)).body.versions).toHaveLength(1);
+  });
+
+  test('a complete empty scan after the import marks only the other file missing', async () => {
+    await upload('mine.txt', 'from this PC');
+    fake.setImport(folder.id, FILES);
+    await runImport();
+    const scan = (await call('POST', 'folders/' + folder.id + '/scans')).body.scan_id;
+    const done = await call('POST', 'folders/' + folder.id + '/scans/' + scan + '/finish', { complete: true });
+    expect(done.body).toEqual({ missing: 1 });
+    expect((await getFile(FILES[0].path)).body.file.missing_since).toBeNull();
+    expect((await getFile('mine.txt')).body.file.missing_since).not.toBeNull();
+  });
+
+  test('a binned import folder answers 410', async () => {
+    fake.setImport(folder.id, FILES);
+    expect((await call('DELETE', 'account/data', { confirm: 'DELETE ALL' })).status).toBe(200);
+    const expected = { status: 410, body: { error: 'folder_in_bin' } };
+    expect(await call('GET', 'import')).toEqual(expected);
+    expect(await call('POST', 'import')).toEqual(expected);
+  });
+});

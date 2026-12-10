@@ -15,4 +15,9 @@ module.exports = Object.freeze({
   SEED_V1_TEXT: '12 bytes txt',
   // Seeded cloud-only file, so a download has a known payload to compare.
   SERVER_ONLY_TEXT: 'This file is on the server, not on this PC.\n',
+  // Staged phone files for HARNESS_PHONE_IMPORT=1.
+  PHONE_FILES: Object.freeze([
+    Object.freeze({ path: 'IMG_0001.jpg', text: 'first phone photo' }),
+    Object.freeze({ path: 'IMG_0002.jpg', text: 'second phone photo' }),
+  ]),
 });

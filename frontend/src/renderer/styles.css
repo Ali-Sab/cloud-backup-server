@@ -1073,6 +1073,11 @@ input.input-error:focus {
 .folder-card-stats { font-size: 0.8rem; color: var(--color-muted); margin-top: 2px; }
 .folder-live-line { font-size: 0.8rem; margin-top: 2px; color: var(--color-muted); }
 .folder-live-line[data-state="error"] { color: var(--color-error); }
+.folder-import { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
+.folder-import .folder-import-status { margin: 0; min-height: 4.8em; max-width: 52ch; font-size: 0.8rem; color: var(--color-muted); }
+.folder-import-status[data-state="error"] { color: var(--color-error); }
+.folder-import-failures { font-size: 0.8rem; color: var(--color-text); overflow-wrap: anywhere; }
+.folder-import-failures ul { margin: 4px 0 0; padding-left: 18px; }
 .folder-card-actions { display: flex; gap: 8px; flex-shrink: 0; }
 
 /* ---- Folder attention: files missing on this PC ---- */
@@ -2389,6 +2394,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
     white-space: normal;
   }
   .device-item > .btn-secondary { grid-area: 3 / 1 / 4 / 3; justify-self: end; }
+  .folder-import .import-phone-btn { padding-left: 8px; padding-right: 8px; }
 
   .summary-stat-value--sm { font-size: 0.85rem; }
   .summary-stat { padding: 10px 6px; }

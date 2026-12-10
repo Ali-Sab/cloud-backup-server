@@ -16,7 +16,8 @@ const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
 const { createFakeServer } = require('./fake-server');
-const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT } = require('./consts');
+const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
+  PHONE_FILES } = require('./consts');
 
 const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
 const USER_DATA = path.join(ROOT, 'userdata');
@@ -40,6 +41,8 @@ const KEEP_ALIVE = process.env.HARNESS_KEEP_ALIVE === 'on';
 // The tray icon cannot be shown under xvfb, so a flow drives its real Open and
 // Quit handlers through this probe file instead.
 const TRAY_PROBE = process.env.HARNESS_TRAY_PROBE === '1';
+// Turns on the fake's import routes, with Projects as the import folder.
+const PHONE_IMPORT = process.env.HARNESS_PHONE_IMPORT === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
 const AGED_TEXT = 'Seeded three days ago, so the dashboard shows an aged folder.\n';
@@ -224,7 +227,11 @@ async function main() {
     scenarioFile: path.join(ROOT, 'scenario.json'),
   });
   const folder = fake.addFolder('Documents');
-  fake.addFolder('Projects');
+  const projects = fake.addFolder('Projects');
+  if (PHONE_IMPORT) {
+    fake.setImport(projects.id,
+      PHONE_FILES.map((f) => ({ path: f.path, data: Buffer.from(f.text) })));
+  }
   const notebook = THIRD_FOLDER ? fake.addFolder('Notebook') : null;
   if (AGED_FOLDER) {
     fake.addVersion(notebook.id, 'aged-notebook.txt', AGED_TEXT, {

@@ -49,6 +49,8 @@ const ROWS = [
   ['getBackupHistory', [{ folderId: 7 }], get('/history?folder_id=7')],
   ['getBackupHistory', [{ beforeId: 90 }], get('/history?before_id=90')],
   ['getBackupHistory', [{ limit: 20 }], get('/history?limit=20')],
+  ['getImportStatus', [], get('/import')],
+  ['startImport', [], { method: 'POST', path: API_ + '/import' }],
 ];
 
 describe('API', () => {

@@ -123,7 +123,7 @@ func applyScanEntry(ctx context.Context, tx *sql.Tx, userID, folderID, scanID in
 	return ScanResult{Path: e.Path, Status: "upload", InBin: inBin}, nil
 }
 
-// FinishScan closes the scan. A complete scan labels the live files and dirs it did not see as missing.
+// FinishScan closes the scan. A complete scan labels the live files and dirs it did not see as missing, except imported files.
 func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete bool, now int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -164,8 +164,11 @@ func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete
 		return 0, tx.Commit()
 	}
 	// Files in a binned folder get no label, so a restore does not show them as missing.
+	// An imported file never gets one: it came from the phone, not from the computer that scans.
 	res, err = tx.ExecContext(ctx, `UPDATE files SET missing_since=? WHERE folder_id=? AND trash_id IS NULL
 		AND missing_since IS NULL AND (last_seen_scan_id IS NULL OR last_seen_scan_id < ?)
+		AND NOT EXISTS (SELECT 1 FROM import_ledger l WHERE l.folder_id=files.folder_id
+			AND l.source_path=files.path AND l.status='ok')
 		AND EXISTS (SELECT 1 FROM folders WHERE id=? AND trash_id IS NULL)`, now, folderID, scanID, folderID)
 	if err != nil {
 		return 0, err

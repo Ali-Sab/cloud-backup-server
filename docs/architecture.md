@@ -136,8 +136,8 @@ is set by `IMPORT_STAGING_DIR`, and the target folder by `IMPORT_FOLDER_ID`.
   the same path removes its failed rows. A failure never replaces an `ok` row.
 - **One run at a time.** A second start while a run is going answers 409. The status is in memory
   and resets on restart.
-- **Do not link the import folder on a computer.** A backup from that computer would mark the
-  imported files as missing on the server.
+- **Linking the import folder is safe.** A scan never marks an imported path as missing. A path
+  with an `ok` ledger row is skipped by the missing check; a path with only `failed` rows is not.
 - **Keep the phone originals.** A copy made by the import sits on the same disk as the server data.
   It is not an off-device backup. Keep the originals on the phone or another device.
 - **Shutdown.** Closing the server stops a run. The run's temporary file is removed and no failed

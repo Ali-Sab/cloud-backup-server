@@ -97,6 +97,9 @@ version. In the version list you can also compare a version with the current one
   unlinks folders on this PC.
 - **Folders:** after sign-out, an expired sign-in or an account change, a folder must be picked
   again before it can be linked.
+- **Phone photos:** the import folder's card has an **Import phone photos** button. It appears only
+  when the server has phone import turned on. The import runs on the server, and the files are not
+  copied to this PC.
 - **Skip files:** right-click a file and choose `Skip this file in backups` to keep it out of folder
   backups. Choose `Include in backups` to add it again. A skipped file shows a `⊘` marker in the list.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over

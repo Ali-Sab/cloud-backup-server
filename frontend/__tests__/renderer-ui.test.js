@@ -13,7 +13,7 @@ const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\
 
 const SCRIPTS = [
   'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'folder-state-text.js',
-  'date-format.js',
+  'date-format.js', 'phone-import.js',
   'dashboard.js', 'files.js', 'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
 ];
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
@@ -86,7 +86,7 @@ function load(state = {}, storage = {}, options = {}) {
   localStorage.clear();
   for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
   delete window._testMode;
-  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons', 'FolderStateText', 'DateFormat']) delete window[name];
+  for (const name of ['Auth', 'Account', 'Settings', 'Dashboard', 'Files', 'History', 'Diff', 'Icons', 'FolderStateText', 'DateFormat', 'PhoneImport']) delete window[name];
 
   const env = {
     app: {
@@ -173,6 +173,7 @@ function load(state = {}, storage = {}, options = {}) {
   window.FolderStateText = require('../src/renderer/folder-state-text');
   window.DateFormat = dateFormat;
   if (options.icons !== false) window.Icons = require('../src/renderer/icons').Icons;
+  require('../src/renderer/phone-import');
   require('../src/renderer/dashboard');
   require('../src/renderer/files');
   require('../src/renderer/history');
@@ -1499,7 +1500,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the fourteen listed scripts, in order', () => {
+  test('the page loads exactly the fifteen listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');
@@ -1518,7 +1519,7 @@ describe('U7: the page files', () => {
   });
 
   test('PLAN-2/13: every innerHTML value is empty or a single literal without data', () => {
-    const issues = ['dashboard.js', 'files.js', 'history.js', 'diff.js']
+    const issues = ['dashboard.js', 'files.js', 'history.js', 'diff.js', 'phone-import.js']
       .flatMap((name) => innerHtmlIssues(sourceOf(name)).map((rhs) => name + ': ' + rhs));
     expect(issues).toEqual([]);
   });
@@ -4846,5 +4847,450 @@ describe('header avatar contrast tokens', () => {
     expect(styles).toMatch(
       /html\[data-theme="light"\]\s*\{[^}]*--color-primary-fill\s*:\s*#2563eb/,
     );
+  });
+});
+
+describe('phone import', () => {
+  const STATUS = 'GET /backup/api/import';
+  const START = 'POST /backup/api/import';
+  const BIN_TOAST = 'This folder is in the server bin. Restore it on the web page, then import again.';
+
+  const imp = (extra) => ({
+    folder_id: 2, running: false, started_at: null, finished_at: null, ingested: 0, bytes: 0,
+    skipped: 0, changing: 0, ignored: 0, failed: 0, failures: [], error: '', ...extra,
+  });
+  const running = (extra) => imp({ running: true, started_at: 1700000000000, ...extra });
+  const finished = (extra) => imp({ started_at: 1700000000000, finished_at: 1700000060000, ...extra });
+
+  const blocks = () => [...document.querySelectorAll('#folder-list .folder-import')];
+  const line = () => $('#folder-list .folder-import-status');
+  const lineText = () => (line() ? text(line()) : null);
+  const importButton = () => $('#folder-list .import-phone-btn');
+  const requests = (env, method, url = '/backup/api/import') => env.bridge.apiRequest.mock.calls
+    .filter(([r]) => r.method === method && r.path === url);
+  const reads = (env) => requests(env, 'GET').length;
+  const folderReads = (env) => requests(env, 'GET', '/backup/api/folders').length;
+
+  // settle() waits on real timers, so the fake clock needs its own flush.
+  async function flush() {
+    for (let i = 0; i < 20; i++) await jest.advanceTimersByTimeAsync(0);
+  }
+  async function advance(ms) {
+    await jest.advanceTimersByTimeAsync(ms);
+    await flush();
+  }
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function setup(status, links = { 2: '/home/u/Phone' }) {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [folder(1, 'Docs'), folder(2, 'Phone')] });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links }));
+    env.imp = status;
+    env.routes[STATUS] = () => http(200, env.imp);
+    return env;
+  }
+
+  async function home(status, links) {
+    const env = setup(status, links);
+    await check();
+    return env;
+  }
+
+  /** A dashboard that opens on a running import, with the fake clock from the start. */
+  async function homeRunning(status = running()) {
+    const env = setup(status);
+    jest.useFakeTimers();
+    window.Auth.checkSession();
+    await flush();
+    return env;
+  }
+
+  /** Opens an idle dashboard, then presses the button with `post` as the answer. */
+  async function press(post, after) {
+    const env = await home(imp());
+    env.routes[START] = () => {
+      if (after) after(env);
+      return post;
+    };
+    expect(importButton()).toBeTruthy();
+    jest.useFakeTimers();
+    importButton().click();
+    await flush();
+    return env;
+  }
+
+  test.each([
+    ['unlinked', { 1: '/home/u/Docs' }],
+    ['linked', { 2: '/home/u/Phone' }],
+  ])('the block is only on the card of the import folder, %s', async (_label, links) => {
+    const env = await home(imp(), links);
+    expect(blocks()).toHaveLength(1);
+    const [block] = blocks();
+    expect(block.closest('.folder-card').dataset.folderId).toBe('2');
+    expect(block.parentElement.classList.contains('folder-card-info')).toBe(true);
+    expect(line().getAttribute('role')).toBe('status');
+    expect(line().dataset.state).toBe('idle');
+    expect(lineText()).toContain('your phone is not changed.');
+    expect(text(importButton())).toBe('Import phone photos');
+    expect(importButton().disabled).toBe(false);
+    expect(importButton().classList.contains('btn-secondary')).toBe(true);
+    expect(importButton().hasAttribute('type')).toBe(false);
+    expect(requests(env, 'GET')).toEqual([[{ method: 'GET', path: '/backup/api/import' }]]);
+  });
+
+  test('a finished run is shown with its date when the dashboard opens', async () => {
+    await home(finished({ ingested: 3 }));
+    expect(lineText()).toBe('Last import (' + dateFormat.formatDateTime(1700000060000)
+      + '): added 3 files to this folder on the server.');
+    expect(line().dataset.state).toBe('done');
+    expect($('#folder-list details')).toBeNull();
+  });
+
+  test.each([
+    ['a 404', () => http(404, { error: 'not found' })],
+    ['a 500', () => http(500, null)],
+    ['a network failure', () => fail('network')],
+    ['a rejected bridge call', () => Promise.reject(new Error('boom'))],
+    ['a body that is no status', () => http(200, {})],
+    ['a folder that is not listed', () => http(200, imp({ folder_id: 99 }))],
+  ])('%s shows no block and no toast, and the cards render', async (_label, answer) => {
+    const env = setup(imp());
+    env.routes[STATUS] = answer;
+    await check();
+    expect(reads(env)).toBe(1);
+    expect(blocks()).toHaveLength(0);
+    expect(document.querySelectorAll('#folder-list .folder-card')).toHaveLength(2);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test('a click starts one run, polls it every 2 s and stops when it ends', async () => {
+    const env = await press(http(202, running()), (e) => { e.imp = running(); });
+    expect(requests(env, 'POST')).toEqual([[{ method: 'POST', path: '/backup/api/import' }]]);
+    expect(importButton().disabled).toBe(true);
+    expect(text(importButton())).toBe('Importing…');
+    expect(lineText()).toBe('Importing… 0 files added so far. You can close this app; the server keeps going.');
+    expect(line().dataset.state).toBe('running');
+
+    const before = reads(env);
+    const folders = folderReads(env);
+    const region = line();
+    env.imp = running({ ingested: 1 });
+    await advance(1999);
+    expect(reads(env)).toBe(before);
+    await advance(1);
+    expect(reads(env)).toBe(before + 1);
+    expect(lineText()).toContain('1 file added so far');
+    expect(line()).toBe(region);
+    expect(folderReads(env)).toBe(folders);
+
+    env.imp = finished({ ingested: 2 });
+    await advance(2000);
+    expect(lineText()).toContain('added 2 files to this folder on the server.');
+    expect(line().dataset.state).toBe('done');
+    expect(importButton().disabled).toBe(false);
+    expect(text(importButton())).toBe('Import phone photos');
+    expect(folderReads(env)).toBe(folders + 1);
+    expect(blocks()).toHaveLength(1);
+
+    const settled = reads(env);
+    await advance(10000);
+    expect(reads(env)).toBe(settled);
+    expect(folderReads(env)).toBe(folders + 1);
+    expect(requests(env, 'POST')).toHaveLength(1);
+  });
+
+  test('the button is disabled while the start request is open', async () => {
+    const gate = deferred();
+    const env = await press(gate.promise);
+    expect(importButton().disabled).toBe(true);
+    expect(lineText()).toBe('Starting the import…');
+    importButton().click();
+    await flush();
+    expect(requests(env, 'POST')).toHaveLength(1);
+  });
+
+  test('a start answer that is already finished shows it and reloads the folders once', async () => {
+    let folders;
+    const env = await press(http(202, finished({ ingested: 1 })), (e) => {
+      e.imp = finished({ ingested: 1 });
+      folders = folderReads(e);
+    });
+    expect(lineText()).toContain('added 1 file to this folder on the server.');
+    expect(folderReads(env)).toBe(folders + 1);
+  });
+
+  test('a dashboard that opens during a run polls on its own', async () => {
+    const env = await homeRunning();
+    expect(importButton().disabled).toBe(true);
+    const before = reads(env);
+    env.imp = running({ ingested: 5 });
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+    expect(lineText()).toContain('5 files added so far');
+    await advance(2000);
+    expect(reads(env)).toBe(before + 2);
+  });
+
+  test('a second show() during a run leaves one poll chain', async () => {
+    const env = await homeRunning();
+    window.Dashboard.show();
+    await flush();
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+    expect(blocks()).toHaveLength(1);
+  });
+
+  test.each([
+    ['Dashboard.hide()', () => window.Dashboard.hide()],
+    ['a hidden dashboard without hide()', () => $('#dashboard').classList.add('hidden')],
+  ])('%s stops the polling', async (_label, leave) => {
+    const env = await homeRunning();
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+    leave();
+    await advance(10000);
+    expect(reads(env)).toBe(before + 1);
+  });
+
+  test.each([
+    ['a 500', () => http(500, null)],
+    ['a network failure', () => fail('network')],
+  ])('%s during a run says it tries again, and polling goes on', async (_label, answer) => {
+    const env = await homeRunning();
+    env.routes[STATUS] = answer;
+    await advance(2000);
+    expect(lineText()).toBe('Cannot check the import right now. Trying again…');
+    expect(importButton().disabled).toBe(true);
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+    env.routes[STATUS] = () => http(200, running({ ingested: 2 }));
+    await advance(2000);
+    expect(lineText()).toContain('2 files added so far');
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  // The folder list keeps both cards, so only the 410 handling can remove the block.
+  test('a poll that finds the folder binned removes the block, stops polling and reloads once', async () => {
+    const env = await homeRunning();
+    const folders = folderReads(env);
+    env.routes[STATUS] = () => http(410, { error: 'folder_in_bin' });
+    await advance(2000);
+    expect(blocks()).toHaveLength(0);
+    expect(folderReads(env)).toBe(folders + 1);
+    const settled = reads(env);
+    await advance(10000);
+    expect(reads(env)).toBe(settled);
+    expect(folderReads(env)).toBe(folders + 1);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test('a read that finds a binned folder after a finished run removes the block without a new reload', async () => {
+    const env = await home(finished({ ingested: 1 }));
+    expect(blocks()).toHaveLength(1);
+    env.routes[STATUS] = () => http(410, { error: 'folder_in_bin' });
+    const folders = folderReads(env);
+    jest.useFakeTimers();
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await advance(10000);
+    // The one reload is the one that the scheduler record causes.
+    expect(folderReads(env)).toBe(folders + 1);
+    expect(blocks()).toHaveLength(0);
+  });
+
+  test('a dashboard that opens on a binned import folder does not reload in a loop', async () => {
+    const env = setup(imp());
+    env.routes[STATUS] = () => http(410, { error: 'folder_in_bin' });
+    await check();
+    expect(reads(env)).toBe(1);
+    expect(folderReads(env)).toBe(1);
+    expect(blocks()).toHaveLength(0);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['status', http(200, running({ ingested: 1 }))],
+    ['finished status', http(200, finished({ ingested: 1 }))],
+    ['failure', fail('network')],
+  ])('a late %s from before a second show() is dropped', async (_label, late) => {
+    const env = await homeRunning();
+    const gate = deferred();
+    env.routes[STATUS] = () => gate.promise;
+    await advance(2000);
+    env.imp = running({ ingested: 7 });
+    env.routes[STATUS] = () => http(200, env.imp);
+    window.Dashboard.show();
+    await flush();
+    const shown = lineText();
+    expect(shown).toContain('7 files added so far');
+    const folders = folderReads(env);
+
+    gate.resolve(late);
+    await flush();
+    expect(lineText()).toBe(shown);
+    expect(importButton().disabled).toBe(true);
+    expect(folderReads(env)).toBe(folders);
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 2);
+  });
+
+  test('a status read from before the start does not replace the run that began', async () => {
+    const env = await home(imp());
+    const gate = deferred();
+    env.routes[STATUS] = () => gate.promise;
+    env.routes[START] = () => http(202, running());
+    jest.useFakeTimers();
+    const opened = reads(env);
+    // A scheduler record reloads the cards, and the reload reads the status.
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await advance(500);
+    expect(reads(env)).toBe(opened + 1);
+    importButton().click();
+    await flush();
+    const shown = lineText();
+    expect(shown).toContain('0 files added so far');
+    const folders = folderReads(env);
+
+    env.routes[STATUS] = () => http(200, running());
+    gate.resolve(http(200, imp()));
+    await flush();
+    expect(lineText()).toBe(shown);
+    expect(importButton().disabled).toBe(true);
+    expect(folderReads(env)).toBe(folders);
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+  });
+
+  test('a run that the server forgot says that the server restarted', async () => {
+    const env = await homeRunning();
+    const folders = folderReads(env);
+    env.imp = imp();
+    await advance(2000);
+    expect(lineText()).toBe('The server restarted during the import. Import again to continue. '
+      + 'Files already imported are not copied twice.');
+    expect(line().dataset.state).toBe('error');
+    expect(importButton().disabled).toBe(false);
+    expect(folderReads(env)).toBe(folders + 1);
+    const settled = reads(env);
+    await advance(10000);
+    expect(reads(env)).toBe(settled);
+  });
+
+  test('a start that finds a run already going says so and follows it', async () => {
+    const env = await press(http(409, { error: 'import_running' }), (e) => { e.imp = running({ ingested: 4 }); });
+    expect(env.toast.mock.calls).toEqual([['An import is already running.', 'info']]);
+    expect(lineText()).toContain('4 files added so far');
+    expect(importButton().disabled).toBe(true);
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+  });
+
+  test('a start on a binned folder says so, removes the block and reloads the folders', async () => {
+    let folders;
+    const env = await press(http(410, { error: 'folder_in_bin' }), (e) => {
+      e.routes[STATUS] = () => http(410, { error: 'folder_in_bin' });
+      folders = folderReads(e);
+    });
+    expect(env.toast.mock.calls).toEqual([[BIN_TOAST, 'error']]);
+    expect(blocks()).toHaveLength(0);
+    expect(folderReads(env)).toBe(folders + 1);
+  });
+
+  test('a start with import turned off says so and removes the block', async () => {
+    const env = await press(http(404, { error: 'not found' }), (e) => {
+      e.routes[STATUS] = () => http(404, { error: 'not found' });
+    });
+    expect(env.toast.mock.calls).toEqual([['Phone import is turned off on the server.', 'error']]);
+    expect(blocks()).toHaveLength(0);
+  });
+
+  test.each([
+    ['a 500', () => http(500, null)],
+    ['a network failure', () => fail('network')],
+    ['a 202 with no status', () => http(202, {})],
+  ])('a start with %s says so and enables the button again', async (_label, answer) => {
+    const env = await press(answer());
+    expect(env.toast.mock.calls).toEqual([['Could not start the import. Try again.', 'error']]);
+    expect(importButton().disabled).toBe(false);
+    expect(text(importButton())).toBe('Import phone photos');
+  });
+
+  test('a lost start answer still finds the run that began', async () => {
+    const env = await press(fail('network'), (e) => { e.imp = running({ ingested: 1 }); });
+    expect(lineText()).toContain('1 file added so far');
+    expect(importButton().disabled).toBe(true);
+    const before = reads(env);
+    await advance(2000);
+    expect(reads(env)).toBe(before + 1);
+  });
+
+  test('a start answer that arrives after the dashboard closed does nothing', async () => {
+    const gate = deferred();
+    const env = await press(gate.promise);
+    expect(requests(env, 'POST')).toHaveLength(1);
+    window.Dashboard.hide();
+    const before = reads(env);
+    gate.resolve(http(500, null));
+    await advance(10000);
+    expect(env.toast).not.toHaveBeenCalled();
+    expect(reads(env)).toBe(before);
+  });
+
+  test('an expired session on the start shows the sign-in card', async () => {
+    const env = await press(http(401, { error: 'authentication required' }), (e) => { e.app.signedIn = false; });
+    expect(requests(env, 'POST')).toHaveLength(1);
+    expectSignInCard();
+  });
+
+  test('an expired session on a poll shows the sign-in card and ends the polling', async () => {
+    const env = await homeRunning();
+    env.app.signedIn = false;
+    env.routes[STATUS] = () => http(401, { error: 'authentication required' });
+    await advance(2000);
+    expectSignInCard();
+    const settled = reads(env);
+    await advance(10000);
+    expect(reads(env)).toBe(settled);
+  });
+
+  test('failed files show as paths in text, without the server error', async () => {
+    await home(finished({
+      failed: 2,
+      failures: [{ path: XSS, error: 'secret <b>reason</b>' }, { path: 'DCIM/b.jpg', error: 'disk' }],
+    }));
+    const details = $('#folder-list details.folder-import-failures');
+    expect(details).toBeTruthy();
+    expect(details.open).toBe(false);
+    expect(text(details.querySelector('summary'))).toBe('Show files that could not be added');
+    expect([...details.querySelectorAll('li')].map((li) => li.textContent)).toEqual([XSS, 'DCIM/b.jpg']);
+    expect($('#folder-list img')).toBeNull();
+    expect(details.textContent).not.toContain('secret');
+    // The list comes before the button.
+    expect(details.nextElementSibling).toBe(importButton());
+    expect(line().dataset.state).toBe('error');
+  });
+
+  test('a list that the server cut says how many more failed', async () => {
+    const failures = Array.from({ length: 20 }, (_, i) => ({ path: 'f' + i + '.jpg', error: 'x' }));
+    await home(finished({ failed: 25, failures }));
+    const items = [...document.querySelectorAll('#folder-list .folder-import-failures li')];
+    expect(items).toHaveLength(21);
+    expect(items[20].textContent).toBe('and 5 more');
+  });
+
+  test('no failure list shows while a run is going', async () => {
+    await homeRunning(running({ failed: 1, failures: [{ path: 'a.jpg', error: 'x' }] }));
+    expect(lineText()).toContain('1 failed');
+    expect($('#folder-list details')).toBeNull();
   });
 });

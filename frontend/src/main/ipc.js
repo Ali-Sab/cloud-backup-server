@@ -46,8 +46,8 @@ const API_PREFIX = '/backup/api/';
 const MAX_API_PATH = 8192;
 const ID = '[1-9][0-9]*';
 const API_ROUTES = new Map([
-  ['GET', new RegExp(`^(session|devices|folders|history|folders/${ID}/(tree|files|search|file))$`)],
-  ['POST', /^folders$/],
+  ['GET', new RegExp(`^(session|devices|folders|history|import|folders/${ID}/(tree|files|search|file))$`)],
+  ['POST', /^(folders|import)$/],
   ['PATCH', new RegExp(`^folders/${ID}$`)],
   ['DELETE', new RegExp(`^(devices/${ID}|folders/${ID}|folders/${ID}/file|folders/${ID}/versions/${ID}|account/data)$`)],
 ]);

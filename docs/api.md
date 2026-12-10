@@ -175,7 +175,8 @@ A scan has three steps:
 3. `POST .../scans/{scanID}/finish` with `complete`. When `complete` is true, every file that the
    scan did not see gets `missing_since`. Dirs that the scan did not see get `missing_since` only
    when the scan carried dir entries; a files-only scan does not label dirs. The response is
-   `{missing}`, the count of files and dirs marked missing by this scan.
+   `{missing}`, the count of files and dirs marked missing by this scan. A file with an `ok` row in
+   the import ledger (added by the phone import) is never marked missing.
 
 A scan of another folder, a finished scan or an unknown scan answers 409 `scan is closed`.
 
@@ -200,6 +201,9 @@ folder set by `IMPORT_FOLDER_ID`. It runs only when `IMPORT_ENABLED=true`. Other
 import route answers 404 `not found`.
 
 - Only the owner of the import folder can call the routes. Another user gets 404.
+- The desktop app has an **Import phone photos** button on the card of that folder. The button
+  appears only when these routes answer 200. The run happens on the server; the desktop app only
+  shows its status.
 - `POST /backup/api/import` starts a run and answers 202 at once with the status. A run that is
   already going answers 409 `import_running`. A binned folder answers 410 `folder_in_bin`.
 - `GET /backup/api/import` returns the status of the current or the last run. The status is kept

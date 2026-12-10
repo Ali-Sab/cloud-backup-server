@@ -7,6 +7,7 @@
  *   window.API          (getFolders, addFolder, renameFolder, deleteFolder)
  *   window.Files        (show, engineSummaryToast)
  *   window.UI           (toast)
+ *   window.PhoneImport  (init, reset, render, refresh)
  *
  * Exposes: window.Dashboard = { show, hide }
  */
@@ -76,6 +77,10 @@ if (typeof module !== 'undefined') {
   if (typeof document === 'undefined' || typeof window === 'undefined' || window._testMode) return;
 
   const electronAPI = window.electronAPI;
+
+  if (window.PhoneImport) {
+    window.PhoneImport.init(function () { if (dashboardVisible()) loadAndRenderFolders(); });
+  }
 
   // Keyboard shortcut handler — stored so it can be removed on hide().
   let _keyHandler = null;
@@ -222,6 +227,7 @@ if (typeof module !== 'undefined') {
 
     const el = document.getElementById('dashboard');
     el.classList.remove('hidden');
+    if (window.PhoneImport) window.PhoneImport.reset();
     renderScaffold(el);
     await syncLiveStates();
     _keyHandler = function (e) {
@@ -241,6 +247,7 @@ if (typeof module !== 'undefined') {
       _keyHandler = null;
     }
     cancelProgressLineTimers();
+    if (window.PhoneImport) window.PhoneImport.reset();
     const el = document.getElementById('dashboard');
     el.classList.add('hidden');
     el.innerHTML = '';
@@ -344,6 +351,10 @@ if (typeof module !== 'undefined') {
     }
     for (const folder of folders) {
       container.appendChild(buildFolderCard(folder));
+    }
+    if (window.PhoneImport) {
+      window.PhoneImport.render();
+      window.PhoneImport.refresh();
     }
   }
 

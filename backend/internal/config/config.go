@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -21,6 +22,9 @@ type Config struct {
 	AllowedUsers                                 []string
 	CookieSecure                                 bool
 	MinFreeBytes, MaxUploadBytes                 int64
+	ImportEnabled                                bool
+	ImportStagingDir                             string // set only when ImportEnabled
+	ImportFolderID                               int64  // set only when ImportEnabled
 }
 
 // Load reads and validates the configuration. An error names the variable and never contains its value.
@@ -77,13 +81,50 @@ func Load(getenv func(string) string) (*Config, error) {
 			c.AllowedUsers = append(c.AllowedUsers, u)
 		}
 	}
-	if c.MinFreeBytes, err = intVar(getenv, "MIN_FREE_BYTES", 1073741824, 0, math.MaxInt64); err != nil {
+	if c.MinFreeBytes, c.MaxUploadBytes, err = Limits(getenv); err != nil {
 		return nil, err
 	}
-	if c.MaxUploadBytes, err = intVar(getenv, "MAX_UPLOAD_BYTES", 10737418240, 1, 1<<50); err != nil {
+	if err := c.loadImport(getenv); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// loadImport reads the import settings. The other two variables count only when import is on.
+func (c *Config) loadImport(getenv func(string) string) error {
+	switch getenv("IMPORT_ENABLED") {
+	case "", "false":
+		return nil
+	case "true":
+	default:
+		return invalid("IMPORT_ENABLED", errors.New("must be true or false"))
+	}
+	for _, name := range []string{"IMPORT_STAGING_DIR", "IMPORT_FOLDER_ID"} {
+		if getenv(name) == "" {
+			return fmt.Errorf("required env var %s is not set", name)
+		}
+	}
+	dir := getenv("IMPORT_STAGING_DIR")
+	if !filepath.IsAbs(dir) {
+		return invalid("IMPORT_STAGING_DIR", errors.New("must be an absolute path"))
+	}
+	id, err := intVar(getenv, "IMPORT_FOLDER_ID", 0, 1, math.MaxInt64)
+	if err != nil {
+		return err
+	}
+	c.ImportEnabled, c.ImportStagingDir, c.ImportFolderID = true, filepath.Clean(dir), id
+	return nil
+}
+
+// Limits reads MIN_FREE_BYTES and MAX_UPLOAD_BYTES. The server and the import tool use it.
+func Limits(getenv func(string) string) (minFree, maxUpload int64, err error) {
+	if minFree, err = intVar(getenv, "MIN_FREE_BYTES", 1073741824, 0, math.MaxInt64); err != nil {
+		return 0, 0, err
+	}
+	if maxUpload, err = intVar(getenv, "MAX_UPLOAD_BYTES", 10737418240, 1, 1<<50); err != nil {
+		return 0, 0, err
+	}
+	return minFree, maxUpload, nil
 }
 
 func invalid(name string, err error) error {

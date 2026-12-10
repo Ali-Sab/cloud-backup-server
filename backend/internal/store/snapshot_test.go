@@ -19,11 +19,11 @@ const (
 	maxExact = int64(1) << 53 // the largest integer that a JSON number keeps exactly
 )
 
-var allTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "blobs", "dirs"}
+var allTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "blobs", "dirs", "import_ledger"}
 
 // raisedTables are the tables with AUTOINCREMENT IDs, written out so that the test does not
 // depend on the list in the program.
-var raisedTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs"}
+var raisedTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger"}
 
 // fillEveryTable gives st at least one row in every table, with two bin entries.
 func fillEveryTable(t *testing.T, st *Store) (uid, fid int64) {
@@ -40,6 +40,8 @@ func fillEveryTable(t *testing.T, st *Store) (uid, fid int64) {
 	newSession(t, st, uid, "web", "h-web")
 	newSession(t, st, uid, "device", "h-device")
 	newGrant(t, st, uid, "approve")
+	// A failure row adds no file or version, so the other counts stay.
+	require.NoError(t, st.RecordImportFailure(ctx, ImportFailure{FolderID: fid, Path: "x.jpg", Error: "e", Now: 1}))
 	return uid, fid
 }
 
@@ -235,7 +237,7 @@ func TestAutoIncrementTablesMatchTheSchema(t *testing.T) {
 		names = append(names, n)
 	}
 	require.NoError(t, rows.Err())
-	require.Len(t, names, 9)
+	require.Len(t, names, 10)
 	require.ElementsMatch(t, names, autoIncrementTables)
 }
 

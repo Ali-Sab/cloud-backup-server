@@ -64,4 +64,18 @@ CREATE UNIQUE INDEX dirs_folder_path ON dirs(folder_id, path);
 ALTER TABLE scans ADD COLUMN saw_dirs INTEGER NOT NULL DEFAULT 0;
 `
 
-var migrations = []string{schemaV1, schemaV2, schemaV3}
+// schemaV4 adds the import ledger. version_id has no foreign key, so a purge is never blocked.
+// An 'ok' row means that the content was imported, not that the server still holds it.
+const schemaV4 = `
+CREATE TABLE import_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,
+folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+source_path TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL,
+version_id INTEGER, ingested_at INTEGER NOT NULL,
+status TEXT NOT NULL CHECK (status IN ('ok','failed')), error TEXT NOT NULL DEFAULT '',
+UNIQUE (folder_id, source_path, sha256));
+`
+
+// ImportLedgerSchema is the first schema version that has the import ledger.
+const ImportLedgerSchema = 4
+
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4}

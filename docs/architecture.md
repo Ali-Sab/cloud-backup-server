@@ -15,6 +15,7 @@ and browse their files. The same server also serves a built-in web page.
 | `internal/auth` | Sign-in with account-manager, sessions and revocation |
 | `internal/store` | SQLite metadata, versions, scans and the bin |
 | `internal/blobstore` | Blob files: receive, hash, commit and remove |
+| `internal/importer` | Phone import: reads a staging directory and adds its files to one folder |
 | `internal/httpjson` | Writes JSON responses. Every JSON answer uses it |
 | `internal/config` | Reads and checks the environment |
 | `internal/fsutil` | Flushes files and directories to disk |
@@ -100,8 +101,49 @@ Nothing leaves the bin on its own, except a purge after the retention time.
   GC removes no file.
 - An upload waits for the lock only for the commit and the version insert. The body is streamed
   before the lock is taken.
+- The phone import takes the blob lock in the same way as an upload. See "Phone import".
 
 ---
+
+## Phone import
+
+`internal/importer` copies files from a staging directory into one folder. The staging directory
+is set by `IMPORT_STAGING_DIR`, and the target folder by `IMPORT_FOLDER_ID`.
+
+- **Staging is read only.** The importer never writes, renames or deletes there. It opens files
+  through a root handle, and it refuses a path that leaves the root, an absolute path, a symbolic
+  link and any file that is not regular (such as a FIFO).
+- **Overlap check.** Each run checks that staging and `DATA_DIR` are separate directories. The
+  check also refuses staging that holds the data directory, or that is inside it. This check runs
+  on every run, not only at start, so a change to the directory layout is caught.
+- **Ignored names.** Names that start with `.syncthing.` and the names `.stfolder`, `.stversions`
+  and `.stignore` are skipped. A sync conflict copy is imported as a normal file.
+- **Identity.** A file is identified by its path in the folder and its SHA-256. The same path with
+  new content adds a new version. The same content at two paths gives two files that share one blob.
+- **Per file, in order:** check the name and the file type; check that size and mtime match the
+  listing; hash the source; compare with the ledger, and skip if the newest imported hash matches;
+  copy the source into `tmp/` and hash the copy; check that the copy did not change; place the
+  blob under the blob lock and check the folder again; hash the stored blob again; record the
+  version and the ledger row in one transaction.
+- **Changing files are not imported.** If the size, mtime or content changes during a read, the
+  file is counted as changing and skipped for this run.
+- **Ledger (`import_ledger`, schema 4).** One row for each (folder, path, SHA-256). Columns:
+  `folder_id`, `source_path`, `sha256`, `size`, `mtime_ms`, `version_id`, `ingested_at`, `status`
+  (`ok` or `failed`) and `error`. An `ok` row means the content was imported. It does not mean that
+  the server still holds the content. `version_id` has no foreign key, so a purge is not blocked.
+  A file that was imported and later deleted on the server is not imported again. A `failed` row
+  has an empty `sha256` when the failure happened before the file was hashed. A later success for
+  the same path removes its failed rows. A failure never replaces an `ok` row.
+- **One run at a time.** A second start while a run is going answers 409. The status is in memory
+  and resets on restart.
+- **Do not link the import folder on a computer.** A backup from that computer would mark the
+  imported files as missing on the server.
+- **Keep the phone originals.** A copy made by the import sits on the same disk as the server data.
+  It is not an off-device backup. Keep the originals on the phone or another device.
+- **Shutdown.** Closing the server stops a run. The run's temporary file is removed and no failed
+  row is written.
+- **Revocation.** The importer takes the blob lock but not the session gate. A run started before a
+  sign-out continues until it ends or the server restarts.
 
 ## Access control
 
@@ -117,6 +159,11 @@ Every route that uses a folder ID first checks that the folder belongs to the si
   The upload still succeeds (200) and is stored.
 
 Any valid session, web or desktop, can call every route.
+
+The import routes work only for the owner of the import folder. After an account-manager data
+reset the signed-in user is a new user that does not own the folder, so the routes answer 404. A
+run that started before a sign-out keeps going until it ends or the server restarts. See "Phone
+import".
 
 ---
 
@@ -254,6 +301,14 @@ The server uses two confidential clients of account-manager:
 - **Snapshots:** the server makes one per UTC day. The first check is 1 minute after start. Later checks run hourly. The server keeps 7 snapshots. It keeps all of them while `recovery-needed` exists. A snapshot holds the database only, not file content. Snapshots are on the same disk as the data. They do not protect against disk loss.
 - **Lock:** one server per data directory. `after-restore` and `verify --quarantine` need the server stopped.
 - **Migrations:** only the server and `after-restore` change the database schema. `verify` and `export` ask you to start the server with the new version first.
+- **Schema 4 and rollback:** schema 4 adds the import ledger. The migration cannot be undone. A program older than schema 4 refuses a schema 4 database. To go back:
+  1. `docker compose stop backend`.
+  2. Choose the newest copy of `db.sqlite` that was made before the upgrade.
+  3. Follow steps 3 to 5 of **Database lost or damaged**, with that copy in place of the snapshot. Run `after-restore` with the older program version, not the current one. The older version's `after-restore` is the one that applies.
+  4. Then follow **Rule**, and start the older version.
+
+  A copy made before the upgrade does not hold the imports. Blob files that the import added stay on disk, and `verify` counts them as orphans.
+- **Import dry run:** `import --dry-run --staging <dir> --folder <id>` reports what an import would import, skip or refuse. It takes no lock, never migrates, and writes nothing. It refuses a database that is schema 0 or newer than the program. It is safe beside a running server. The folder must exist first.
 - **Replacement database:** when the server starts with no database data but with stored files, it makes `recovery-needed`. It also moves new folder, file and version IDs to large numbers (about 13 digits). This stops a saved folder link from reaching another folder. While the server runs on this database, do not use delete forever or empty bin. They can remove content that the old database needs.
 - **Database lost or damaged:**
   1. `docker compose stop backend`.

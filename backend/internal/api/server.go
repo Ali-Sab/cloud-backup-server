@@ -25,6 +25,7 @@ import (
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/importer"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/web"
 )
@@ -53,6 +54,7 @@ type Server struct {
 	scanSem       chan struct{} // capacity 2
 	// beforeGate is a test hook, nil outside tests. It runs just before the session is checked again.
 	beforeGate func()
+	imports    *importer.Importer // nil when import is off
 }
 
 const (
@@ -130,6 +132,8 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/backup/api/folders/{id}/scans/{scanID}/entries", s.inFolder(s.scanEntries))
 		r.Post("/backup/api/folders/{id}/scans/{scanID}/finish", s.inFolder(s.finishScan))
 
+		r.Get("/backup/api/import", s.importStatus)
+		r.Post("/backup/api/import", s.startImport)
 		r.Get("/backup/api/history", s.history)
 		r.Delete("/backup/api/account/data", s.deleteAccountData)
 		r.Get("/backup/api/bin", s.listBin)

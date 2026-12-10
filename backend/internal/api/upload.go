@@ -87,7 +87,7 @@ func (s *Server) putContent(w http.ResponseWriter, r *http.Request, p auth.Princ
 		writeError(w, http.StatusInternalServerError, serverErrMsg)
 		return
 	}
-	if free < uint64(size)+uint64(s.cfg.MinFreeBytes) {
+	if !blobstore.Fits(free, size, s.cfg.MinFreeBytes) {
 		writeError(w, http.StatusInsufficientStorage, storageFullMsg)
 		return
 	}

@@ -1,6 +1,7 @@
 package blobstore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -92,7 +93,8 @@ func (s *Store) Receive(r io.Reader, maxSize int64) (*Pending, error) {
 	return &Pending{tmpPath: f.Name(), SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, nil
 }
 
-// syncEvery limits the unwritten page cache of Receive, so memory use stays low in a small container.
+// syncEvery limits the unwritten page cache of Receive, so memory use stays low in a small
+// container.
 const syncEvery = 8 << 20
 
 type syncWriter struct {
@@ -275,17 +277,47 @@ func (s *Store) IsEmpty() (bool, error) {
 var HashFile = hashFile
 
 func hashFile(path string) (string, int64, error) {
+	return HashFileContext(context.Background(), path)
+}
+
+// HashFileContext returns the SHA-256 and the length of a file, and stops when ctx ends.
+func HashFileContext(ctx context.Context, path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer f.Close()
+	return HashReader(ctx, f, make([]byte, 1<<20))
+}
+
+// Fits reports whether size bytes can be written and minFree bytes stay free.
+func Fits(free uint64, size, minFree int64) bool {
+	return free >= uint64(size)+uint64(minFree)
+}
+
+// HashReader returns the SHA-256 and the length of r. It reads through buf and stops when ctx ends.
+func HashReader(ctx context.Context, r io.Reader, buf []byte) (string, int64, error) {
 	h := sha256.New()
-	n, err := io.CopyBuffer(h, f, make([]byte, 1<<20))
+	n, err := io.CopyBuffer(h, CtxReader(ctx, r), buf)
 	if err != nil {
 		return "", n, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// CtxReader returns a reader of r that stops a copy when ctx ends.
+func CtxReader(ctx context.Context, r io.Reader) io.Reader { return stopReader{ctx, r} }
+
+type stopReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c stopReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 func ValidSHA256(s string) bool {

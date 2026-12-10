@@ -226,3 +226,71 @@ func TestLoadByteLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadImportSettings(t *testing.T) {
+	for _, off := range []map[string]string{
+		nil,
+		{"IMPORT_ENABLED": "false", "IMPORT_STAGING_DIR": "relative/marker", "IMPORT_FOLDER_ID": "camera-roll"},
+		{"IMPORT_STAGING_DIR": "/srv/staging", "IMPORT_FOLDER_ID": "3"},
+	} {
+		c := loadOK(t, off)
+		require.False(t, c.ImportEnabled, "%v", off)
+		require.Empty(t, c.ImportStagingDir, "%v", off)
+		require.Zero(t, c.ImportFolderID, "%v", off)
+	}
+
+	c := loadOK(t, map[string]string{
+		"IMPORT_ENABLED": "true", "IMPORT_STAGING_DIR": "/srv//staging/./camera/", "IMPORT_FOLDER_ID": "12",
+	})
+	require.True(t, c.ImportEnabled)
+	require.Equal(t, "/srv/staging/camera", c.ImportStagingDir)
+	require.Equal(t, int64(12), c.ImportFolderID)
+}
+
+func TestLoadRejectsImportSettings(t *testing.T) {
+	on := func(name, value string) map[string]string {
+		m := map[string]string{"IMPORT_ENABLED": "true", "IMPORT_STAGING_DIR": "/srv/staging", "IMPORT_FOLDER_ID": "1"}
+		m[name] = value
+		return m
+	}
+	for _, name := range []string{"IMPORT_STAGING_DIR", "IMPORT_FOLDER_ID"} {
+		c, err := load(required(), on(name, ""))
+		require.EqualError(t, err, "required env var "+name+" is not set")
+		require.Nil(t, c)
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"IMPORT_ENABLED", "yes-marker"},
+		{"IMPORT_ENABLED", "TRUE"},
+		{"IMPORT_ENABLED", "1"},
+		{"IMPORT_STAGING_DIR", "relative/marker"},
+		{"IMPORT_STAGING_DIR", "./marker"},
+		{"IMPORT_FOLDER_ID", "camera-roll"},
+		{"IMPORT_FOLDER_ID", "0"},
+		{"IMPORT_FOLDER_ID", "-1"},
+		{"IMPORT_FOLDER_ID", "99999999999999999999"},
+	} {
+		t.Run(tc.name+" "+tc.value, func(t *testing.T) {
+			requireInvalid(t, tc.name, tc.value, on(tc.name, tc.value))
+		})
+	}
+}
+
+func TestLimits(t *testing.T) {
+	limits := func(m map[string]string) (int64, int64, error) {
+		return Limits(func(k string) string { return m[k] })
+	}
+	minFree, maxUpload, err := limits(nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(1073741824), minFree)
+	require.Equal(t, int64(10737418240), maxUpload)
+
+	minFree, maxUpload, err = limits(map[string]string{"MIN_FREE_BYTES": "0", "MAX_UPLOAD_BYTES": "77"})
+	require.NoError(t, err)
+	require.Zero(t, minFree)
+	require.Equal(t, int64(77), maxUpload)
+
+	for name, value := range map[string]string{"MIN_FREE_BYTES": "-1", "MAX_UPLOAD_BYTES": "0"} {
+		_, _, err = limits(map[string]string{name: value})
+		require.ErrorContains(t, err, "invalid env var "+name+": ")
+	}
+}

@@ -131,6 +131,17 @@ var changes = map[string]func(a *actor) change{
 	},
 	"DELETE /backup/api/bin/{id}": purgeChange,
 	"DELETE /backup/api/bin":      emptyBinChange,
+	"POST /backup/api/import": func(a *actor) change {
+		imp, staging := a.e.enableImport(a.mkFolder("docs"))
+		writeStaged(a.e.t, staging, "a.jpg", "must not be imported")
+		return change{
+			method: "POST", target: "/backup/api/import",
+			check: func(t *testing.T) {
+				require.Zero(t, imp.Status().StartedAt, "no run started")
+				require.Zero(t, a.e.count("SELECT COUNT(*) FROM import_ledger"))
+			},
+		}
+	},
 }
 
 type dataState struct {

@@ -62,6 +62,8 @@ var sessionRoutes = []string{
 	"POST /backup/api/bin/{id}/restore",
 	"DELETE /backup/api/bin/{id}",
 	"DELETE /backup/api/bin",
+	"GET /backup/api/import",
+	"POST /backup/api/import",
 }
 
 // walkRoutes lists every "METHOD pattern" of the router.

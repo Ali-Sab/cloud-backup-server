@@ -66,6 +66,8 @@ Session means a bearer token or a valid cookie.
 | POST `/backup/api/bin/{id}/restore` | session | | 200 `{kind, path}` |
 | DELETE `/backup/api/bin/{id}` | session | | 204 |
 | DELETE `/backup/api/bin` | session | `{confirm}` | 204 |
+| GET `/backup/api/import` | session (owner of the import folder) | | 200 import status |
+| POST `/backup/api/import` | session (owner of the import folder) | | 202 import status |
 
 Any other path under `/backup/` answers 404.
 
@@ -191,6 +193,39 @@ A scan of another folder, a finished scan or an unknown scan answers 409 `scan i
 
 ---
 
+## Import
+
+The import reads the staging directory set by `IMPORT_STAGING_DIR` and adds its files to the
+folder set by `IMPORT_FOLDER_ID`. It runs only when `IMPORT_ENABLED=true`. Otherwise every
+import route answers 404 `not found`.
+
+- Only the owner of the import folder can call the routes. Another user gets 404.
+- `POST /backup/api/import` starts a run and answers 202 at once with the status. A run that is
+  already going answers 409 `import_running`. A binned folder answers 410 `folder_in_bin`.
+- `GET /backup/api/import` returns the status of the current or the last run. The status is kept
+  in memory. It resets when the server restarts.
+- A run imports one file at a time. It stops early on a folder error or a full disk. Then `error`
+  holds one of: `folder_in_bin`, `folder_not_found`, `storage_full`, `staging_unreadable`,
+  `interrupted` (the server is stopping), `server_error`. It is `""` when the run finished.
+- `failures` holds the first 20 failed files. `failed` counts all of them. Each entry has a path
+  and an error text.
+- A file that is already imported counts in `skipped`. A file that changes while it is read
+  counts in `changing`. It is not imported in that run.
+- Staging is read only. The importer does not delete or change files there.
+- Files whose names start with `.syncthing.`, and the names `.stfolder`, `.stversions` and
+  `.stignore`, are counted in `ignored`. Symbolic links and other files that are not regular
+  files are also ignored. A name such as `photo.sync-conflict-x.jpg` is imported.
+
+```
+await (await fetch('/backup/api/import', {method: 'POST'})).json()   // start a run
+await (await fetch('/backup/api/import')).json()                     // status
+```
+
+Run these in the browser console while signed in. The second call is the same as the first without
+`method`.
+
+---
+
 ## Limits
 
 | Item | Limit |
@@ -222,6 +257,10 @@ Times are Unix milliseconds. A field marked "nullable" is always sent, as `null`
 
 **Session** (`GET /backup/api/session`): `subject` string, `account_id` string, `kind` (`web` or `device`), `device_name`
 string, `session_id` int.
+
+**Import status** (`GET` and `POST /backup/api/import`): `folder_id` int, `running` bool, `started_at` and
+`finished_at` (nullable), `ingested`, `bytes`, `skipped`, `changing`, `ignored`, `failed` int, `failures`
+(`path` and `error` strings, at most 20), `error` string.
 
 `account_id` is 32 lowercase hex characters. It is set for each account when the account is first
 seen, and it does not change when the account is renamed. A new account gets a new `account_id`,
@@ -309,6 +348,7 @@ Errors are JSON: `{"error": "<message>"}`.
 | 409 | `blob size mismatch` | Stored blob has another size |
 | 409 | `restore_folder_first` | File restore while its folder is in the bin |
 | 409 | `restore_file_first` | Version restore while its file is in the bin |
+| 409 | `import_running` | An import run is already in progress |
 | 410 | `folder_in_bin` | The folder is in the bin |
 | 408 | `request body timeout` | JSON body not received within 30 s (scan entries: 2 min), or upload idle for 2 min |
 | 413 | `request body too large` | Body is over its limit, or an upload body is longer than `X-File-Size` |

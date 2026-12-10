@@ -62,3 +62,20 @@ func TestReceiveLargerThanSyncEvery(t *testing.T) {
 	require.True(t, bytes.Equal(data, got), "tmp bytes differ from the input")
 	require.NoError(t, p.Discard())
 }
+
+func TestFits(t *testing.T) {
+	const size, minFree = 60, 40
+	for _, tc := range []struct {
+		name string
+		free uint64
+		want bool
+	}{
+		{"one below", size + minFree - 1, false},
+		{"equal", size + minFree, true},
+		{"one above", size + minFree + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, Fits(tc.free, size, minFree))
+		})
+	}
+}

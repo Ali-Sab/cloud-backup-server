@@ -45,6 +45,17 @@ func Open(path string) (*Store, error) {
 	return st, nil
 }
 
+// OpenReadOnly opens an existing database that no statement can change. It does not migrate.
+func OpenReadOnly(path string) (*Store, error) {
+	// A read-write handle would move the log into the database file when it closes.
+	db, err := sql.Open("sqlite", dsn(path, dsnReadOnly))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return &Store{db: db, path: path}, nil
+}
+
 // migrate applies each schema version above user_version, one tx per version.
 func (st *Store) migrate(ctx context.Context) error {
 	var v int
@@ -239,7 +250,7 @@ type BlobRow struct {
 }
 
 // autoIncrementTables lists every table with AUTOINCREMENT IDs.
-var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs"}
+var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger"}
 
 // LatestSchema is the schema version that this program writes.
 func LatestSchema() int { return len(migrations) }
@@ -255,6 +266,15 @@ func SchemaVersion(ctx context.Context, path string) (int, error) {
 	db.SetMaxOpenConns(1)
 	var v int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+// UserVersion reads the schema version through the open database.
+func (s *Store) UserVersion(ctx context.Context) (int, error) {
+	var v int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return 0, err
 	}
 	return v, nil

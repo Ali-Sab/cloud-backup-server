@@ -106,3 +106,21 @@ type restoreResp struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
 }
+type importFailureJSON struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+type importStatusJSON struct {
+	FolderID   int64               `json:"folder_id"`
+	Running    bool                `json:"running"`
+	StartedAt  *int64              `json:"started_at"`
+	FinishedAt *int64              `json:"finished_at"`
+	Ingested   int64               `json:"ingested"`
+	Bytes      int64               `json:"bytes"`
+	Skipped    int64               `json:"skipped"`
+	Changing   int64               `json:"changing"`
+	Ignored    int64               `json:"ignored"`
+	Failed     int64               `json:"failed"`
+	Failures   []importFailureJSON `json:"failures"`
+	Error      string              `json:"error"`
+}

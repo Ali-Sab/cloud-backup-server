@@ -18,6 +18,7 @@ import (
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/importer"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -39,6 +40,11 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 	if err := prepareDataDir(cfg.DataDir); err != nil {
 		return err
+	}
+	if cfg.ImportEnabled {
+		if err := importer.CheckDirs(cfg.ImportStagingDir, cfg.DataDir); err != nil {
+			return err
+		}
 	}
 
 	unlock, err := blobstore.Lock(cfg.DataDir)
@@ -119,6 +125,22 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return err
 	}
 	s := api.New(cfg, st, bs, oa)
+	var imp *importer.Importer
+	if cfg.ImportEnabled {
+		// The server must run so that the user can restore the folder.
+		_, err := st.GetFolderByID(ctx, cfg.ImportFolderID)
+		if errors.Is(err, store.ErrNotFound) {
+			log.Print("warning: IMPORT_FOLDER_ID is not a live folder; import runs fail until it is")
+		} else if err != nil {
+			return err
+		}
+		imp = importer.New(importer.Options{
+			Store: st, Blobs: bs, BlobLock: s.BlobLock(), CheckPath: api.ValidatePath,
+			StagingDir: cfg.ImportStagingDir, DataDir: cfg.DataDir, FolderID: cfg.ImportFolderID,
+			MinFreeBytes: cfg.MinFreeBytes, MaxFileBytes: cfg.MaxUploadBytes,
+		})
+		s.SetImporter(imp)
+	}
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -155,6 +177,10 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 
 	cancelBG()
+	// The run must stop before the store closes.
+	if imp != nil {
+		imp.Close()
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

@@ -18,7 +18,7 @@ func TestToolsOnAVersionOneDatabase(t *testing.T) {
 	d := newToolData(t)
 	d.add("a.txt", "a")
 	d.close()
-	rawExec(t, d.dbPath(), "DROP TABLE dirs; ALTER TABLE scans DROP COLUMN saw_dirs; DROP INDEX users_account_id; ALTER TABLE users DROP COLUMN account_id; PRAGMA user_version = 1")
+	rawExec(t, d.dbPath(), "DROP TABLE import_ledger; DROP TABLE dirs; ALTER TABLE scans DROP COLUMN saw_dirs; DROP INDEX users_account_id; ALTER TABLE users DROP COLUMN account_id; PRAGMA user_version = 1")
 	version := func() int64 { return rawInt(t, d.dbPath(), "PRAGMA user_version") }
 	require.Equal(t, int64(1), version())
 	to := filepath.Join(t.TempDir(), "out")

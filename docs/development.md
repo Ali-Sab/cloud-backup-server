@@ -74,6 +74,41 @@ beyond loopback.
 
 `make test-backend-pi` runs one package at a time (`-p=1`). Use it on a small machine.
 
+### Phone import: dry run
+
+`import --dry-run` reads a staging directory and reports what an import would do. It writes
+nothing. Use a real folder ID from `GET /backup/api/folders`.
+
+```bash
+cd backend
+DATA_DIR=/path/to/data go run ./cmd/server import --dry-run \
+  --staging /path/to/staging --folder <id>
+```
+
+### Phone import: throughput and memory
+
+`internal/importer/measure_test.go` is skipped unless `IMPORT_MEASURE_BYTES` is set. It writes
+synthetic files into a temporary directory, then logs the file count, bytes, seconds, MiB/s and
+peak memory. The seconds and MiB/s cover the importer only. The files are written before the timer starts, but in the same test process and cgroup. So `VmHWM` and `memory.peak` include the file generation too. It has no HTTP load.
+
+Build the test binary, then run it in a container with a 96 MiB memory limit. Use a disk directory,
+not `/tmp`, because `/tmp` may be a tmpfs:
+
+```bash
+cd backend
+W=$(mktemp -d "$HOME/importer-measure.XXXXXX"); mkdir "$W/work"
+CGO_ENABLED=0 go test -c -o "$W/importer.test" ./internal/importer
+docker run --rm -m 96m --memory-swap 96m --oom-score-adj=1000 --user "$(id -u):$(id -g)" \
+  -e GOMEMLIMIT=64MiB -e TMPDIR=/work -e IMPORT_MEASURE_BYTES=1073741824 \
+  -v "$W:/m:ro" -v "$W/work:/work" golang:1.27.4-bookworm \
+  /m/importer.test -test.run '^TestImportMeasure$' -test.v
+rm -rf "$W"
+```
+
+`IMPORT_MEASURE_BYTES` sets the total size: one file is a quarter of it and the rest are 5 MiB
+each. `VmHWM` is the peak resident memory of the test process, and it includes the synthetic file
+generation. `memory.peak` is the cgroup peak, and it includes that generation and page cache. Run one heavy job at a time.
+
 ---
 
 ## CI
@@ -125,6 +160,7 @@ backend/internal/api/        routes and handlers (one file per area)
 backend/internal/auth/       sign-in, sessions and revocation
 backend/internal/store/      SQLite metadata, versions, scans and the bin
 backend/internal/blobstore/  blob files
+backend/internal/importer/   phone camera-roll import
 backend/internal/httpjson/   JSON responses
 backend/internal/config/     environment reading and checks
 backend/internal/fsutil/     file and directory sync

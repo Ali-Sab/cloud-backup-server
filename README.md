@@ -60,6 +60,9 @@ The server reads these variables from the environment. Required variables have n
 | `COOKIE_SECURE` | `true` | Only the value `false` turns it off. Use `false` for plain http on localhost |
 | `MIN_FREE_BYTES` | `1073741824` | Bytes that must stay free after an upload |
 | `MAX_UPLOAD_BYTES` | `10737418240` | Largest accepted file |
+| `IMPORT_ENABLED` | `false` | Set to `true` to turn on the phone import. Other values fail to start |
+| `IMPORT_STAGING_DIR` | *(required if import is on)* | Absolute path to the staging directory the import reads. The container needs a read-only mount of it |
+| `IMPORT_FOLDER_ID` | *(required if import is on)* | ID of the live folder that receives the files |
 | `LISTEN_ADDR` | `:8085` | Listen address inside the container |
 | `DATA_DIR` | `/data` | Data directory. The image sets it |
 

@@ -314,7 +314,7 @@ func TestCommandRefusesBadArguments(t *testing.T) {
 	o := runCommand(t, nil, "bogus")
 	requireCode(t, o, 2)
 	require.Contains(t, o.stderr, `unknown command "bogus"`)
-	require.Contains(t, o.stderr, "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore]")
+	require.Contains(t, o.stderr, "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore | import --dry-run --staging <dir> --folder <id>]")
 
 	o = runCommand(t, nil, "serve", "extra")
 	requireCode(t, o, 2)

@@ -33,7 +33,7 @@ const (
 	exitRefused = 2
 )
 
-const usage = "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore]"
+const usage = "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore | import --dry-run --staging <dir> --folder <id>]"
 
 // wrapSource wraps each file that a tool reads. A test replaces it to cancel during a read.
 var wrapSource = func(r io.Reader) io.Reader { return r }
@@ -64,6 +64,8 @@ func command(ctx context.Context, args []string, getenv func(string) string, std
 		return runExport(ctx, rest, getenv, stdout, stderr)
 	case "after-restore":
 		return runAfterRestore(ctx, rest, getenv, stdout, stderr)
+	case "import":
+		return runImport(ctx, rest, getenv, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", name)
 		fmt.Fprintln(stderr, usage)
@@ -428,7 +430,7 @@ func exportFile(ctx context.Context, bs *blobstore.Store, root *os.Root, userID 
 		return err
 	}
 	h := sha256.New()
-	n, err := io.CopyBuffer(io.MultiWriter(out, h), ctxReader{ctx, wrapSource(src)}, buf)
+	n, err := io.CopyBuffer(io.MultiWriter(out, h), blobstore.CtxReader(ctx, wrapSource(src)), buf)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -485,19 +487,6 @@ func runAfterRestore(ctx context.Context, args []string, getenv func(string) str
 	return exitOK
 }
 
-// ctxReader stops a copy when ctx ends. Tools copy only through it.
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.Read(p)
-}
-
 // hashPath returns the SHA-256 and the length of a file. It reads through buf and stops when
 // ctx ends.
 func hashPath(ctx context.Context, file string, buf []byte) (sum string, n int64, err error) {
@@ -506,12 +495,7 @@ func hashPath(ctx context.Context, file string, buf []byte) (sum string, n int64
 		return "", 0, err
 	}
 	defer f.Close()
-	h := sha256.New()
-	n, err = io.CopyBuffer(h, ctxReader{ctx, wrapSource(f)}, buf)
-	if err != nil {
-		return "", n, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return blobstore.HashReader(ctx, wrapSource(f), buf)
 }
 
 // dataDirOf returns DATA_DIR, or the default data directory when it is not set. The tools read

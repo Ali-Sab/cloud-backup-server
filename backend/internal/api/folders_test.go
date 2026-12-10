@@ -152,6 +152,7 @@ func TestEveryPathInputIsValidated(t *testing.T) {
 		{name: "delete file", method: "DELETE", suffix: "/file"},
 		{name: "download", method: "GET", suffix: "/file/content"},
 		{name: "head", method: "HEAD", suffix: "/file/content"},
+		{name: "preview", method: "GET", suffix: "/file/preview"},
 		{name: "upload", method: "PUT", suffix: "/file/content", hdr: uploadHeaders(content), body: content},
 	}
 	paths := append(slices.Clone(badPaths), struct{ name, path, msg string }{"empty", "", "path is required"})

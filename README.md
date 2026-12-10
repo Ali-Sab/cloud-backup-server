@@ -112,7 +112,7 @@ version. In the version list you can also compare a version with the current one
 
 The same service serves the web page at `/backup/`. No extra deploy is needed. Sign in through
 account-manager. The page can browse folders and versions, search, view history and manage devices.
-Downloads are attachments only. Every server delete goes to the bin first. Delete forever and empty
+JPG and PNG photos show on the file page. Other files download as attachments only. Every server delete goes to the bin first. Delete forever and empty
 bin free space. Destructive actions ask for a typed confirmation.
 
 ---

@@ -16,10 +16,18 @@
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { DEVICE_NAME, OLD_LAPTOP_TOKEN } = require('./consts');
 
 const SESSION_ID = 1;
 const API = '/backup/api/';
+// The shipping web page files, served so that a flow can drive the web page.
+const WEB_DIR = path.resolve(__dirname, '..', '..', '..', 'backend', 'internal', 'web');
+const WEB_FILES = {
+  '/backup/': ['index.html', 'text/html; charset=utf-8'],
+  '/backup/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/backup/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
 
 const sha256 = require('./sha256');
 
@@ -552,6 +560,29 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       });
       return res.end(data);
     }
+    if (rest === 'file/preview' && m === 'GET') {
+      const filePath = q.get('path') || '';
+      const versionId = q.get('version_id');
+      const version = versionId
+        ? (treeOf(folderId).files.get(filePath) || []).find((v) => String(v.id) === versionId)
+        : current(folderId, filePath);
+      if (!version) return json(res, 404, { error: 'not found' });
+      const data = content.get(version.id) || Buffer.alloc(0);
+      let type = null;
+      if (data.subarray(0, 3).toString('hex') === 'ffd8ff') type = 'image/jpeg';
+      else if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') type = 'image/png';
+      if (!type) return json(res, 415, { error: 'not_a_photo' });
+      res.writeHead(200, {
+        'content-type': type,
+        'content-length': data.length,
+        'content-disposition': 'attachment',
+        'content-security-policy': "sandbox; default-src 'none'",
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-origin',
+      });
+      return res.end(data);
+    }
     if (rest === 'file/content' && m === 'PUT') {
       const filePath = q.get('path') || '';
       const sha = String(req.headers['x-checksum-sha256'] || '').toLowerCase();
@@ -655,6 +686,17 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && Object.hasOwn(WEB_FILES, url.pathname)) {
+      const [name, type] = WEB_FILES[url.pathname];
+      const webGo = fs.readFileSync(path.join(WEB_DIR, 'web.go'), 'utf8');
+      res.writeHead(200, {
+        'content-type': type,
+        'content-security-policy': /const CSP = "([^"]+)"/.exec(webGo)[1],
+        'cache-control': 'no-cache',
+        'x-content-type-options': 'nosniff',
+      });
+      return res.end(fs.readFileSync(path.join(WEB_DIR, 'static', name)));
+    }
     if (!url.pathname.startsWith(API)) return json(res, 404, { error: 'not found' });
     const who = callerOf(req);
     if (!who) return json(res, 401, { error: 'authentication required' });

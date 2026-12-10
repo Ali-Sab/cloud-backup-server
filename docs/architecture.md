@@ -237,10 +237,12 @@ Destructive actions ask for a typed confirmation: the folder name, `DELETE ALL` 
 delete dialogs warn when a file was on a computer at the last backup. Delete forever of a folder, or
 of all data, names the items listed separately in the bin that are deleted with it.
 
-The page does not preview file content. Downloads are attachments with a sandbox policy, outside the
-page document. A preview would parse untrusted file bytes inside the app origin, where the session
-cookie grants destructive API access. The desktop app previews files instead, in its own sandboxed
-window without the cookie.
+The page shows JPG and PNG photos only, in an `<img>` element. The server sets the type from the
+file signature, not from the file name, and returns 415 for any other content, including SVG and
+HTML. The response stays an attachment with a sandbox policy, so it is never a document. Browsers
+detect the image format from the bytes, so the signature check limits what the browser decodes to
+JPEG and PNG. The remaining risk is a flaw in the browser's image decoder. Other file types are
+downloaded only. The desktop app previews files in its own sandboxed window without the cookie.
 
 ---
 

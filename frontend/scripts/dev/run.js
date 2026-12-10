@@ -15,12 +15,13 @@ const net = require('net');
 const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
+const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
 const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
   PHONE_FILES } = require('./consts');
 
-const ROOT = path.resolve(process.env.HARNESS_ROOT || path.join(__dirname, '.harness'));
-const USER_DATA = path.join(ROOT, 'userdata');
+const { root: ROOT, userData: USER_DATA, debugPort: DEBUG_PORT } =
+  bootstrap(app, path.join(__dirname, '.harness'));
 const FILES = path.join(ROOT, 'files');
 const FILES2 = path.join(ROOT, 'files2');
 // An aged server-only file in Notebook puts that folder's last backup three
@@ -30,9 +31,6 @@ const AGED_FOLDER = process.env.HARNESS_AGED_FOLDER === '1';
 // A third linked folder proves the gate-queued state in the dashboard flow.
 const THIRD_FOLDER = process.env.HARNESS_THIRD_FOLDER === '1' || AGED_FOLDER;
 const FILES3 = path.join(ROOT, 'files3');
-const DEBUG_PORT = process.env.HARNESS_DEBUG_PORT === undefined
-  ? 9222
-  : Number(process.env.HARNESS_DEBUG_PORT);
 // Seeds a pre-migration config and a token before boot, so the scheduler must
 // hold the catch-up until the renderer reports the migrated value.
 const MIGRATE_SEED = process.env.HARNESS_MIGRATE_SEED === 'on';
@@ -46,10 +44,6 @@ const PHONE_IMPORT = process.env.HARNESS_PHONE_IMPORT === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
 const AGED_TEXT = 'Seeded three days ago, so the dashboard shows an aged folder.\n';
-
-app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
-app.commandLine.appendSwitch('disable-gpu');
-app.setPath('userData', USER_DATA);
 
 const DEMO = {
   'readme.txt': 'Cloud Backup harness demo.\nEdit me and back up again.\n',

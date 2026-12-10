@@ -55,6 +55,7 @@ Session means a bearer token or a valid cookie.
 | GET `/backup/api/folders/{id}/file` | session | `?path=` | `{file, versions}` |
 | DELETE `/backup/api/folders/{id}/file` | session | `?path=` | 200 `{trash_id, kind}` |
 | GET, HEAD `/backup/api/folders/{id}/file/content` | session | `?path=&version_id=` | file bytes |
+| GET `/backup/api/folders/{id}/file/preview` | session | `?path=&version_id=` | JPEG or PNG bytes. Other content answers 415 |
 | PUT `/backup/api/folders/{id}/file/content` | session | `?path=&scan_id=`, headers, body | 200 upload result |
 | DELETE `/backup/api/folders/{id}/versions/{versionID}` | session | | 200 `{trash_id, kind}` |
 | POST `/backup/api/folders/{id}/scans` | session | | 201 `{scan_id}` |
@@ -71,8 +72,8 @@ Session means a bearer token or a valid cookie.
 
 Any other path under `/backup/` answers 404.
 
-The `/backup/oauth/*` pages and the `/backup/` page files are for people. The other routes return
-JSON. Every JSON response has `Cache-Control: no-store`.
+The `/backup/oauth/*` pages and the `/backup/` page files are for people. The download and preview
+routes return file bytes. The other routes return JSON. Every JSON response has `Cache-Control: no-store`.
 
 ---
 
@@ -152,6 +153,28 @@ the current version is returned. `Range` requests work.
 
 Each response has `X-Checksum-SHA256`, `Content-Disposition: attachment`, a sandbox
 `Content-Security-Policy` and `Cache-Control: private, no-store`.
+
+## Photo preview
+
+`GET /backup/api/folders/{id}/file/preview?path=&version_id=` returns the bytes of one version for an
+`<img>` element. It takes the same auth and folder checks as the download route (401, 404, 410).
+`version_id` selects a version. Without it, the current version is returned. There is no `HEAD`.
+
+The server reads the first bytes of the file. Only a JPEG (`FF D8 FF`) or a PNG signature passes.
+The file name does not count. The response has:
+
+- `Content-Type`: `image/jpeg` or `image/png`, from the signature.
+- `Content-Disposition: attachment`, so that opening the URL does not render a document.
+- `Content-Security-Policy: sandbox; default-src 'none'`.
+- `Cache-Control: private, no-store`.
+- `Cross-Origin-Resource-Policy: same-origin`.
+- `X-Content-Type-Options: nosniff`.
+
+Any other content, including an empty file, answers 415 `{"error": "not_a_photo"}`. A file that
+starts with a JPEG or PNG signature but is not a valid image is still sent with that type. The
+browser decodes it.
+
+Range requests work.
 
 ---
 

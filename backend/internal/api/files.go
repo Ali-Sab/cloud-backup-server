@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"time"
 	"unicode/utf8"
@@ -174,11 +175,19 @@ func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request, p auth.Pr
 	httpjson.Write(w, http.StatusOK, trashedResp{TrashID: id, Kind: kind})
 }
 
-// content streams one stored version, given by version_id, or the current version of the file.
-func (s *Server) content(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
+// storedContent is one stored version, opened for reading.
+type storedContent struct {
+	file      *os.File
+	rel, sha  string
+	createdAt int64
+}
+
+// openContent opens the version that "path" and "version_id" name. When it returns false, it has
+// written the error response. The caller closes the file.
+func (s *Server) openContent(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) (storedContent, bool) {
 	rel, ok := queryPath(w, r)
 	if !ok {
-		return
+		return storedContent{}, false
 	}
 	q := r.URL.Query()
 	var sha string
@@ -186,23 +195,23 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request, p auth.Principa
 	if q.Has("version_id") {
 		versionID, ok := parseID(w, q.Get("version_id"))
 		if !ok {
-			return
+			return storedContent{}, false
 		}
 		v, vPath, err := s.st.GetVersion(r.Context(), f.ID, versionID)
 		if err != nil {
 			writeStoreError(w, "get version", err)
-			return
+			return storedContent{}, false
 		}
 		if vPath != rel {
 			writeError(w, http.StatusNotFound, "not found")
-			return
+			return storedContent{}, false
 		}
 		sha, createdAt = v.SHA256, v.CreatedAt
 	} else {
 		fi, err := s.st.GetFile(r.Context(), f.ID, rel)
 		if err != nil {
 			writeStoreError(w, "get file", err)
-			return
+			return storedContent{}, false
 		}
 		sha, createdAt = fi.Current.SHA256, fi.Current.CreatedAt
 	}
@@ -212,18 +221,33 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request, p auth.Principa
 		// ErrorText removes the blob path from the log line.
 		log.Printf("error: open stored blob: %s", blobstore.ErrorText(err))
 		writeError(w, http.StatusInternalServerError, "stored content is missing")
-		return
+		return storedContent{}, false
 	}
-	defer file.Close()
+	return storedContent{file: file, rel: rel, sha: sha, createdAt: createdAt}, true
+}
 
-	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
+// setStoredHeaders sets the headers for a response that carries the bytes of a stored file.
+func setStoredHeaders(h http.Header, rel, ctype string) {
+	h.Set("Content-Type", ctype)
+	// Attachment, so that opening the URL never renders a document; <img> ignores it.
 	h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(path.Base(rel)))
-	h.Set("X-Checksum-SHA256", sha)
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	h.Set("Cache-Control", "private, no-store")
+}
+
+// content streams one stored version, given by version_id, or the current version of the file.
+func (s *Server) content(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
+	c, ok := s.openContent(w, r, p, f)
+	if !ok {
+		return
+	}
+	defer c.file.Close()
+
+	h := w.Header()
+	setStoredHeaders(h, c.rel, "application/octet-stream")
+	h.Set("X-Checksum-SHA256", c.sha)
 	// ServeContent streams the file and handles Range and HEAD.
-	http.ServeContent(w, r, "", time.UnixMilli(createdAt), file)
+	http.ServeContent(w, r, "", time.UnixMilli(c.createdAt), c.file)
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {

@@ -197,6 +197,41 @@ select {
   margin-top: 8px;
 }
 
+.photo-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 8px 0;
+}
+
+/* A fixed height, so that the page does not move while photos load. */
+.photo-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  height: 60vh;
+}
+
+.photo-box.failed {
+  height: auto;
+}
+
+.photo {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+button:disabled,
+button:disabled:hover {
+  border-color: var(--line);
+  opacity: 0.5;
+  cursor: default;
+}
+
 dialog {
   max-width: 480px;
   padding: 20px;

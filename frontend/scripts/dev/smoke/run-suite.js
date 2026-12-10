@@ -18,6 +18,7 @@ const { SmokeClient } = require('./client');
 const SMOKE_DIR = path.resolve(__dirname, '..', '.smoke');
 const FLOWS_DIR = path.join(__dirname, 'flows');
 const RUN_JS = path.resolve(__dirname, '..', 'run.js');
+const WEB_RUN_JS = path.resolve(__dirname, '..', 'web-run.js');
 const ELECTRON = require('electron');
 const START_TIMEOUT_MS = 60000;
 
@@ -79,9 +80,9 @@ function exitError(exited) {
 }
 
 /** Starts one harness. Resolves once the page is ready and its port is known. */
-async function startHarness(root, log, env = {}) {
+async function startHarness(root, log, env = {}, script = RUN_JS) {
   fs.mkdirSync(root, { recursive: true });
-  const child = spawn('xvfb-run', ['-a', ELECTRON, RUN_JS], {
+  const child = spawn('xvfb-run', ['-a', ELECTRON, script], {
     cwd: path.resolve(__dirname, '..', '..', '..'),
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -199,7 +200,7 @@ async function runFlow(flow) {
       ...(flow.env || {}),
       ...(flow.keepAlive ? { HARNESS_KEEP_ALIVE: 'on' } : {}),
     };
-    harness = await startHarness(root, () => {}, env);
+    harness = await startHarness(root, () => {}, env, flow.web ? WEB_RUN_JS : RUN_JS);
     cdp = await connect(harness.debugBaseUrl);
     const t = new SmokeClient({
       root, cdp, apiBaseUrl: harness.apiBaseUrl, debugBaseUrl: harness.debugBaseUrl,

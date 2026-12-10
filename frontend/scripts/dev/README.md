@@ -48,6 +48,16 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
   and names the card or row index.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
+## Web page harness
+
+`web-run.js` opens the shipping web page (`backend/internal/web/`) in a browser
+window, served by the fake server, with a session cookie in place of sign-in and
+generated photos in one folder. No live server is used. From `frontend/`:
+
+```sh
+xvfb-run -a npx electron scripts/dev/web-run.js
+```
+
 ## Smoke suite
 
 `npm run smoke` runs the end-to-end smoke flows. Each flow starts its own
@@ -65,7 +75,8 @@ Flows live in `scripts/dev/smoke/flows/<name>.js` and export
 also export `env` (an object merged into the harness environment), so one flow
 can start with a different seed without changing another, and `keepAlive: true`
 (the harness then boots with a tray and keeps the app alive when its window
-closes). `run(t, harness)` receives the spawn handles too, so a flow can wait for
+closes), and `web: true` (the runner starts `web-run.js`, the web page, in place
+of the desktop app). `run(t, harness)` receives the spawn handles too, so a flow can wait for
 the child to exit. `t` is a `SmokeClient` (`scripts/dev/smoke/client.js`): page
 eval and waits, real `docs/api.md` calls to the fake server, and the flow's files
 and engine index on disk.
@@ -163,6 +174,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `date-format` | opens the dashboard, toggles Documents' Last backup stat, toggles `server only.txt`'s activity time, reads Account's `old-laptop` line, then opens `readme.txt`'s details | every user-visible timestamp renders through the one shared format — both toggles land on the same absolute string, Account's "Last used" drops seconds and the numeric month, and the details "Last backed up" row and v3 history row both equal the helper's output for the server's `created_at`; every expected string is computed in the page by `window.DateFormat` from the real server value |
 | `header-account-contrast` | reads the boot theme, opens the avatar dropdown and sweeps all three menu items while it is open, opens Account through the real menu item, sweeps every header and Account text pair, flips the real theme toggle, reopens the dropdown and sweeps its items and the Account pairs again | the avatar initials (the seeded subject's, 1-2 characters, still 32px round), the brand title, the Activity button, all three dropdown menu items (measured while the dropdown is open), both Account section titles ("Devices" and "Server data"), both seeded device rows' names and meta, the description note and the restore note (the `/backup/.` line) as separate pairs, the This device pill, labels, Revoke, the copy link and Delete all server data buttons, Sign out — clear 4.5:1 in BOTH themes (the icon-only theme toggle clears the 3:1 non-text bar); the audit's "dark avatar ~3.2:1" was the pre-fill-token value and must not return |
 | `phone-import` | `HARNESS_PHONE_IMPORT=1`: imports from the Projects card, imports again, then backs up a new local file from this PC | the button is only on the import folder's card, a run reports progress and its result, the server holds one version per phone file with its sha (also after the second run), the card counts move, and the backup leaves `missing_count` at 0 |
+| `web-photo` | `web: true`, phone viewport: opens a JPG on the web page, steps with Previous and Next through the folder, opens HTML and SVG content named `.jpg`, goes Back, opens a photo far down the list and a HEIC file, reloads a photo page, and opens the photo in a one-photo folder | the image loads the listed version with the server's bytes under the page CSP, the count and the disabled ends are right, other content shows the error, runs nothing and answers 415, one Back returns to the list and scrolls to the last row, a HEIC page has no photo parts, a direct load still gets the step buttons, no loading line stays after a photo loads, after a Next tap the step row is at the top of the viewport and Next has focus, a first open and a reload leave the page at the top with no focused element, a step onto the last photo puts focus on Previous, and a one-photo folder shows no step buttons |
 
 ### Tray probe
 
@@ -422,6 +434,17 @@ assert fires, revert. All of these are recorded here.
 | `phone-import` | drop the `schedule()` call in `apply()` (`phone-import.js`) | `timed out waiting for:` the poll ending `.includes('1 file added so far')` |
 | `phone-import` | drop the `imported` condition from the fake's scan finish | `missing_count is 2 after a backup, expected 0` |
 | Go `store` | remove the `NOT EXISTS` clause on `import_ledger` from `FinishScan` | `TestCompleteScanDoesNotLabelAnImportedFileMissing` — `expected: 1, actual: 2`; `TestAnImportedPathStaysUnlabelledAfterANewerUpload` also fails (`Should be zero, but was 1`) |
+| `web-photo` | `web.go`: CSP `img-src 'self' data:` to `img-src data:` | `timed out waiting for:` the `IMG_0001.JPG` poll (`img.naturalWidth === 1200`) |
+| `web-photo` | swap the paths of the Previous and Next step buttons (`renderPhotoNav`) | `Photo 1 of 45: [prev, next] disabled is [false,true], expected [true,false]` |
+| `web-photo` | `stepButton` sets `location.hash` instead of calling `location.replace` | `timed out waiting for:` the poll for `.breadcrumb` and a list hash after `history.back()` |
+| `web-photo` | remove `lastRow.scrollIntoView` in `renderTree` | `timed out waiting for:` the poll for the `IMG_0130.JPG` link inside the viewport |
+| `web-photo` | remove the `.focus(...)` call in `renderPhotoNav` | `timed out waiting for:` the poll for `document.activeElement.id === "photo-next"` |
+| `web-photo` | remove `photoNav.scrollIntoView` in `viewFile` | `timed out waiting for:` the poll for the `.photo-nav` top at the viewport top |
+| `web-photo` | remove `status.remove()` in `showPhoto` | `timed out waiting for:` the poll for no `<p>` in `.photo-box` |
+| `web-photo` | remove `\|\| paths.length < 2` in `renderPhotoNav` | `a one-photo folder shows 3 step elements` |
+| `web-photo` | remove the `if (stepped !== null)` guard around `photoNav.scrollIntoView` in `viewFile` | `the first open of a photo scrolled the page to 280 px`; with that assert removed from the flow, `a reload of a photo page scrolled the page to 307 px` |
+| `web-photo` | `renderPhotoNav` focuses `focusID \|\| 'photo-next'` with no `focusID !== null` guard | `the first open of a photo moved the focus to "photo-next"`; with that assert removed from the flow, `a reload of a photo page moved the focus to "photo-next"` |
+| `web-photo` | remove the `if (target.disabled)` fallback in `renderPhotoNav` | `timed out waiting for:` the poll for `document.activeElement.id === 'photo-prev'` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action
@@ -466,6 +489,8 @@ stays 0 while its `last_backup_at` reads three days back.
 - It implements the routes the desktop uses, not all of `docs/api.md`
   (no bin routes, no rate limits; account-data deletion marks folders binned
   and answers 410 on their routes).
+- It also serves the web page files and the photo preview route, for the
+  `web-photo` flow.
 - import routes: the run advances one file per status read, not on a timer.
 - It is a development tool. Do not use it as a contract test; the Jest and Go
   suites own that.

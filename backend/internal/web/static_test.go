@@ -311,6 +311,29 @@ func TestAppJSTogglesNavWithSession(t *testing.T) {
 	require.Contains(t, readStatic(t, "static/style.css"), "nav[hidden]")
 }
 
+// TestAppJSPhotoPreview pins the photo view: an <img> on the preview route for the listed
+// version, no blob URL or embedded document, and the download route left in place.
+func TestAppJSPhotoPreview(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		"'/file/preview?path=' + encodeURIComponent(path)",
+		"'&version_id=' + versionID",
+		"previewURL(id, file.path, current.id)",
+		"location.replace(",
+		`/\.(jpe?g|png)$/i`,
+		"'/file/content?path='",
+	} {
+		require.Contains(t, src, want)
+	}
+	for _, banned := range []string{"createObjectURL", "el('iframe')", "el('object')", "el('embed')"} {
+		require.NotContains(t, src, banned)
+	}
+	// Paths of one account must not stay in the page after it signs out.
+	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	require.Contains(t, signIn, "siblings = null;")
+	require.Contains(t, signIn, "lastFile = null;")
+}
+
 func TestStyleCSSHasDarkMode(t *testing.T) {
 	src := readStatic(t, "static/style.css")
 	require.NotEmpty(t, src)

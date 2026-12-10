@@ -870,3 +870,81 @@ describe('phone import', () => {
     expect(await call('POST', 'import')).toEqual(expected);
   });
 });
+
+describe('web page and photo preview', () => {
+  const WEB_DIR = path.resolve(__dirname, '..', '..', 'backend', 'internal', 'web');
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x64, 0x61, 0x74, 0x61]);
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+  function preview(filePath, { versionId, headers = { authorization: 'Bearer ' + TOKEN } } = {}) {
+    const version = versionId === undefined ? '' : '&version_id=' + versionId;
+    return fetch(url('folders/' + folder.id + '/file/preview?path=' + encodeURIComponent(filePath) + version),
+      { headers });
+  }
+
+  test('serves the shipping page files with the CSP of web.go, without a token', async () => {
+    const csp = /const CSP = "([^"]+)"/.exec(fs.readFileSync(path.join(WEB_DIR, 'web.go'), 'utf8'))[1];
+    for (const [route, name, type] of [
+      ['/backup/', 'index.html', 'text/html'],
+      ['/backup/app.js', 'app.js', 'text/javascript'],
+      ['/backup/style.css', 'style.css', 'text/css'],
+    ]) {
+      const res = await fetch('http://127.0.0.1:' + port + route);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain(type);
+      expect(res.headers.get('content-security-policy')).toBe(csp);
+      expect(res.headers.get('content-security-policy')).toContain("img-src 'self'");
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await res.text()).toBe(fs.readFileSync(path.join(WEB_DIR, 'static', name), 'utf8'));
+    }
+    expect((await fetch('http://127.0.0.1:' + port + '/backup/web.go')).status).toBe(404);
+  });
+
+  test('a JPEG answers as an image that cannot be a document', async () => {
+    fake.addVersion(folder.id, 'a.jpg', JPEG);
+    const res = await preview('a.jpg');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/jpeg');
+    expect(res.headers.get('content-disposition')).toMatch(/^attachment/);
+    expect(res.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(JPEG);
+  });
+
+  test('the type comes from the bytes, and version_id picks the version', async () => {
+    const first = fake.addVersion(folder.id, 'a.jpg', JPEG);
+    fake.addVersion(folder.id, 'a.jpg', PNG);
+    const current = await preview('a.jpg');
+    expect(current.status).toBe(200);
+    expect(current.headers.get('content-type')).toBe('image/png');
+    const old = await preview('a.jpg', { versionId: first.id });
+    expect(old.headers.get('content-type')).toBe('image/jpeg');
+    expect(Buffer.from(await old.arrayBuffer())).toEqual(JPEG);
+    const gone = await preview('a.jpg', { versionId: 999 });
+    expect(gone.status).toBe(404);
+    expect(await gone.json()).toEqual({ error: 'not found' });
+  });
+
+  test('content that is not a JPEG or PNG answers 415', async () => {
+    const cases = {
+      'x.jpg': Buffer.from('<!doctype html><script>alert(1)</script>'),
+      'x2.jpg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
+      'empty.jpg': Buffer.alloc(0),
+      'short.png': PNG.subarray(0, 7),
+    };
+    for (const [name, data] of Object.entries(cases)) {
+      fake.addVersion(folder.id, name, data);
+      const res = await preview(name);
+      expect([name, res.status]).toEqual([name, 415]);
+      expect(await res.json()).toEqual({ error: 'not_a_photo' });
+    }
+  });
+
+  test('the session cookie works, and no token answers 401', async () => {
+    fake.addVersion(folder.id, 'a.jpg', JPEG);
+    expect((await preview('a.jpg', { headers: { cookie: 'cb_session=' + TOKEN } })).status).toBe(200);
+    expect((await preview('a.jpg', { headers: {} })).status).toBe(401);
+  });
+});

@@ -7,6 +7,9 @@
   var dialogOpen = false;
   var routeToken = 0;
   var searchTimer = null;
+  var siblings = null;   // {id, dir, paths}: photo paths of one listed folder
+  var lastFile = null;   // {id, path}: the list scrolls back to this row
+  var steppedBy = null;  // id of the step button that opens the next photo
 
   function el(tag) {
     return document.createElement(tag);
@@ -30,6 +33,11 @@
   }
 
   function clearView() {
+    // A detached image still downloads. Stop it, so quick steps do not queue downloads.
+    var img = view.querySelector('img.photo');
+    if (img !== null) {
+      img.removeAttribute('src');
+    }
     view.textContent = '';
     if (notice !== null) {
       var p = el('p');
@@ -71,6 +79,95 @@
   function parentDir(path) {
     var i = path.lastIndexOf('/');
     return i < 0 ? '' : path.slice(0, i);
+  }
+
+  // The name only decides whether the page asks. The server checks the bytes.
+  function isPhotoName(path) {
+    return /\.(jpe?g|png)$/i.test(path);
+  }
+
+  function photoPaths(dir, entries) {
+    return entries.filter(function (e) {
+      return e.type === 'file' && isPhotoName(e.name);
+    }).map(function (e) {
+      return dir === '' ? e.name : dir + '/' + e.name;
+    });
+  }
+
+  function fileHash(id, path) {
+    return '#/f/' + id + '/file?path=' + encodeURIComponent(path);
+  }
+
+  function previewURL(id, path, versionID) {
+    return '/backup/api/folders/' + id + '/file/preview?path=' + encodeURIComponent(path) + '&version_id=' + versionID;
+  }
+
+  function showPhoto(box, src, alt, onLoad) {
+    box.textContent = '';
+    var status = addText(box, 'Loading photo…', 'p', 'meta');
+    var img = el('img');
+    img.className = 'photo';
+    img.alt = alt;
+    img.addEventListener('load', function () {
+      status.remove();
+      onLoad();
+    });
+    img.addEventListener('error', function () {
+      box.textContent = '';
+      box.classList.add('failed');
+      addText(box, 'This photo could not be shown. Reload the page to try again, or use Download to get the file.', 'p', 'meta photo-error');
+    });
+    img.src = src;
+    box.appendChild(img);
+  }
+
+  function stepButton(buttonID, text, id, path) {
+    var button = el('button');
+    button.type = 'button';
+    button.id = buttonID;
+    button.textContent = text;
+    button.disabled = path === undefined;
+    button.addEventListener('click', function () {
+      steppedBy = buttonID;
+      // replace, so that Back returns to the list and not through every photo.
+      location.replace(fileHash(id, path));
+    });
+    return button;
+  }
+
+  function renderPhotoNav(row, id, filePath, paths, focusID) {
+    var i = paths.indexOf(filePath);
+    if (i < 0 || paths.length < 2) {
+      return;
+    }
+    row.appendChild(stepButton('photo-prev', 'Previous', id, paths[i - 1]));
+    addText(row, 'Photo ' + (i + 1) + ' of ' + paths.length, 'span', 'meta');
+    row.appendChild(stepButton('photo-next', 'Next', id, paths[i + 1]));
+    if (focusID !== null) {
+      var target = row.querySelector('#' + focusID);
+      if (target.disabled) {
+        // A disabled button cannot take focus. Use the other step button.
+        target = row.querySelector(focusID === 'photo-prev' ? '#photo-next' : '#photo-prev');
+      }
+      target.focus({preventScroll: true});
+    }
+  }
+
+  function loadPhotoNav(token, row, id, filePath, focusID) {
+    var dir = parentDir(filePath);
+    if (siblings !== null && siblings.id === id && siblings.dir === dir && siblings.paths.indexOf(filePath) >= 0) {
+      renderPhotoNav(row, id, filePath, siblings.paths, focusID);
+      return;
+    }
+    api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(dir)).then(function (tree) {
+      if (token !== routeToken) {
+        return;
+      }
+      siblings = {id: id, dir: dir, paths: photoPaths(dir, tree.entries || [])};
+      renderPhotoNav(row, id, filePath, siblings.paths, focusID);
+    }).catch(function () {
+      // The photo still shows without the step buttons.
+    });
   }
 
   var stillOnComputerWarning = 'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
@@ -162,6 +259,8 @@
 
   function viewSignIn() {
     setSignedIn(false);
+    siblings = null;
+    lastFile = null;
     view.textContent = '';
     var p = el('p');
     p.textContent = 'You are signed out.';
@@ -413,6 +512,7 @@
     if (entries.length === 0) {
       addText(view, 'This folder is empty.', 'p', 'meta');
     }
+    var lastRow = null;
     entries.forEach(function (entry) {
       var full = dir === '' ? entry.name : dir + '/' + entry.name;
       var row = el('div');
@@ -423,7 +523,10 @@
           addText(row, 'missing', 'span', 'badge');
         }
       } else {
-        row.appendChild(link('#/f/' + id + '/file?path=' + encodeURIComponent(full), entry.name));
+        row.appendChild(link(fileHash(id, full), entry.name));
+        if (lastFile !== null && lastFile.id === id && lastFile.path === full) {
+          lastRow = row;
+        }
         if (entry.file) {
           addText(row, fmtBytes(entry.file.current.size), 'span', 'meta');
           if (entry.file.missing_since !== null && entry.file.missing_since !== undefined) {
@@ -483,6 +586,12 @@
         });
       });
     });
+
+    siblings = {id: id, dir: dir, paths: photoPaths(dir, entries)};
+    lastFile = null;
+    if (lastRow !== null) {
+      lastRow.scrollIntoView({block: 'center'});
+    }
   }
 
   function viewTree(token, id, dir) {
@@ -519,6 +628,8 @@
   }
 
   function viewFile(token, id, filePath) {
+    var stepped = steppedBy;
+    steppedBy = null;
     clearView();
     api('GET', '/folders/' + id + '/file?path=' + encodeURIComponent(filePath)).then(function (data) {
       if (token !== routeToken) {
@@ -544,6 +655,22 @@
 
       if (file.missing_since !== null && file.missing_since !== undefined) {
         addText(view, 'Not seen by a backup since ' + fmtDate(file.missing_since) + '.', 'p', 'meta');
+      }
+
+      lastFile = {id: id, path: file.path};
+      if (isPhotoName(file.path)) {
+        var photoNav = el('div');
+        photoNav.className = 'photo-nav';
+        view.appendChild(photoNav);
+        var photoBox = el('div');
+        photoBox.className = 'photo-box';
+        view.appendChild(photoBox);
+        showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, function () {
+          if (stepped !== null) {
+            photoNav.scrollIntoView({block: 'start'});
+          }
+        });
+        loadPhotoNav(token, photoNav, id, file.path, stepped);
       }
 
       var actions = el('div');
@@ -676,7 +803,7 @@
     files.forEach(function (f) {
       var row = el('div');
       row.className = 'row';
-      row.appendChild(link('#/f/' + id + '/file?path=' + encodeURIComponent(f.path), f.path));
+      row.appendChild(link(fileHash(id, f.path), f.path));
       addText(row, fmtBytes(f.current.size), 'span', 'meta');
       container.appendChild(row);
     });

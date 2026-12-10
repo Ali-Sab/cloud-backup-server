@@ -123,6 +123,10 @@ func (u *twoUsers) folderAttacks() map[string][]attack {
 			{method: "HEAD", target: fp(f, "/file/content", "path", sharedAt)},
 			{method: "HEAD", target: fp(f, "/file/content", "path", sharedAt, "version_id", v)},
 		},
+		"GET " + base + "/file/preview": {
+			{method: "GET", target: fp(f, "/file/preview", "path", sharedAt)},
+			{method: "GET", target: fp(f, "/file/preview", "path", sharedAt, "version_id", v)},
+		},
 		"PUT " + base + "/file/content": {
 			{method: "PUT", target: fp(f, "/file/content", "path", sharedAt), body: string(content), hdr: uploadHeaders(content)},
 			{method: "PUT", target: fp(f, "/file/content", "path", "new.txt", "scan_id", s), body: string(content), hdr: uploadHeaders(content)},

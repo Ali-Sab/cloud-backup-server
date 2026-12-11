@@ -332,6 +332,7 @@ function filterTree(children, query) {
  * @returns {string[]}          - sorted array of keys
  */
 function sortEntries(keys, children, field, dir) {
+  const memo = new Map();
   return keys.slice().sort(function (a, b) {
     const aIsDir = children[a].entry ? children[a].entry.isDirectory : true;
     const bIsDir = children[b].entry ? children[b].entry.isDirectory : true;
@@ -339,19 +340,41 @@ function sortEntries(keys, children, field, dir) {
     if (aIsDir !== bIsDir) return aIsDir ? -1 : 1;
 
     let cmp = 0;
-    if (field === 'size') {
-      const aSize = (!aIsDir && children[a].entry) ? (children[a].entry.size || 0) : 0;
-      const bSize = (!bIsDir && children[b].entry) ? (children[b].entry.size || 0) : 0;
-      cmp = aSize - bSize;
-    } else if (field === 'modified') {
-      const aMod = (!aIsDir && children[a].entry) ? (children[a].entry.modified || 0) : 0;
-      const bMod = (!bIsDir && children[b].entry) ? (children[b].entry.modified || 0) : 0;
-      cmp = aMod - bMod;
+    if (field === 'size' || field === 'modified') {
+      cmp = nodeTotals(children[a], memo)[field] - nodeTotals(children[b], memo)[field];
+      if (cmp === 0) return a.localeCompare(b);
     } else {
       cmp = a.localeCompare(b);
     }
     return dir === 'desc' ? -cmp : cmp;
   });
+}
+
+/**
+ * Size and date of a tree node. A file is its own; a folder is the sum of the
+ * sizes and the newest date of the files below it. The folder's own entry is
+ * a placeholder and is ignored.
+ * Pure function — no DOM or IPC dependencies.
+ *
+ * @param {{entry:Object, children:Object}} node
+ * @param {Map<Object,{size:number,modified:number}>} [memo]  keyed by node
+ * @returns {{size:number, modified:number}}
+ */
+function nodeTotals(node, memo = new Map()) {
+  if (memo.has(node)) return memo.get(node);
+  let totals;
+  if (node.entry && !node.entry.isDirectory) {
+    totals = { size: node.entry.size || 0, modified: node.entry.modified || 0 };
+  } else {
+    totals = { size: 0, modified: 0 };
+    for (const name of Object.keys(node.children || {})) {
+      const t = nodeTotals(node.children[name], memo);
+      totals.size += t.size;
+      if (t.modified > totals.modified) totals.modified = t.modified;
+    }
+  }
+  memo.set(node, totals);
+  return totals;
 }
 
 /**
@@ -380,7 +403,7 @@ function cloudOnlyDirEntries(cloudPaths, localPaths) {
 if (typeof module !== 'undefined') {
   module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
     formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
-    findLiveClip, filterTree, sortEntries, cloudOnlyDirEntries };
+    findLiveClip, filterTree, sortEntries, nodeTotals, cloudOnlyDirEntries };
 }
 
 // ---- Browser / Electron UI ----------------------------------------------

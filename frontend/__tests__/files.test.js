@@ -24,6 +24,7 @@ const {
   findLiveClip,
   filterTree,
   sortEntries,
+  nodeTotals,
   cloudOnlyDirEntries,
 } = require('../src/renderer/files');
 
@@ -562,3 +563,189 @@ describe('sortEntries', () => {
     expect(keys).toEqual(original);
   });
 });
+
+describe('sortEntries with folder totals', () => {
+  const file = (name, size, modified, extra = {}) => ({
+    entry: { name, relativePath: name, isDirectory: false, size, modified, ...extra },
+    children: {},
+  });
+  // A folder's own entry is a placeholder: only the files inside count.
+  const dirOf = (name, kids, entry = {}) => ({
+    entry: { name, relativePath: name, isDirectory: true, size: 0, modified: 0, ...entry },
+    children: kids,
+  });
+  const sorted = (children, field, dir) => sortEntries(Object.keys(children), children, field, dir);
+  const MB = 1024 * 1024;
+
+  const two = () => ({
+    A: dirOf('A', { 'big.bin': file('big.bin', 5 * MB, 1000) }),
+    B: dirOf('B', { 'x.txt': file('x.txt', 1024, 2000), 'y.txt': file('y.txt', 1024, 500) }),
+  });
+
+  test('folders sort by the sum of the files inside, not by the file count', () => {
+    const c = two();
+    expect(sorted(c, 'size', 'asc')).toEqual(['B', 'A']);
+    expect(sorted(c, 'size', 'desc')).toEqual(['A', 'B']);
+  });
+
+  test('folders sort by the newest file inside, both directions', () => {
+    const c = two();
+    expect(sorted(c, 'modified', 'asc')).toEqual(['A', 'B']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['B', 'A']);
+  });
+
+  test('the folder own entry size and date are ignored', () => {
+    const c = {
+      A: dirOf('A', { f: file('f', 10, 10) }, { size: 99999, modified: 99999 }),
+      B: dirOf('B', { f: file('f', 20, 20) }, { size: 1, modified: 1 }),
+    };
+    expect(sorted(c, 'size', 'asc')).toEqual(['A', 'B']);
+    expect(sorted(c, 'modified', 'asc')).toEqual(['A', 'B']);
+  });
+
+  test('a cloud-only file inside counts for size and for date', () => {
+    const c = {
+      local: dirOf('local', { a: file('a', 100, 5000) }),
+      withCloud: dirOf('withCloud', {
+        a: file('a', 10, 10),
+        'gone.bin': file('gone.bin', 900, 9000, { isCloudOnly: true }),
+      }),
+    };
+    expect(sorted(c, 'size', 'desc')).toEqual(['withCloud', 'local']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['withCloud', 'local']);
+    expect(sorted(c, 'size', 'asc')).toEqual(['local', 'withCloud']);
+  });
+
+  test('a cloud-only folder is totalled from its files', () => {
+    const c = {
+      server: dirOf('server', { 'p.jpg': file('p.jpg', 500, 7, { isCloudOnly: true }) }, { isCloudOnly: true }),
+      small: dirOf('small', { 'q.jpg': file('q.jpg', 5, 99) }),
+    };
+    expect(sorted(c, 'size', 'desc')).toEqual(['server', 'small']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['small', 'server']);
+  });
+
+  test('nested folders roll up through two levels', () => {
+    const c = {
+      shallow: dirOf('shallow', { f: file('f', 300, 300) }),
+      deep: dirOf('deep', {
+        mid: dirOf('mid', {
+          low: dirOf('low', { f: file('f', 200, 100), g: file('g', 200, 8000) }),
+        }),
+      }),
+    };
+    expect(sorted(c, 'size', 'desc')).toEqual(['deep', 'shallow']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['deep', 'shallow']);
+    expect(sorted(c, 'size', 'asc')).toEqual(['shallow', 'deep']);
+  });
+
+  test('an empty folder counts as zero', () => {
+    const c = {
+      empty: dirOf('empty', {}),
+      full: dirOf('full', { f: file('f', 1, 1) }),
+    };
+    expect(sorted(c, 'size', 'asc')).toEqual(['empty', 'full']);
+    expect(sorted(c, 'size', 'desc')).toEqual(['full', 'empty']);
+    expect(sorted(c, 'modified', 'asc')).toEqual(['empty', 'full']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['full', 'empty']);
+  });
+
+  test('folders stay before files in every field and direction', () => {
+    const c = {
+      'a.bin': file('a.bin', 10 * MB, 99999),
+      zDir: dirOf('zDir', { f: file('f', 1, 1) }),
+      emptyDir: dirOf('emptyDir', {}),
+      'z.bin': file('z.bin', 1, 1),
+    };
+    for (const field of ['name', 'size', 'modified']) {
+      for (const dir of ['asc', 'desc']) {
+        const keys = sorted(c, field, dir);
+        expect(keys.slice(0, 2).sort()).toEqual(['emptyDir', 'zDir']);
+        expect(keys.slice(2).sort()).toEqual(['a.bin', 'z.bin']);
+      }
+    }
+  });
+
+  test('files sort by their own size and date as before', () => {
+    const c = {
+      'a.bin': file('a.bin', 30, 1), 'b.bin': file('b.bin', 10, 3), 'c.bin': file('c.bin', 20, 2),
+    };
+    expect(sorted(c, 'size', 'asc')).toEqual(['b.bin', 'c.bin', 'a.bin']);
+    expect(sorted(c, 'modified', 'desc')).toEqual(['b.bin', 'c.bin', 'a.bin']);
+  });
+
+  test('name sort ignores totals', () => {
+    const c = {
+      beta: dirOf('beta', { f: file('f', 1, 1) }),
+      alpha: dirOf('alpha', { f: file('f', 9, 9) }),
+    };
+    expect(sorted(c, 'name', 'asc')).toEqual(['alpha', 'beta']);
+    expect(sorted(c, 'name', 'desc')).toEqual(['beta', 'alpha']);
+  });
+
+  test('equal totals fall back to name ascending in both directions', () => {
+    const c = {
+      c: dirOf('c', { f: file('f', 50, 50) }),
+      a: dirOf('a', { f: file('f', 50, 50) }),
+      b: dirOf('b', { g: file('g', 25, 50), h: file('h', 25, 10) }),
+    };
+    for (const field of ['size', 'modified']) {
+      expect(sorted(c, field, 'asc')).toEqual(['a', 'b', 'c']);
+      expect(sorted(c, field, 'desc')).toEqual(['a', 'b', 'c']);
+    }
+    const files = {
+      y: file('y', 7, 7), x: file('x', 7, 7), z: file('z', 1, 1),
+    };
+    expect(sorted(files, 'size', 'asc')).toEqual(['z', 'x', 'y']);
+    expect(sorted(files, 'size', 'desc')).toEqual(['x', 'y', 'z']);
+  });
+
+  test('does not mutate the nodes', () => {
+    const c = two();
+    const before = JSON.stringify(c);
+    sorted(c, 'size', 'desc');
+    expect(JSON.stringify(c)).toBe(before);
+  });
+});
+
+describe('nodeTotals', () => {
+  const file = (size, modified) => ({ entry: { isDirectory: false, size, modified }, children: {} });
+  const dir = (kids) => ({ entry: { isDirectory: true, size: 0, modified: 0 }, children: kids });
+
+  test('a file is its own size and date; missing values are 0', () => {
+    expect(nodeTotals(file(12, 34))).toEqual({ size: 12, modified: 34 });
+    expect(nodeTotals({ entry: { isDirectory: false }, children: {} })).toEqual({ size: 0, modified: 0 });
+  });
+
+  test('a folder is the sum of sizes and the max of dates, recursively', () => {
+    const node = dir({ a: file(5, 100), sub: dir({ b: file(7, 900), c: file(1, 50) }) });
+    expect(nodeTotals(node)).toEqual({ size: 13, modified: 900 });
+  });
+
+  test('an empty folder is zero', () => {
+    expect(nodeTotals(dir({}))).toEqual({ size: 0, modified: 0 });
+  });
+
+  test('the memo is keyed by node and holds each folder once', () => {
+    const inner = dir({ b: file(7, 900) });
+    const node = dir({ a: file(5, 100), sub: inner });
+    const memo = new Map();
+    nodeTotals(node, memo);
+    expect(memo.get(node)).toEqual({ size: 12, modified: 900 });
+    expect(memo.get(inner)).toEqual({ size: 7, modified: 900 });
+  });
+
+  test('a memoised node is not walked again', () => {
+    const inner = dir({ b: file(7, 900) });
+    const memo = new Map([[inner, { size: 1000, modified: 2000 }]]);
+    expect(nodeTotals(dir({ sub: inner }), memo)).toEqual({ size: 1000, modified: 2000 });
+  });
+
+  test('does not mutate the node', () => {
+    const node = dir({ a: file(5, 100) });
+    const before = JSON.stringify(node);
+    nodeTotals(node);
+    expect(JSON.stringify(node)).toBe(before);
+  });
+});
+

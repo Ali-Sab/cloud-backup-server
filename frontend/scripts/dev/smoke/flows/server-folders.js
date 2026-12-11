@@ -4,6 +4,7 @@
 // folder rows that open, expand one by one and survive a search, and a delete
 // there does not talk about a computer copy.
 
+const fs = require('fs');
 const { SERVER_DAY_FILES } = require('../../consts');
 
 const js = (value) => JSON.stringify(value);
@@ -63,6 +64,76 @@ async function treeGeometry(t, rows) {
       t.fail(box.label + ' arrow indent is ' + (arrow.left - top.arrow.left) + ' px, expected ' + indent);
     }
   }
+}
+
+/**
+ * Folders sort by what is inside them. The top-level day rows are read from the
+ * DOM, in each field and direction, against the order worked out from the
+ * files: the server copies that are left plus two files written on the PC.
+ */
+async function sortByTotals(t) {
+  const BIG = '2026-03-15/big.bin';
+  const LATE = '2026-03-16/late.txt';
+  const LATE_MS = Date.UTC(2030, 0, 1);
+  t.writeSecondLocal(BIG, Buffer.alloc(5000, 'x'));
+  t.writeSecondLocal(LATE, 'z');
+  fs.utimesSync(t.secondFilesPath(LATE), new Date(LATE_MS), new Date(LATE_MS));
+
+  const left = SERVER_DAY_FILES.filter((f) => f.path !== GONE);
+  const sizeOf = (day) => left.filter((f) => f.path.startsWith(day + '/'))
+    .reduce((sum, f) => sum + Buffer.byteLength(f.text), 0);
+  const totals = {
+    '2026-03-15': { size: sizeOf('2026-03-15') + 5000, modified: fs.statSync(t.secondFilesPath(BIG)).mtimeMs },
+    '2026-03-16': { size: sizeOf('2026-03-16') + 1, modified: LATE_MS },
+  };
+  // The sizes and dates must differ the opposite way, or the order proves nothing.
+  if (!(totals['2026-03-15'].size > totals['2026-03-16'].size
+    && totals['2026-03-15'].modified < totals['2026-03-16'].modified)) {
+    t.fail('the seeded totals do not separate the days: ' + js(totals));
+  }
+  const expected = (field, dir) => Object.keys(totals).sort((a, b) => {
+    const cmp = totals[a][field] - totals[b][field];
+    return cmp !== 0 ? (dir === 'desc' ? -cmp : cmp) : a.localeCompare(b);
+  });
+
+  await t.click('.breadcrumb-root');
+  await t.wait(`!!(${t.rowJs('2026-03-15')}) && !!(${t.rowJs('2026-03-16')})`);
+  // Both days open, so a wrong total would also show in the rows below.
+  for (const day of Object.keys(totals)) {
+    await t.eval(`(${t.rowJs(day)}).querySelector('.tree-toggle').click(); true`);
+  }
+  await t.waitRow('big.bin');
+  await t.waitRow('late.txt');
+
+  const order = () => t.eval(`Array.from(document.querySelectorAll('#file-list > li.file-item'))
+    .map((li) => li.querySelector('.file-name').textContent)`);
+  const setDir = async (dir) => {
+    const word = dir === 'asc' ? 'Asc' : 'Desc';
+    const current = await t.eval("document.getElementById('file-sort-dir-btn').textContent");
+    if (current !== word) await t.click('#file-sort-dir-btn');
+    await t.wait(`document.getElementById('file-sort-dir-btn').textContent === ${js(word)}`);
+  };
+  for (const field of ['size', 'modified']) {
+    await t.eval(`(() => {
+      const select = document.getElementById('file-sort-select');
+      select.value = ${js(field)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    for (const dir of ['asc', 'desc']) {
+      await setDir(dir);
+      const want = expected(field, dir);
+      await t.wait(`${js(js(want))} === JSON.stringify(Array.from(document.querySelectorAll('#file-list > li.file-item'))
+        .map((li) => li.querySelector('.file-name').textContent))`)
+        .catch(async () => {
+          t.fail('sorted by ' + field + ' ' + dir + ' the day rows read ' + js(await order())
+            + ', expected ' + js(want));
+        });
+    }
+  }
+  // The two fields give opposite orders here, so both are proven.
+  if (js(expected('size', 'asc')) === js(expected('modified', 'asc'))) t.fail('the fields give one order');
+  await t.shot('server-folders-sorted');
 }
 
 module.exports = {
@@ -148,5 +219,7 @@ module.exports = {
     const res = await t.fileResponse(folderId, GONE);
     if (res.status !== 404) t.fail('GET ' + GONE + ' answered ' + res.status + ', expected 404');
     if (t.readSecondLocal(GONE) !== null) t.fail(GONE + ' appeared on the PC');
+
+    await sortByTotals(t);
   },
 };

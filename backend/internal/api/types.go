@@ -26,6 +26,11 @@ type folderJSON struct {
 	TotalBytes   int64  `json:"total_bytes"`
 	MissingCount int64  `json:"missing_count"`
 	LastBackupAt *int64 `json:"last_backup_at"`
+
+	LastCheckedAt *int64 `json:"last_checked_at"`
+	NewestFileAt  *int64 `json:"newest_file_at"`
+
+	MissingFileCount int64 `json:"missing_file_count"`
 }
 type treeEntryJSON struct {
 	Name         string    `json:"name"`

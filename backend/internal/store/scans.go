@@ -123,8 +123,14 @@ func applyScanEntry(ctx context.Context, tx *sql.Tx, userID, folderID, scanID in
 	return ScanResult{Path: e.Path, Status: "upload", InBin: inBin}, nil
 }
 
-// FinishScan closes the scan. A complete scan labels the live files and dirs it did not see as missing, except imported files.
+// FinishScan closes a scan that does not count as a check.
 func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete bool, now int64) (int64, error) {
+	return s.FinishScanChecked(ctx, folderID, scanID, complete, false, now)
+}
+
+// FinishScanChecked closes the scan. A complete scan labels the live files and dirs it did not see as missing, except imported files.
+// scans.complete is 0 for incomplete, 1 for complete and 2 for complete with no file errors.
+func (s *Store) FinishScanChecked(ctx context.Context, folderID, scanID int64, complete, clean bool, now int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -149,6 +155,9 @@ func (s *Store) FinishScan(ctx context.Context, folderID, scanID int64, complete
 	c := 0
 	if complete {
 		c = 1
+		if clean {
+			c = 2
+		}
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE scans SET finished_at=?, complete=? WHERE id=? AND folder_id=? AND finished_at IS NULL",
 		now, c, scanID, folderID)

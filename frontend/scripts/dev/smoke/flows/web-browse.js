@@ -445,7 +445,7 @@ module.exports = {
     const badges = await t.eval(`Array.from(document.querySelectorAll('#view .row'))
       .flatMap((row) => Array.from(row.querySelectorAll('.badge'))
         .map((b) => [row.querySelector('a').textContent, b.textContent]))`);
-    if (js(badges) !== js([['BURST_2.JPG', 'missing']])) t.fail('the badges of the Photos list are ' + js(badges));
+    if (js(badges) !== js([['BURST_2.JPG', 'Not on computer']])) t.fail('the badges of the Photos list are ' + js(badges));
     const january = await dayLabel(t, 2026, 1, 5);
     const dated = photoRows.find((row) => row.name === 'IMG_0002.JPG');
     if (dated.meta[0] !== january) {

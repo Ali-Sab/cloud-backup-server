@@ -59,7 +59,8 @@ module.exports = [
       return { cards: cards.length, seen };
     })()` },
 
-  // ---- Dashboard: the four summary stats stay inside their box ----
+  // ---- Dashboard: the summary stats and the overall line stay inside their box ----
+  { wait: "document.querySelector('#dashboard-overall')" },
   { eval: `(() => {
       ${round}
       const summary = document.querySelector('#dashboard-summary');
@@ -69,33 +70,20 @@ module.exports = [
           + ' > ' + summary.clientWidth);
       }
       const stats = Array.from(summary.querySelectorAll('.summary-stat'));
-      if (stats.length !== 4) throw new Error('expected 4 summary stats, got ' + stats.length);
+      if (stats.length < 3) throw new Error('expected 3 summary stats or more, got ' + stats.length);
       stats.forEach((el, i) => {
         const w = el.getBoundingClientRect().width;
         if (w < 40) throw new Error('summary stat ' + i + ' is squeezed to ' + round(w) + ' px');
       });
-      return { stats: stats.length };
-    })()` },
-
-  // The Last backup value toggles to an absolute date, which is much longer
-  // than "just now". The narrow layout must wrap or fit it, never clip it.
-  { click: '#summary-last-backup-val .rel-time-btn' },
-  { eval: `(() => {
-      ${round}
-      const cell = document.querySelector('#summary-last-backup-val');
-      const btn = cell && cell.querySelector('.rel-time-btn');
-      if (!cell || !btn) throw new Error('no Last backup value');
-      const text = btn.textContent;
-      if (text.indexOf('ago') !== -1 || text === 'just now') {
-        throw new Error('the Last backup value did not toggle to an absolute date: ' + text);
+      const line = document.querySelector('#dashboard-overall');
+      const box = line.getBoundingClientRect();
+      if (!line.textContent.trim() || box.width < 40) throw new Error('the overall line is not shown');
+      if (line.scrollWidth > line.clientWidth + 1 || line.scrollHeight > line.clientHeight + 1) {
+        throw new Error('the overall line is clipped: ' + line.textContent);
       }
-      if (cell.scrollWidth > cell.clientWidth + 1) {
-        throw new Error('the absolute Last backup date is clipped: '
-          + cell.scrollWidth + ' > ' + cell.clientWidth);
-      }
-      return { value: text, width: round(cell.getBoundingClientRect().width) };
+      if (box.right > window.innerWidth + 1) throw new Error('the overall line leaves the window');
+      return { stats: stats.length, overall: line.textContent };
     })()` },
-  { click: '#summary-last-backup-val .rel-time-btn' },
 
   // ---- Account: device rows ----
   { click: '#header-avatar' },

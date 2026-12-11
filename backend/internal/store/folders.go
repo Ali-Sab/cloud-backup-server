@@ -52,7 +52,11 @@ func (s *Store) ListFolders(ctx context.Context, userID int64) ([]FolderSummary,
 		COALESCE(SUM(f.missing_since IS NOT NULL),0)
 			+ (SELECT COUNT(*) FROM dirs dr WHERE dr.folder_id=d.id AND dr.missing_since IS NOT NULL),
 		(SELECT MAX(v2.created_at) FROM versions v2 JOIN files f2 ON f2.id=v2.file_id
-			WHERE f2.folder_id=d.id AND f2.trash_id IS NULL AND v2.trash_id IS NULL)
+			WHERE f2.folder_id=d.id AND f2.trash_id IS NULL AND v2.trash_id IS NULL),
+		(SELECT CASE WHEN s.complete=2 THEN s.finished_at END FROM scans s
+			WHERE s.folder_id=d.id AND s.finished_at IS NOT NULL ORDER BY s.finished_at DESC, s.id DESC LIMIT 1),
+		MAX(NULLIF(v.mtime_ms,0)),
+		COALESCE(SUM(f.missing_since IS NOT NULL),0)
 		FROM folders d
 		LEFT JOIN files f ON f.folder_id=d.id AND f.trash_id IS NULL
 		LEFT JOIN versions v ON v.id=f.current_version_id
@@ -66,7 +70,8 @@ func (s *Store) ListFolders(ctx context.Context, userID int64) ([]FolderSummary,
 	for rows.Next() {
 		var sum FolderSummary
 		if err := rows.Scan(&sum.ID, &sum.UserID, &sum.Name, &sum.CreatedAt, &sum.FileCount, &sum.TotalBytes,
-			&sum.MissingCount, &sum.LastBackupAt); err != nil {
+			&sum.MissingCount, &sum.LastBackupAt, &sum.LastCheckedAt, &sum.NewestFileAt,
+			&sum.MissingFileCount); err != nil {
 			return nil, err
 		}
 		out = append(out, sum)

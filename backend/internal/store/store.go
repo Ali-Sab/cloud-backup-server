@@ -151,6 +151,8 @@ type FolderSummary struct {
 	Folder
 	FileCount, TotalBytes, MissingCount int64
 	LastBackupAt                        *int64
+	LastCheckedAt, NewestFileAt         *int64
+	MissingFileCount                    int64 // MissingCount without the dirs
 }
 
 type VersionInfo struct {

@@ -1,8 +1,8 @@
 'use strict';
 
 // One date rule, every surface. The Account "Last used" line, the file
-// details "Last backed up" row and its version history, the dashboard
-// "Last backup" toggle and the Activity time toggle all render through
+// details "Last backed up" row and its version history, the folder card's
+// "Last upload" toggle and the Activity time toggle all render through
 // window.DateFormat. Each surface is checked against the real server value
 // it should show, formatted in the page by the same helper.
 
@@ -11,7 +11,10 @@ module.exports = {
   timeoutMs: 90000,
 
   async run(t) {
-    // --- Dashboard: the Last backup stat toggles to the one absolute form.
+    // --- Dashboard: the card's Last upload time toggles to the one absolute form.
+    // Auto-backup is off, so Documents has no check yet. The card shows the time
+    // only when its status words say something else, so fail one backup first: a
+    // refused folder list read stops the run before it uploads anything.
     await t.wait("document.querySelector('.folder-card')");
     const docsId = await t.folderId();
     const foldersRes = await t.api('GET', 'folders');
@@ -19,16 +22,27 @@ module.exports = {
     const docs = ((foldersRes.body && foldersRes.body.folders) || [])
       .find((f) => f.id === docsId);
     if (!docs || !docs.last_backup_at) t.fail('Documents has no last_backup_at');
+    if (docs.last_checked_at !== null) t.fail('Documents already has a check: ' + docs.last_checked_at);
+    t.writeScenario([{
+      match: { route: 'get-folders' },
+      count: 1,
+      action: { type: 'respond', status: 500, error: 'internal error' },
+    }]);
+    await t.eval(`(${t.cardJs(docsId)}).querySelector('.backup-folder-btn').click(); true`);
+    await t.wait(`(${t.cardJs(docsId)}).querySelector('.folder-status').textContent === 'Backup failed'`, 30000);
+    t.clearScenario();
+    const stats = await t.eval(`document.querySelector('#folder-stats-${docsId}').textContent`);
+    if (!stats.includes('Last upload ')) t.fail('the card stats read ' + JSON.stringify(stats));
     const cardSel = `.folder-card[data-folder-id="${docsId}"] .rel-time-btn`;
     const docsAbs = await t.eval(`window.DateFormat.formatDateTime(${docs.last_backup_at})`);
     const relBefore = await t.eval(`document.querySelector(${JSON.stringify(cardSel)}).textContent`);
     if (relBefore === docsAbs) {
-      t.fail('the Last backup stat shows the absolute form before the click');
+      t.fail('the card time shows the absolute form before the click');
     }
     await t.click(cardSel);
     const docsShown = await t.eval(`document.querySelector(${JSON.stringify(cardSel)}).textContent`);
     if (docsShown !== docsAbs) {
-      t.fail('the Last backup toggle shows ' + JSON.stringify(docsShown)
+      t.fail('the card time toggle shows ' + JSON.stringify(docsShown)
         + ', expected ' + JSON.stringify(docsAbs));
     }
 

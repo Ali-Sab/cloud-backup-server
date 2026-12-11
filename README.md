@@ -106,6 +106,12 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   backups. Choose `Include in backups` to add it again. A skipped file shows a `⊘` marker in the list.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over
   from an earlier version; the other settings return to their defaults once.
+- **Start with the computer:** on Windows and macOS, Settings has the switch
+  `Start Cloud Backup when I sign in to this computer`. It is off by default. The app then starts
+  with no window, and the tray or menu-bar icon opens it. If you move the repository folder, turn
+  the switch on again. On macOS the switch writes
+  `~/Library/LaunchAgents/com.cloud-backup.desktop.plist`; delete that file to remove the entry by
+  hand. macOS can tell you that a background item was added.
 - To run a program or script, use the file manager.
 
 ---

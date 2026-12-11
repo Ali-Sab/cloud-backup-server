@@ -275,6 +275,13 @@ const doneSummary = (extra) => ({
 const folderCard = (name) => [...document.querySelectorAll('#dashboard .folder-card')]
   .find((c) => text(c).includes(name));
 
+// The status words sit beside the folder name.
+const expectStatus = (name, words, tone) => {
+  const span = folderCard(name).querySelector('.folder-card-name-row span.folder-status');
+  expect(span).toBeTruthy();
+  expect([text(span), span.dataset.tone]).toEqual([words, tone]);
+};
+
 const btnIn = (scope, label) => [...scope.querySelectorAll('button')]
   .find((b) => text(b).includes(label));
 
@@ -1449,6 +1456,67 @@ describe('settings', () => {
     expect($('#theme-dark-btn').classList.contains('active')).toBe(true);
     expect($('#theme-light-btn').classList.contains('active')).toBe(false);
   });
+
+  const START_LABEL = 'Start Cloud Backup when I sign in to this computer';
+  const START_HINT = 'Starts hidden; open it from its icon. Backups run by themselves only if auto-backup is on';
+  const startToggle = () => $('#start-at-login-toggle');
+  const supported = (startAtLogin) => ({ ...SIGNED, startAtLoginSupported: true, startAtLogin });
+
+  test.each([
+    ['unsupported', { startAtLoginSupported: false, startAtLogin: false }],
+    ['not reported', {}],
+  ])('the start-at-login switch is absent when it is %s', async (_label, state) => {
+    await openSettings({ ...SIGNED, ...state });
+    expect($('#auto-backup-toggle')).toBeTruthy();
+    expect(startToggle()).toBeNull();
+    expect(settingsText()).not.toContain(START_LABEL);
+  });
+
+  test('the start-at-login switch is in Backups with its words and an accessible name', async () => {
+    await openSettings(supported(false));
+    const toggle = startToggle();
+    expect(toggle).toBeTruthy();
+    expect(toggle.type).toBe('checkbox');
+    const section = toggle.closest('.settings-section');
+    expect(text(section.querySelector('.settings-section-title'))).toBe('Backups');
+    const row = toggle.closest('.settings-row');
+    expect(text(row)).toContain(START_LABEL);
+    expect(text(row.querySelector('.settings-row-hint'))).toBe(START_HINT);
+    const named = toggle.closest('[aria-label]');
+    expect(named && row.contains(named)).toBe(true);
+    expect(toggle.checked).toBe(false);
+  });
+
+  test('the start-at-login switch shows what the state says', async () => {
+    await openSettings(supported(true));
+    expect(startToggle().checked).toBe(true);
+  });
+
+  test('changing the start-at-login switch writes only startAtLogin', async () => {
+    const env = await openSettings(supported(false));
+    env.bridge.setSettings.mockClear();
+    await click(startToggle());
+    expect(env.bridge.setSettings.mock.calls).toEqual([[{ startAtLogin: true }]]);
+    await click(startToggle());
+    expect(env.bridge.setSettings.mock.calls[1]).toEqual([{ startAtLogin: false }]);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test('a failed start-at-login write shows the toast and restores the last saved value', async () => {
+    const env = await openSettings(supported(false));
+    env.bridge.setSettings.mockResolvedValue(fail('login_item_failed'));
+    await click(startToggle());
+    expect(env.toast.mock.calls).toContainEqual(['Could not save the setting.', 'error']);
+    expect(startToggle().checked).toBe(false);
+
+    env.bridge.setSettings.mockResolvedValue(ok());
+    await click(startToggle());
+    expect(startToggle().checked).toBe(true);
+    env.bridge.setSettings.mockRejectedValue(new Error('ipc down'));
+    await click(startToggle());
+    expect(startToggle().checked).toBe(true);
+  });
+
 });
 
 // icons.js can be missing at boot. The renderer must then fall back to text
@@ -1596,26 +1664,7 @@ describe('U7: the page files', () => {
 
   test('S8-STYLE-2: the folder picker reads only the bridge envelope', () => {
     expect(sourceOf('dashboard.js')).not.toMatch(/typeof picked === 'string'/);
-  });
-});
-
-describe('folderHealthStatus with missing items', () => {
-  const health = (lastBackupAt, missingCount) =>
-    require('../src/renderer/dashboard').folderHealthStatus(lastBackupAt, missingCount);
-  const HOUR = 60 * 60 * 1000;
-
-  test('a recent backup with missing items is amber, not green', () => {
-    expect(health(Date.now() - HOUR, 2)).toBe('amber');
-  });
-
-  test('no backup with missing items is red', () => {
-    expect(health(null, 2)).toBe('red');
-  });
-
-  test('a recent backup with nothing missing is green', () => {
-    expect(health(Date.now() - HOUR, 0)).toBe('green');
-  });
-});
+  });});
 
 describe('dashboard on the engine', () => {
   test('D1: linked and unlinked cards show the path, the link text and actions', async () => {
@@ -1677,28 +1726,26 @@ describe('dashboard on the engine', () => {
     expect(copyBtn.disabled).toBe(true);
   });
 
-  test('D2: missing items turn the dot amber and show the attention control', async () => {
-    const env = await signedInHome(
-      [folder(1, 'Docs', { missing_count: 2, last_backup_at: Date.now() - 60000 })],
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  // A done or error record reloads the list 500 ms later. Wait for it, so that it cannot
+  // redraw the page of the next test.
+  const reloadDone = () => new Promise((resolve) => setTimeout(resolve, 550));
+
+  test('D2: missing items keep the status word and show the attention control', async () => {
+    await signedInHome(
+      [folder(1, 'Docs', {
+        missing_count: 2, last_backup_at: Date.now() - 60000, last_checked_at: Date.now() - 60000,
+      })],
       { 1: '/home/u/Docs' },
     );
-    const card = folderCard('Docs');
-    const control = card.querySelector('.folder-attention');
+    const cardEl = folderCard('Docs');
+    const control = cardEl.querySelector('.folder-attention');
     expect(control).toBeTruthy();
-    expect(text(control)).toBe('2 items missing on this PC');
+    expect(text(control)).toBe('2 items not on this computer');
     expect(control.title).toContain('still on the server');
-    const dot = card.querySelector('.folder-health-dot');
-    expect(dot.classList.contains('health-green')).toBe(false);
-    expect(dot.title).toBe('2 items missing on this PC');
-    // The freshness bar follows the backup age only, not the missing state.
-    const fill = card.querySelector('.folder-freshness-fill');
-    expect(fill.classList.contains('health-green')).toBe(true);
-    expect(fill.classList.contains('health-amber')).toBe(false);
-    // The bar names its age word while the dot names the missing state.
-    const bar = card.querySelector('.folder-freshness-bar');
-    expect(bar.getAttribute('role')).toBe('img');
-    expect(bar.getAttribute('aria-label')).toBe('Backed up recently');
-    expect(bar.title).toBe('Backed up recently');
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(text($('#dashboard-overall'))).toBe('All folders up to date');
 
     await click(control);
     expect(isHidden('file-browser')).toBe(false);
@@ -1706,9 +1753,7 @@ describe('dashboard on the engine', () => {
 
   test('D2b: one missing item uses the singular wording', async () => {
     await signedInHome([folder(1, 'Docs', { missing_count: 1 })], { 1: '/home/u/Docs' });
-    const card = folderCard('Docs');
-    expect(text(card.querySelector('.folder-attention'))).toBe('1 item missing on this PC');
-    expect(card.querySelector('.folder-health-dot').title).toBe('1 item missing on this PC');
+    expect(text(folderCard('Docs').querySelector('.folder-attention'))).toBe('1 item not on this computer');
   });
 
   test('D2c: nothing missing shows no attention control', async () => {
@@ -1716,34 +1761,74 @@ describe('dashboard on the engine', () => {
     expect(folderCard('Docs').querySelector('.folder-attention')).toBeNull();
   });
 
-  test('D12: the freshness bar words each age state through the shared mapping', async () => {
-    await signedInHome([
-      folder(1, 'Fresh', { last_backup_at: Date.now() - 60000 }),
-      folder(2, 'Aged', { last_backup_at: Date.now() - 3 * 24 * 60 * 60 * 1000 }),
-      folder(3, 'Never'),
-    ], { 1: '/u/Fresh', 2: '/u/Aged', 3: '/u/Never' });
+  const fourFolders = () => [
+    folder(1, 'Checked', {
+      last_checked_at: Date.now() - HOUR, last_backup_at: Date.now() - 40 * DAY,
+    }),
+    folder(2, 'Uploaded', { last_checked_at: null, last_backup_at: Date.now() - 2 * HOUR }),
+    folder(3, 'Aged', { last_checked_at: null, last_backup_at: Date.now() - 10 * DAY }),
+    folder(4, 'Never', { last_checked_at: null }),
+  ];
+  const fourLinks = { 1: '/u/Checked', 2: '/u/Uploaded', 3: '/u/Aged', 4: '/u/Never' };
 
-    for (const [name, word, fillClass] of [
-      ['Fresh', 'Backed up recently', 'health-green'],
-      ['Aged', 'Backup is more than 24 hours old', 'health-amber'],
-      ['Never', 'Never backed up', 'health-red'],
-    ]) {
-      const cardEl = folderCard(name);
-      const bar = cardEl.querySelector('.folder-freshness-bar');
-      expect(bar.getAttribute('role')).toBe('img');
-      expect(bar.getAttribute('aria-label')).toBe(word);
-      expect(bar.title).toBe(word);
-      expect(bar.querySelector('.folder-freshness-fill').classList.contains(fillClass)).toBe(true);
-      // The dot's age branch uses the same mapping (no missing items here).
-      expect(cardEl.querySelector('.folder-health-dot').title).toBe(word);
-    }
-
-    // Never-backed-up paints no fill at all.
-    const neverFill = folderCard('Never').querySelector('.folder-freshness-fill');
-    expect(neverFill.style.width).toBe('0%');
+  test('D12: each card says its state in words beside the name, with no dot or bar', async () => {
+    await signedInHome(fourFolders(), fourLinks);
+    expectStatus('Checked', 'Up to date', 'ok');
+    expectStatus('Uploaded', 'Last upload 2 hours ago', 'info');
+    expectStatus('Aged', 'Last upload 10 days ago', 'warn');
+    expectStatus('Never', 'Nothing backed up yet', 'warn');
+    expect($('#dashboard .folder-health-dot')).toBeNull();
+    expect($('#dashboard .folder-freshness-bar')).toBeNull();
+    expect(text($('#dashboard-overall'))).toBe('2 folders need attention');
   });
 
-  test('D12b: without FolderStateText the bar renders unnamed and nothing throws', async () => {
+  test('D12a: the stats say Checked or Last upload only when the status does not', async () => {
+    await signedInHome([
+      ...fourFolders(),
+      folder(5, 'Stale', { last_checked_at: Date.now() - 9 * DAY, last_backup_at: Date.now() - 2 * DAY }),
+    ], { ...fourLinks, 5: '/u/Stale' });
+    const stats = (id) => text($('#folder-stats-' + id));
+    expectStatus('Checked', 'Up to date', 'ok');
+    expect(stats(1)).toContain('Checked 1h ago');
+    expect(stats(1)).not.toContain('Last upload');
+    // The status already says the last upload.
+    for (const id of [2, 3]) {
+      expect(stats(id)).not.toMatch(/Last upload|Checked|ago/);
+      expect($('#folder-stats-' + id + ' .folder-last')).toBeNull();
+    }
+    expect(stats(4)).not.toMatch(/Checked|ago/);
+    // The status says the upload, so the stats still add the older check.
+    expectStatus('Stale', 'Last upload 2 days ago', 'info');
+    expect(stats(5)).toContain('Checked 9d ago');
+    expect(text($('#dashboard'))).not.toContain('Last successful backup');
+  });
+
+  test('D12a2: a failed folder keeps its last upload, and a done run drops the repeat', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { last_backup_at: Date.now() - 2 * HOUR })], { 1: '/home/u/Docs' },
+    );
+    const last = () => $('#folder-stats-1').querySelectorAll('.folder-last');
+    expect(last()).toHaveLength(0);
+    for (let i = 0; i < 2; i++) {
+      env.schedulerState({ folderId: 1, state: 'error' });
+      expect(last()).toHaveLength(1);
+      expect(text(last()[0])).toContain('Last upload 2h ago');
+    }
+    env.schedulerState({ folderId: 1, state: 'idle' });
+    expect(last()).toHaveLength(0);
+    await reloadDone();
+  });
+
+  test('D12a3: a Checked status is not repeated in the stats', async () => {
+    await signedInHome(
+      [folder(1, 'Docs', { last_checked_at: Date.now() - HOUR })], {},
+    );
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    expect(text($('#folder-stats-1'))).not.toContain('Checked');
+    expect(text($('#dashboard-overall'))).toBe('No folder needs attention');
+  });
+
+  test('D12b: without FolderStateText the cards render with no status words and nothing throws', async () => {
     const env = load({ signedIn: true, account: 'jane.doe' });
     env.routes['GET /backup/api/folders'] = () => http(200, {
       folders: [folder(1, 'Docs', { last_backup_at: Date.now() - 60000 })],
@@ -1753,23 +1838,85 @@ describe('dashboard on the engine', () => {
     await check();
 
     const cardEl = folderCard('Docs');
-    const bar = cardEl.querySelector('.folder-freshness-bar');
-    expect(bar.getAttribute('role')).toBeNull();
-    expect(bar.getAttribute('aria-label')).toBeNull();
-    expect(bar.getAttribute('title')).toBeNull();
-    expect(cardEl.querySelector('.folder-health-dot').hasAttribute('title')).toBe(false);
-    // The stats row's wording is local, so it survives the degradation.
-    expect(text(cardEl)).toContain('Last successful backup');
+    expect(text(cardEl)).toContain('Last upload');
+    const span = cardEl.querySelector('.folder-status');
+    expect(span ? text(span) : '').toBe('');
+    expect(() => env.schedulerState({ folderId: 1, state: 'paused' })).not.toThrow();
+    await settle();
+  });
 
-    // A live record paints a title; clearing it must remove the attribute,
-    // not leave the live word behind.
-    env.schedulerState({ folderId: 1, state: 'paused' });
+  test('D12c: with auto-backup off no folder says Up to date, and the overall line says why', async () => {
+    await signedInHome(
+      [folder(1, 'Docs', { last_checked_at: Date.now() - HOUR })], { 1: '/home/u/Docs' },
+      { autoBackup: false },
+    );
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    expect(text($('#dashboard-overall'))).toBe('Automatic backup is off');
+    expect(text($('#dashboard'))).not.toMatch(/up to date/i);
+  });
+
+  test('D12e: a folder that is not linked here never says Up to date', async () => {
+    await signedInHome([
+      folder(1, 'Docs', { last_checked_at: Date.now() - HOUR }),
+      folder(2, 'Elsewhere', { last_checked_at: Date.now() - HOUR }),
+    ], { 1: '/home/u/Docs' });
+    expectStatus('Docs', 'Up to date', 'ok');
+    expectStatus('Elsewhere', 'Checked 1 hour ago', 'info');
+    expect(text($('#dashboard-overall'))).toBe('No folder needs attention');
+  });
+
+  test.each([
+    ['an error answer', (env) => { env.routes['GET /backup/api/folders'] = () => http(500, { error: 'x' }); }],
+    ['unreadable links', (env) => { env.bridge.getFolderLinks.mockResolvedValue(fail('internal_error')); }],
+  ])('D12f: %s hides the overall line and forgets the old folders', async (_label, breakList) => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { last_checked_at: Date.now() - HOUR })], { 1: '/home/u/Docs' },
+    );
+    expect(text($('#dashboard-overall'))).toBe('All folders up to date');
+    const line = $('#dashboard-overall');
+    breakList(env);
+    // A finished run reloads the list in place, on the dashboard that already has a line.
+    env.schedulerState({ folderId: 1, state: 'done' });
+    await reloadDone();
     await settle();
-    const dot = cardEl.querySelector('.folder-health-dot');
-    expect(dot.getAttribute('title')).toBeTruthy();
-    env.schedulerState({ folderId: 1, state: 'idle' });
+    expect(text($('#folder-list'))).toContain('Could not load folders');
+    expect(line.classList.contains('hidden')).toBe(true);
+    expect(text(line)).toBe('');
+    // A later record must not bring the old words back.
+    env.schedulerState({ folderId: 1, state: 'done' });
+    expect(line.classList.contains('hidden')).toBe(true);
+    expect(text(line)).toBe('');
+    await reloadDone();
+  });
+
+  test('D12d: a recent upload with no clean check is never shown as up to date', async () => {
+    await signedInHome(
+      [folder(1, 'Docs', { last_checked_at: null, last_backup_at: Date.now() - 60000 })],
+      { 1: '/home/u/Docs' },
+    );
+    expectStatus('Docs', 'Last upload 1 minute ago', 'info');
+    expect(text($('#dashboard-overall'))).toBe('No folder needs attention');
+    expect(text($('#dashboard'))).not.toMatch(/up to date|Checked/i);
+  });
+
+  test('D3b2: a manual backup with file errors says Backup failed', async () => {
+    const env = await signedInHome(
+      [folder(1, 'Docs', { last_checked_at: Date.now() - HOUR })], { 1: '/home/u/Docs' },
+    );
+    expectStatus('Docs', 'Up to date', 'ok');
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary({
+      errors: [{ path: 'a.txt', code: 'upload_507' }],
+    })));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
     await settle();
-    expect(dot.hasAttribute('title')).toBe(false);
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(text($('#dashboard-overall'))).toBe('1 folder needs attention');
+
+    env.bridge.backupFolder.mockResolvedValue(ok(doneSummary()));
+    await click(btnIn(folderCard('Docs'), 'Backup'));
+    await settle();
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(text($('#dashboard-overall'))).toBe('All folders up to date');
   });
 
   test('D3: Backup calls backupFolder(id) and toasts the engine summary', async () => {
@@ -1897,7 +2044,7 @@ describe('dashboard on the engine', () => {
     expect(toasts(env)).toContain('Folder moved to the server bin.');
   });
 
-  test('D8: the summary strip sums total_bytes and file_count and uses the newest backup', async () => {
+  test('D8: the summary strip sums total_bytes and file_count and shows the overall line', async () => {
     await signedInHome([
       folder(1, 'Alpha', {
         total_bytes: 1000, file_count: 2, last_backup_at: Date.now() - 2 * 60 * 60 * 1000,
@@ -1909,8 +2056,9 @@ describe('dashboard on the engine', () => {
     const summary = text($('#dashboard-summary'));
     expect(summary).toContain('3.0 KB');
     expect(summary).toContain('5');
-    expect(summary).not.toContain('Never');
-    expect(summary).toMatch(/ago/);
+    expect(summary).not.toContain('Last backup');
+    expect($('#summary-last-backup-val')).toBeNull();
+    expect(text($('#dashboard-overall'))).toBe('No folder needs attention');
   });
 
   test('D9: a folder name with markup is text and creates no element', async () => {
@@ -1987,9 +2135,11 @@ describe('dashboard on the engine', () => {
     expect(env.bridge.unlinkFolder).toHaveBeenCalledWith(1);
   });
 
-  test('D11: the Last backup stat is relative first and toggles to the one absolute format', async () => {
+  test('D11: the Last upload time is relative first and toggles to the one absolute format', async () => {
     const last = Date.now() - 2 * 60 * 60 * 1000; // 2h ago, stable across the test
-    await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    const env = await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    // The stats show the time only when the status says something else.
+    env.schedulerState({ folderId: 1, state: 'error' });
     const btn = folderCard('Docs').querySelector('.rel-time-btn');
     expect(btn).toBeTruthy();
     expect(text(btn)).toBe('2h ago');
@@ -1997,24 +2147,43 @@ describe('dashboard on the engine', () => {
     expect(text(btn)).toBe(dateFormat.formatDateTime(last));
     await click(btn);
     expect(text(btn)).toBe('2h ago');
+    // A repaint of the card keeps the absolute date that the user chose.
+    await click(btn);
+    env.schedulerState({ folderId: 1, state: 'error' });
+    expect(text(folderCard('Docs').querySelector('.folder-last'))).toContain(dateFormat.formatDateTime(last));
+    await reloadDone();
   });
 
-  test('D11b: a Last backup older than 30 days is a plain span, not a toggle', async () => {
+  test('D11a: the Checked time toggles in the same way', async () => {
+    const checked = Date.now() - 3 * 60 * 60 * 1000;
+    await signedInHome([folder(1, 'Docs', {
+      last_checked_at: checked, last_backup_at: Date.now() - 90 * 24 * 60 * 60 * 1000,
+    })], { 1: '/home/u/Docs' });
+    const btn = folderCard('Docs').querySelector('.rel-time-btn');
+    expect(text(btn)).toBe('3h ago');
+    await click(btn);
+    expect(text(btn)).toBe(dateFormat.formatDateTime(checked));
+  });
+
+  test('D11b: a card time older than 30 days is a plain span, not a toggle', async () => {
     const last = Date.now() - 45 * 24 * 60 * 60 * 1000;
-    await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    const env = await signedInHome([folder(1, 'Docs', { last_backup_at: last })], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state: 'error' });
     const cardEl = folderCard('Docs');
     expect(cardEl.querySelector('.rel-time-btn')).toBeNull();
     const shown = cardEl.querySelector('.rel-time');
     expect(shown).toBeTruthy();
     expect(text(shown)).toBe(dateFormat.formatDateTime(last));
     expect(shown.getAttribute('title')).toBeNull();
+    await reloadDone();
   });
 });
 
 describe('dashboard live state', () => {
   const { formatClock } = require('../src/renderer/folder-state-text');
   const liveLine = (name) => folderCard(name).querySelector('.folder-live-line');
-  const healthDot = (name) => folderCard(name).querySelector('.folder-health-dot');
+  const overall = () => text($('#dashboard-overall'));
+  const checkedFolder = () => folder(1, 'Docs', { last_checked_at: recent() });
   const recent = () => Date.now() - 60000;
   const emptySnapshot = (states = {}) => ok({
     started: true, held: false, enabled: true, running: [], queued: [], linked: [1], states,
@@ -2026,12 +2195,18 @@ describe('dashboard live state', () => {
     await new Promise((resolve) => setTimeout(resolve, 550));
   });
 
-  test('a queued record shows the waiting line', async () => {
+  const hasNoLine = (name) => {
+    expect(text(liveLine(name))).toBe('');
+    expect(liveLine(name).classList.contains('hidden')).toBe(true);
+  };
+
+  test('a queued record says Waiting to back up once, on the card', async () => {
     const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
     env.schedulerState({ folderId: 1, state: 'queued' });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
-    expect(liveLine('Docs').classList.contains('hidden')).toBe(false);
+    expectStatus('Docs', 'Waiting to back up', 'busy');
+    hasNoLine('Docs');
+    expect(text(folderCard('Docs')).match(/Waiting to back up/g)).toHaveLength(1);
   });
 
   test('a running record plus progress shows the real counts', async () => {
@@ -2039,7 +2214,7 @@ describe('dashboard live state', () => {
     env.schedulerState({ folderId: 1, state: 'running' });
     emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+    expect(text(liveLine('Docs'))).toBe('3 / 12 uploaded');
 
     emitProgress(env, { folderId: 1, phase: 'hashing', done: 3, total: 12 });
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -2054,38 +2229,63 @@ describe('dashboard live state', () => {
     expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
   });
 
-  test('an error record shows its retry time and a red dot; a later done restores both', async () => {
-    const env = await signedInHome(
-      [folder(1, 'Docs', { last_backup_at: recent() })], { 1: '/home/u/Docs' },
-    );
-    expect(healthDot('Docs').classList.contains('health-green')).toBe(true);
+  test('an error record shows its retry time and the failed words; a later done restores both', async () => {
+    const env = await signedInHome([checkedFolder()], { 1: '/home/u/Docs' });
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(overall()).toBe('All folders up to date');
     const retryAt = Date.now() + 30000;
 
     env.schedulerState({ folderId: 1, state: 'error', retryAt });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Backup failed · retrying at ' + formatClock(retryAt));
-    expect(healthDot('Docs').classList.contains('health-red')).toBe(true);
+    expect(text(liveLine('Docs'))).toBe('Retrying at ' + formatClock(retryAt));
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(overall()).toBe('1 folder needs attention');
 
     env.schedulerState({ folderId: 1, state: 'done' });
     await settle();
     expect(text(liveLine('Docs'))).toBe('');
-    expect(healthDot('Docs').classList.contains('health-green')).toBe(true);
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(overall()).toBe('All folders up to date');
   });
 
-  test('a paused signed-out record shows its line and an amber dot', async () => {
-    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+  test.each([
+    ['queued', 'Waiting to back up'], ['running', 'Backing up'],
+  ])('a %s record is busy on the card and above', async (state, words) => {
+    const env = await signedInHome([checkedFolder()], { 1: '/home/u/Docs' });
+    env.schedulerState({ folderId: 1, state });
+    await settle();
+    expectStatus('Docs', words, 'busy');
+    hasNoLine('Docs');
+    expect(overall()).toBe('Backing up…');
+  });
+
+  test('a paused signed-out record shows its line and the paused words', async () => {
+    const env = await signedInHome([checkedFolder()], { 1: '/home/u/Docs' });
     env.schedulerState({ folderId: 1, state: 'paused', reason: 'signed_out' });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Paused · signed out');
-    expect(healthDot('Docs').classList.contains('health-amber')).toBe(true);
+    expect(text(liveLine('Docs'))).toBe('Signed out');
+    expectStatus('Docs', 'Backup paused', 'warn');
+    expect(overall()).toBe('1 folder needs attention');
   });
 
-  test('a watch_failed record shows its line and a red dot', async () => {
-    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+  test('a watch_failed record shows its line and the failed words', async () => {
+    const env = await signedInHome([checkedFolder()], { 1: '/home/u/Docs' });
     env.schedulerState({ folderId: 1, state: 'watch_failed' });
     await settle();
     expect(text(liveLine('Docs'))).toBe('Watching this folder failed · retrying');
-    expect(healthDot('Docs').classList.contains('health-red')).toBe(true);
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(overall()).toBe('1 folder needs attention');
+  });
+
+  test('show() takes the status words from the snapshot too', async () => {
+    const env = await signedInHome([checkedFolder()], { 1: '/home/u/Docs' });
+    env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot({
+      1: { folderId: 1, state: 'error' },
+    }));
+    await window.Dashboard.show();
+    await settle();
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(overall()).toBe('1 folder needs attention');
   });
 
   test('a fresh running record drops the previous progress counts', async () => {
@@ -2093,12 +2293,12 @@ describe('dashboard live state', () => {
     env.schedulerState({ folderId: 1, state: 'running' });
     emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+    expect(text(liveLine('Docs'))).toBe('3 / 12 uploaded');
 
     // The same state again starts a new run: the old counts are meaningless.
     env.schedulerState({ folderId: 1, state: 'running' });
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Backing up');
+    hasNoLine('Docs');
   });
 
   test('a burst of progress events coalesces into the last one', async () => {
@@ -2108,28 +2308,28 @@ describe('dashboard live state', () => {
     emitProgress(env, { folderId: 1, phase: 'uploading', done: 2, total: 12 });
     emitProgress(env, { folderId: 1, phase: 'uploading', done: 3, total: 12 });
     await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(text(liveLine('Docs'))).toBe('Backing up · 3 / 12 uploaded');
+    expect(text(liveLine('Docs'))).toBe('3 / 12 uploaded');
   });
 
   test('show() fills from the snapshot and skips a non-integer key', async () => {
     const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
     env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot({
-      1: { folderId: 1, state: 'queued' },
-      bad: { folderId: 'bad', state: 'queued' },
+      1: { folderId: 1, state: 'paused', reason: 'signed_out' },
+      bad: { folderId: 'bad', state: 'paused', reason: 'signed_out' },
     }));
     await window.Dashboard.show();
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
+    expect(text(liveLine('Docs'))).toBe('Signed out');
   });
 
-  test('a queued line from an old snapshot clears when the snapshot stops listing it', async () => {
+  test('a line from an old snapshot clears when the snapshot stops listing it', async () => {
     const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
     env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot({
-      1: { folderId: 1, state: 'queued' },
+      1: { folderId: 1, state: 'paused', reason: 'signed_out' },
     }));
     await window.Dashboard.show();
     await settle();
-    expect(text(liveLine('Docs'))).toBe('Waiting to back up');
+    expect(text(liveLine('Docs'))).toBe('Signed out');
 
     env.bridge.getSchedulerState.mockResolvedValue(emptySnapshot());
     await window.Dashboard.show();
@@ -2179,6 +2379,342 @@ describe('dashboard live state', () => {
     expect(text(liveLine('Docs'))).toBe('');
     expect(liveLine('Docs').classList.contains('hidden')).toBe(true);
     expect(text(btn)).toBe('Backing up…');
+  });
+});
+
+describe('dashboard memory of manual backups', () => {
+  const overallLine = () => $('#dashboard-overall');
+  const overall = () => text(overallLine());
+  const HOUR = 60 * 60 * 1000;
+  const checked = (id, name, extra) => folder(id, name, {
+    last_checked_at: Date.now() - HOUR, last_backup_at: Date.now() - HOUR, ...extra,
+  });
+  // The main process holds the marks of runs that were not clean, so the bridge
+  // here goes through the real IPC handler and scheduler. A test sets `env.run`,
+  // the result that the engine gives, in the shape the page receives.
+  const home = async (folders, links) => {
+    const env = await signedInHome(folders, links);
+    const { createScheduler } = require('../src/main/scheduler');
+    const { CHANNELS, createHandlers, registerIpc } = require('../src/main/ipc');
+    const { AppError } = require('../src/main/errors');
+    env.main = createScheduler({
+      // The main process keeps a mark only for a linked folder.
+      getConfig: () => ({
+        folders: Object.fromEntries(Object.entries(links).map(([id, localPath]) => [id, { localPath }])),
+      }),
+      getToken: () => null,
+      backupFolder: async () => ({}),
+    });
+    env.run = jest.fn(async () => ok(doneSummary()));
+    const engine = {
+      backupFolder: async (id) => {
+        const r = await env.run(id);
+        if (!r.ok) throw new AppError(r.error.code);
+        return r.data;
+      },
+    };
+    const registered = new Map();
+    registerIpc({
+      ipcMain: { handle: (channel, fn) => registered.set(channel, fn) },
+      handlers: createHandlers({ engine, trackRun: env.main.trackRun }),
+      isTrustedSender: () => true,
+    });
+    env.bridge.backupFolder = jest.fn((id) => registered.get(CHANNELS.backupFolder)({}, id));
+    env.bridge.getSchedulerState = jest.fn(async () => ok(env.main.snapshot()));
+    return env;
+  };
+  const docsOnly = () => home([checked(1, 'Docs')], { 1: '/home/u/Docs' });
+  // A done or error record, and a run from the folder view, reload the list 500 ms later.
+  const reloadDone = () => new Promise((resolve) => setTimeout(resolve, 550));
+
+  afterEach(reloadDone);
+
+  const backUpCard = (name) => click(btnIn(folderCard(name), 'Backup'));
+  const openView = (name) => click(btnIn(folderCard(name), 'Open'));
+  const goHome = () => click($('#logo-btn'));
+  const leaveAndReturn = async (name = 'Docs') => {
+    await openView(name);
+    expect(isHidden('dashboard')).toBe(true);
+    await goHome();
+    expect(isHidden('dashboard')).toBe(false);
+  };
+
+  const expectFailed = () => {
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(overall()).toBe('1 folder needs attention');
+    expect(overallLine().dataset.tone).toBe('bad');
+    expect(text($('#dashboard'))).not.toMatch(/up to date/i);
+  };
+  const expectUpToDate = () => {
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(overall()).toBe('All folders up to date');
+  };
+  const expectBusy = () => {
+    expectStatus('Docs', 'Backing up', 'busy');
+    expect(overall()).toBe('Backing up…');
+    expect(text($('#dashboard'))).not.toMatch(/up to date/i);
+  };
+
+  const answers = (value) => async () => value;
+  const FAILURES = [
+    ['an unavailable answer', answers(fail('unavailable'))],
+    ['a server_unavailable answer', answers(fail('server_unavailable'))],
+    ['an auth_unavailable answer', answers(fail('auth_unavailable'))],
+    ['an internal error', answers(fail('internal_error'))],
+    ['a rejected call', async () => { throw new Error('ipc down'); }],
+    ['the state unavailable', answers(ok(doneSummary({ state: 'unavailable' })))],
+    ['the state server_unavailable', answers(ok(doneSummary({ state: 'server_unavailable' })))],
+    ['the state auth_unavailable', answers(ok(doneSummary({ state: 'auth_unavailable' })))],
+    ['a done run with a file error', answers(ok(doneSummary({ errors: [{ path: 'a', code: 'upload_507' }] })))],
+  ];
+
+  test.each(FAILURES)('a dashboard backup with %s stays failed after leaving and returning', async (_label, run) => {
+    const env = await docsOnly();
+    expectUpToDate();
+    env.run.mockImplementation(run);
+    await backUpCard('Docs');
+    expectFailed();
+    await leaveAndReturn();
+    expectFailed();
+    await leaveAndReturn();
+    expectFailed();
+  });
+
+  test.each(FAILURES)('a folder view backup with %s is failed on the dashboard', async (_label, run) => {
+    const env = await docsOnly();
+    env.run.mockImplementation(run);
+    await openView('Docs');
+    await click($('#backup-now-btn'));
+    await goHome();
+    expectFailed();
+    await leaveAndReturn();
+    expectFailed();
+  });
+
+  test.each([
+    ['the dashboard', async () => backUpCard('Docs')],
+    ['the folder view', async () => {
+      await openView('Docs');
+      await click($('#backup-now-btn'));
+      await goHome();
+    }],
+  ])('a later good backup from %s clears the failure for good', async (_label, goodRun) => {
+    const env = await docsOnly();
+    env.run.mockResolvedValueOnce(fail('server_unavailable'));
+    await backUpCard('Docs');
+    expectFailed();
+    await goodRun();
+    expectUpToDate();
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  test.each([
+    ['a not_linked answer', fail('not_linked')],
+    ['the state not_linked', ok(doneSummary({ state: 'not_linked' }))],
+  ])('%s says nothing about the folder', async (_label, result) => {
+    const env = await docsOnly();
+    env.run.mockResolvedValue(result);
+    await backUpCard('Docs');
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  test('a good backup of another folder does not clear the failure', async () => {
+    const env = await home(
+      [checked(1, 'Docs'), checked(2, 'Photos')], { 1: '/home/u/Docs', 2: '/home/u/Photos' },
+    );
+    env.run.mockResolvedValueOnce(fail('unavailable'));
+    await backUpCard('Docs');
+    await backUpCard('Photos');
+    await leaveAndReturn('Photos');
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expectStatus('Photos', 'Up to date', 'ok');
+    expect(overall()).toBe('1 folder needs attention');
+  });
+
+  async function failedDocs() {
+    const env = await docsOnly();
+    env.run.mockResolvedValueOnce(fail('server_unavailable'));
+    await backUpCard('Docs');
+    expectFailed();
+    return env;
+  }
+  const snapshot = (record, mark) => ok({
+    started: true, held: false, enabled: true, running: [], queued: [], linked: [1],
+    states: record ? { 1: record } : {}, unclean: mark ? { 1: mark } : {},
+  });
+
+  test.each([
+    ['no record', null],
+    ['an older done record', { folderId: 1, state: 'done', at: 1 }],
+    ['a newer done record', { folderId: 1, state: 'done', at: 4102444800000 }],
+    ['an idle record', { folderId: 1, state: 'idle', at: 1 }],
+  ])('a failed mark in the snapshot with %s says Backup failed, until the mark goes', async (_label, record) => {
+    const env = await docsOnly();
+    env.bridge.getSchedulerState.mockResolvedValue(snapshot(record, { failed: true, at: 2 }));
+    await leaveAndReturn();
+    expectFailed();
+    env.bridge.getSchedulerState.mockResolvedValue(snapshot(record));
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  test('a mark for left-out files is not a failed run', async () => {
+    const env = await docsOnly();
+    env.bridge.getSchedulerState.mockResolvedValue(snapshot(null, { failed: false, at: 2 }));
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  test('a page that starts again reads the failure from the main process', async () => {
+    const env = await failedDocs();
+    // reset() drops all that the page holds, as a reload or a new window does.
+    window.Dashboard.reset();
+    await window.Dashboard.show();
+    await settle();
+    expectFailed();
+    expect(env.run).toHaveBeenCalledTimes(1);
+  });
+
+  test('a call that never reaches the main process says Backup failed on the card', async () => {
+    const env = await docsOnly();
+    env.bridge.backupFolder = jest.fn(async () => { throw new Error('ipc down'); });
+    await backUpCard('Docs');
+    expectFailed();
+  });
+
+  test('a live done record clears the failure; queued and idle records do not', async () => {
+    const env = await failedDocs();
+    env.schedulerState({ folderId: 1, state: 'queued' });
+    expectStatus('Docs', 'Waiting to back up', 'busy');
+    env.schedulerState({ folderId: 1, state: 'idle' });
+    expectFailed();
+    // An automatic run drops the mark before it sends its done record.
+    env.main.trackRun(1)(doneSummary());
+    env.schedulerState({ folderId: 1, state: 'done' });
+    expectUpToDate();
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  test('a running dashboard backup says Backing up, also after leaving and returning', async () => {
+    const env = await docsOnly();
+    const gate = deferred();
+    env.run.mockReturnValue(gate.promise);
+    await backUpCard('Docs');
+    expectBusy();
+    await leaveAndReturn();
+    expectBusy();
+    gate.resolve(fail('server_unavailable'));
+    await settle();
+    expectFailed();
+    await leaveAndReturn();
+    expectFailed();
+  });
+
+  test('a folder view backup is busy on the dashboard and then keeps its failure', async () => {
+    const env = await docsOnly();
+    const gate = deferred();
+    env.run.mockReturnValue(gate.promise);
+    await openView('Docs');
+    await click($('#backup-now-btn'));
+    await goHome();
+    expectBusy();
+    gate.resolve(ok(doneSummary({ state: 'server_unavailable' })));
+    await settle();
+    expectFailed();
+    await reloadDone();
+    expectFailed();
+  });
+
+  test('a good folder view run that ends on the dashboard reloads the folder data', async () => {
+    const env = await home([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    const gate = deferred();
+    env.run.mockReturnValue(gate.promise);
+    await openView('Docs');
+    await click($('#backup-now-btn'));
+    await goHome();
+    expectStatus('Docs', 'Backing up', 'busy');
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [checked(1, 'Docs')] });
+    gate.resolve(ok(doneSummary()));
+    await settle();
+    await reloadDone();
+    await settle();
+    expectUpToDate();
+  });
+
+  test('two runs of one folder stay busy until the last one ends', async () => {
+    const env = await docsOnly();
+    const first = deferred();
+    const second = deferred();
+    env.run.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await backUpCard('Docs');
+    await openView('Docs');
+    await click($('#backup-now-btn'));
+    await goHome();
+    first.resolve(ok(doneSummary()));
+    await settle();
+    expectBusy();
+    second.resolve(fail('unavailable'));
+    await settle();
+    expectFailed();
+  });
+
+  async function signOutAndIn(env) {
+    env.main.stop();
+    env.app.signedIn = false;
+    await check();
+    expectSignInCard();
+    await click($('#sign-in-btn'));
+    await settle();
+    expect(isHidden('dashboard')).toBe(false);
+  }
+
+  test('the sign-in screen forgets the failures of the last account', async () => {
+    const env = await failedDocs();
+    await signOutAndIn(env);
+    expectUpToDate();
+  });
+
+  test('a run that ends after the sign-in screen says nothing about the next account', async () => {
+    const env = await docsOnly();
+    const gate = deferred();
+    env.run.mockReturnValue(gate.promise);
+    await backUpCard('Docs');
+    await signOutAndIn(env);
+    expectUpToDate();
+    gate.resolve(fail('server_unavailable'));
+    await settle();
+    expectUpToDate();
+    await leaveAndReturn();
+    expectUpToDate();
+  });
+
+  const GONE = [
+    ['in the bin', ok(doneSummary({ state: 'folder_in_bin' }))],
+    ['in the bin (error code)', fail('folder_in_bin')],
+    ['deleted (error code)', fail('folder_deleted')],
+  ];
+
+  test.each(GONE)('a folder that is %s leaves the overall line', async (_label, result) => {
+    const env = await home(
+      [checked(1, 'Docs'), folder(2, 'Old')], { 1: '/home/u/Docs', 2: '/home/u/Old' },
+    );
+    expect(overall()).toBe('1 folder needs attention');
+    env.run.mockResolvedValue(result);
+    await backUpCard('Old');
+    expect(overall()).toBe('All folders up to date');
+    env.schedulerState({ folderId: 1, state: 'idle' });
+    expect(overall()).toBe('All folders up to date');
+  });
+
+  test.each(GONE)('with only one folder, %s, there is no overall line', async (_label, result) => {
+    const env = await docsOnly();
+    env.run.mockResolvedValue(result);
+    await backUpCard('Docs');
+    expect(overallLine().classList.contains('hidden')).toBe(true);
+    expect(overall()).toBe('');
   });
 });
 

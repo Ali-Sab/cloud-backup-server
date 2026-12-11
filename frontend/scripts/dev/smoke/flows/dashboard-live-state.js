@@ -17,6 +17,7 @@ const HOLD_DOCS_TEXT = 'Holds a scheduler slot open.\n';
 const HOLD_PROJECTS_TEXT = 'Holds the second scheduler slot open.\n';
 const ERROR_TEXT = 'This upload fails once, so the card shows a retry time.\n';
 const THIRD_TEXT = 'The third folder waits for a free slot.\n';
+const COUNTS = /^\d+ \/ \d+ uploaded$/;
 
 async function setAutoBackup(t, value) {
   await t.eval('window.electronAPI.setSettings({ autoBackup: ' + value + ' })');
@@ -73,6 +74,21 @@ async function waitLineHidden(t, folderId, what, timeoutMs = 30000) {
   }, 'the ' + what, timeoutMs);
 }
 
+/** Polls until the card's status words and tone match. */
+async function waitStatus(t, folderId, words, tone, timeoutMs = 30000) {
+  await t.wait(`(() => {
+    const card = ${t.cardJs(folderId)};
+    const span = card && card.querySelector('.folder-card-name-row .folder-status');
+    return !!span && span.textContent === ${JSON.stringify(words)}
+      && span.dataset.tone === ${JSON.stringify(tone)};
+  })()`, timeoutMs);
+}
+
+async function waitOverall(t, words, timeoutMs = 30000) {
+  await t.wait(`(document.querySelector('#dashboard-overall') || {}).textContent
+    === ${JSON.stringify(words)}`, timeoutMs);
+}
+
 /** Polls the scheduler snapshot until no run is in flight and every `ids`
  *  folder holds a done record. */
 function waitSettled(t, ids, what, timeoutMs = 60000) {
@@ -114,6 +130,8 @@ module.exports = {
     // delay scenarios can prove they hold both slots.
     await waitSettled(t, [docsId, projectsId, thirdId], 'the boot catch-up to settle');
 
+    for (const id of [docsId, projectsId, thirdId]) await waitStatus(t, id, 'Up to date', 'ok');
+
     // (a) Running on both first folders at once, with real engine counts.
     t.writeScenario([
       { match: { route: 'put-file-content', path: 'live-docs.txt' }, action: { type: 'delay', ms: 15000 } },
@@ -121,11 +139,13 @@ module.exports = {
     ]);
     t.writeLocal('live-docs.txt', DOCS_TEXT);
     t.writeSecondLocal('live-projects.txt', PROJECTS_TEXT);
-    await waitLine(t, docsId, (s) => s.startsWith('Backing up'), 'Documents running live line');
-    await waitLine(t, projectsId, (s) => s.startsWith('Backing up'), 'Projects running live line');
-    // The delay holds the upload, so the engine's real counts are on screen.
-    await waitLine(t, docsId, (s) => /^Backing up · \d+ \/ \d+ /.test(s),
-      'Documents running live line with counts');
+    // The delay holds the upload, so the engine's real counts are on screen. The
+    // status words say "Backing up", so the line holds only the counts.
+    await waitLine(t, docsId, (s) => COUNTS.test(s), 'Documents running live line with counts');
+    await waitLine(t, projectsId, (s) => COUNTS.test(s), 'Projects running live line with counts');
+    await waitStatus(t, docsId, 'Backing up', 'busy');
+    await waitStatus(t, projectsId, 'Backing up', 'busy');
+    await waitOverall(t, 'Backing up…');
     await t.shot('running-line');
     await probeTooltip(t, 1, 'Backing up 2 folders');
 
@@ -145,6 +165,7 @@ module.exports = {
       return stats && stats.includes('1 file') ? stats : null;
     }, 'the Projects card to report 1 file', 30000);
     await waitLineHidden(t, docsId, 'Documents live line to hide on done');
+    await waitStatus(t, docsId, 'Up to date', 'ok');
     await probeTooltip(t, 2, 'All folders up to date');
 
     // (c) A deleted local file makes the missing line current after the run.
@@ -156,7 +177,7 @@ module.exports = {
       return folder.missing_count === missingExpected ? folder : null;
     }, 'the server to count ' + missingExpected + ' missing in Documents', 60000);
     const expectedLabel = missingExpected + ' item'
-      + (missingExpected === 1 ? '' : 's') + ' missing on this PC';
+      + (missingExpected === 1 ? '' : 's') + ' not on this computer';
     await t.wait(`(() => {
       const card = ${t.cardJs(docsId)};
       const control = card && card.querySelector('.folder-attention');
@@ -171,12 +192,14 @@ module.exports = {
     ]);
     t.writeLocal('live-hold-docs.txt', HOLD_DOCS_TEXT);
     t.writeSecondLocal('live-hold-projects.txt', HOLD_PROJECTS_TEXT);
-    await waitLine(t, docsId, (s) => s.startsWith('Backing up'), 'Documents holding live line');
-    await waitLine(t, projectsId, (s) => s.startsWith('Backing up'), 'Projects holding live line');
+    await waitLine(t, docsId, (s) => COUNTS.test(s), 'Documents holding live line');
+    await waitLine(t, projectsId, (s) => COUNTS.test(s), 'Projects holding live line');
     // Both slots are provably busy now; the watcher enqueues this folder
     // behind the gate and the scheduler reports it queued.
     t.writeLocalAt('files3', 'live-queued.txt', THIRD_TEXT);
-    await waitLine(t, thirdId, (s) => s === 'Waiting to back up', 'Notebook queued live line');
+    await waitStatus(t, thirdId, 'Waiting to back up', 'busy');
+    // The line would only repeat the status words.
+    await waitLineHidden(t, thirdId, 'Notebook live line to stay hidden while queued');
     await t.shot('queued-line');
     await probeTooltip(t, 3, 'Backing up 2 folders');
     t.clearScenario();
@@ -195,16 +218,31 @@ module.exports = {
         action: { type: 'respond', status: 500, error: 'internal error' } },
     ]);
     t.writeLocal('live-error.txt', ERROR_TEXT);
-    await waitLine(t, docsId, (s) => /^Backup failed · retrying at /.test(s),
+    await waitLine(t, docsId, (s) => /^Retrying at /.test(s),
       'Documents failed live line with a retry time', 60000);
+    await waitStatus(t, docsId, 'Backup failed', 'bad');
+    await waitOverall(t, '1 folder needs attention');
     await t.shot('error-line');
     await probeTooltip(t, 4, 'Last error in files');
     t.clearScenario();
     await waitSettled(t, [docsId], 'Documents to recover on the scheduled retry', 90000);
     await probeTooltip(t, 5, 'All folders up to date');
+    await waitStatus(t, docsId, 'Up to date', 'ok');
+    await waitOverall(t, 'All folders up to date');
 
     // (f) The off setting reads in the tray (Settings stays the only toggle).
     await setAutoBackup(t, false);
     await probeTooltip(t, 6, 'Auto-backup off');
+    // The dashboard reads the setting when it is drawn again.
+    await t.click('#logo-btn');
+    await waitOverall(t, 'Automatic backup is off');
+    // Nothing watches the folders now, so no card says "Up to date".
+    for (const id of [docsId, projectsId, thirdId]) {
+      await t.wait(`(() => {
+        const card = ${t.cardJs(id)};
+        const span = card && card.querySelector('.folder-card-name-row .folder-status');
+        return !!span && /^Checked /.test(span.textContent) && span.dataset.tone === 'info';
+      })()`, 30000);
+    }
   },
 };

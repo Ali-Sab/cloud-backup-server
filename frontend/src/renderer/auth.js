@@ -174,6 +174,8 @@
     }
 
     function showSignIn(app, errorText) {
+      // Every sign-out and server change ends here. Folder ids repeat between accounts.
+      if (window.Dashboard && window.Dashboard.reset) window.Dashboard.reset();
       const nodes = [
         make('h2', 'Sign In'),
         make('p', 'Server: ' + app.serverUrl),

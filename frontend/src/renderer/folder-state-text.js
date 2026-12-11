@@ -53,21 +53,78 @@ function folderLiveLine(record, progress) {
   }
 }
 
-/** Age-only health ('green'|'amber'|'red') -> the word users read for that
- *  state. Shared by the dashboard dot title and the freshness bar label, so
- *  the two can never disagree. Null for anything else, so a caller cannot
- *  render an unknown state. */
-function folderAgeWord(health) {
-  if (health === 'green') return 'Backed up recently';
-  if (health === 'amber') return 'Backup is more than 24 hours old';
-  if (health === 'red') return 'Never backed up';
-  return null;
+const STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function plural(count, word) {
+  return count + ' ' + word + (count === 1 ? '' : 's');
+}
+
+function timeAgo(ms) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return plural(minutes, 'minute') + ' ago';
+  if (minutes < 24 * 60) return plural(Math.floor(minutes / 60), 'hour') + ' ago';
+  return plural(Math.floor(minutes / (24 * 60)), 'day') + ' ago';
+}
+
+/** The part of the live line that the status words do not say; null hides the line. */
+function liveDetail(text, statusText) {
+  if (!text || text === statusText) return null;
+  const said = statusText === 'Backup paused' ? 'Paused' : statusText;
+  if (text === said) return null;
+  if (!text.startsWith(said + ' · ')) return text;
+  const rest = text.slice(said.length + 3);
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+/** The words of one folder card. The live record wins over the server data.
+ *  Only a recent check says 'Up to date': an upload alone does not show that
+ *  every file got through. A folder that is not linked here (path null), or that
+ *  no automatic backup watches, can change unseen, so it only says when it was checked.
+ *  @returns {{text:string, tone:'ok'|'info'|'warn'|'bad'|'busy'}} */
+function folderCardStatus(folder, record, now, autoBackup) {
+  const state = record ? record.state : null;
+  if (state === 'error' || state === 'watch_failed') return { text: 'Backup failed', tone: 'bad' };
+  if (state === 'paused') return { text: 'Backup paused', tone: 'warn' };
+  if (state === 'running') return { text: 'Backing up', tone: 'busy' };
+  if (state === 'queued') return { text: 'Waiting to back up', tone: 'busy' };
+  const checked = folder.last_checked_at;
+  if (checked && now - checked <= STALE_MS) {
+    return folder.path === null || autoBackup === false
+      ? { text: 'Checked ' + timeAgo(now - checked), tone: 'info' }
+      : { text: 'Up to date', tone: 'ok' };
+  }
+  const uploaded = folder.last_backup_at;
+  if (uploaded) {
+    return {
+      text: 'Last upload ' + timeAgo(now - uploaded),
+      tone: now - uploaded > STALE_MS ? 'warn' : 'info',
+    };
+  }
+  return { text: 'Nothing backed up yet', tone: 'warn' };
+}
+
+/** The card statuses -> the line above the folder list.
+ *  @returns {{text:string, tone:'ok'|'info'|'warn'|'bad'|'busy'}} */
+function overallStatus(statuses, autoBackup) {
+  const attention = statuses.filter((s) => s.tone === 'warn' || s.tone === 'bad');
+  if (attention.length > 0) {
+    return {
+      text: plural(attention.length, 'folder') + (attention.length === 1 ? ' needs' : ' need') + ' attention',
+      tone: attention.some((s) => s.tone === 'bad') ? 'bad' : 'warn',
+    };
+  }
+  if (autoBackup === false) return { text: 'Automatic backup is off', tone: 'warn' };
+  if (statuses.some((s) => s.tone === 'busy')) return { text: 'Backing up…', tone: 'busy' };
+  if (statuses.every((s) => s.tone === 'ok')) return { text: 'All folders up to date', tone: 'ok' };
+  return { text: 'No folder needs attention', tone: 'info' };
 }
 
 /** Scheduler snapshot -> tray tooltip. Precedence: running, auto-backup off
  *  (started and disabled), queued, error (most recent), paused, watch failed,
  *  all linked folders done, else the app name. Never claims up to date while
- *  a linked folder has no done record. */
+ *  a linked folder has no done record or its last run was not clean. A failed
+ *  manual run counts as an error. */
 function trayTooltipText(snapshot, nameOf) {
   if (!snapshot || typeof snapshot !== 'object') return 'Cloud Backup';
   const running = Array.isArray(snapshot.running) ? snapshot.running.length : 0;
@@ -80,6 +137,13 @@ function trayTooltipText(snapshot, nameOf) {
   let errorRecord = null;
   let pausedReason = null;
   let watchRecord = null;
+  const unclean = snapshot.unclean || {};
+  for (const key of Object.keys(unclean)) {
+    const mark = unclean[key];
+    if (mark.failed && (!errorRecord || mark.at >= errorRecord.at)) {
+      errorRecord = { folderId: Number(key), at: mark.at };
+    }
+  }
   for (const key of Object.keys(states)) {
     const record = states[key];
     if (!record || typeof record !== 'object') continue;
@@ -101,12 +165,15 @@ function trayTooltipText(snapshot, nameOf) {
     return 'Watching ' + (name || 'a folder') + ' failed · retrying';
   }
   if (linked.length > 0
-    && linked.every((id) => states[id] && states[id].state === 'done')) {
+    && linked.every((id) => states[id] && states[id].state === 'done' && !unclean[id])) {
     return 'All folders up to date';
   }
   return 'Cloud Backup';
 }
 
-const api = { formatClock, progressText, folderLiveLine, trayTooltipText, folderAgeWord };
+const api = {
+  formatClock, progressText, folderLiveLine, trayTooltipText, folderCardStatus, overallStatus,
+  liveDetail,
+};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else window.FolderStateText = api;

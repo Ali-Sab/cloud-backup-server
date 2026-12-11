@@ -5,6 +5,7 @@
 const { EventEmitter } = require('events');
 const { createScheduler, DEFAULTS } = require('../src/main/scheduler');
 const { createTrayStatus } = require('../src/main/tray-status');
+const { createFailureNotifier } = require('../src/main/failure-notifier');
 
 const STATE = 'backup-scheduler-state';
 const CHANGED = 'directory-changed';
@@ -83,6 +84,7 @@ test('DEFAULTS match the contract', () => {
     maxConcurrentFolders: 2,
     retryDelaysMs: [30000, 60000, 120000, 300000],
     watchRetryMs: 300000,
+    recheckMs: 24 * 60 * 60 * 1000,
   });
 });
 
@@ -594,4 +596,378 @@ test('S31: a recovered watch does not clear a running line with idle', async () 
   // record is still the one the renderer holds.
   expect(t.emitted(7, 'idle')).toEqual([]);
   expect(t.scheduler.snapshot().states[7]).toMatchObject({ state: 'watch_failed' });
+});
+
+// ---- The daily check of an unchanged folder ---------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Starts and finishes the boot run of folder 7. */
+async function startAndFinish(t) {
+  t.scheduler.start();
+  await flush();
+  await finishRun(t);
+}
+
+test('R1: a clean run is checked again after recheckMs, and again after that', async () => {
+  const t = setup();
+  await startAndFinish(t);
+  await flush(DAY_MS - 1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(1);
+  await flush(1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  await finishRun(t);
+  await flush(DAY_MS);
+  expect(t.backupFolder).toHaveBeenCalledTimes(3);
+});
+
+test('R2: opts can change recheckMs', async () => {
+  const t = setup({ opts: { recheckMs: 60000 } });
+  await startAndFinish(t);
+  await flush(59999);
+  expect(t.backupFolder).toHaveBeenCalledTimes(1);
+  await flush(1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+});
+
+test('R3: a file change replaces the pending check', async () => {
+  const t = setup();
+  await startAndFinish(t);
+  await flush(DAY_MS / 2);
+  t.watchers[0].listener();
+  await flush(5000);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  await finishRun(t);
+  const secondDoneAt = Date.now();
+
+  // The first check time passes with no run.
+  await flush(DAY_MS - 1 - (Date.now() - secondDoneAt));
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  await flush(1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(3);
+});
+
+test('R4: auto-backup off stops the checks', async () => {
+  const t = setup();
+  await startAndFinish(t);
+  await flush(DAY_MS);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  await finishRun(t);
+
+  t.config.autoBackup = false;
+  t.scheduler.onSettingsSet();
+  await flush(3 * DAY_MS);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+});
+
+test('R5: a removed folder is not checked again', async () => {
+  const t = setup({ folders: { 7: { localPath: '/root/7' }, 8: { localPath: '/root/8' } } });
+  t.scheduler.start();
+  await flush();
+  await finishRun(t);
+  await finishRun(t);
+  delete t.config.folders['7'];
+  t.scheduler.removeFolder(7);
+  await flush(DAY_MS);
+  expect(t.backupFolder.mock.calls.map(([id]) => id)).toEqual([7, 8, 8]);
+});
+
+// ---- Runs that were not clean ----------------------------------------------
+
+const CLEAN = { state: 'done', complete: true, errors: [], skipped: [] };
+const FILE_ERROR = { ...CLEAN, errors: [{ path: 'a', code: 'upload_507' }] };
+const LEFT_OUT = [
+  ['an incomplete scan', { ...CLEAN, complete: false }],
+  ['a name the server cannot hold', { ...CLEAN, skipped: [{ path: 'a\\b', reason: 'unsupported_name' }] }],
+];
+const FAILED_SUMMARIES = [
+  ['a file error', FILE_ERROR],
+  ['unavailable', { state: 'unavailable', complete: false }],
+  ['server_unavailable', { state: 'server_unavailable', complete: false }],
+  ['auth_unavailable', { state: 'auth_unavailable', complete: false }],
+];
+const GONE_STATES = ['not_linked', 'folder_deleted', 'folder_in_bin'];
+
+/** Reports one manual run of folder 7. */
+const manual = (t, summary) => t.scheduler.trackRun(7)(summary);
+const marks = (t) => t.scheduler.snapshot().unclean;
+
+test('U1: a new scheduler has no mark', () => {
+  expect(marks(setup())).toEqual({});
+});
+
+test.each(FAILED_SUMMARIES)('U2: an automatic run with %s marks the folder failed', async (_label, summary) => {
+  const t = setup();
+  t.scheduler.start();
+  await flush(1000);
+  await finishRun(t, summary);
+  expect(marks(t)).toEqual({ 7: { failed: true, at: 1000 } });
+});
+
+test.each(LEFT_OUT)('U3: an automatic run with %s marks left-out files, not a failure', async (_label, summary) => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  await finishRun(t, summary);
+  expect(marks(t)).toEqual({ 7: { failed: false, at: 0 } });
+  // The run's record is done, but the folder is not up to date.
+  const tray = createTrayStatus({
+    getSnapshot: t.scheduler.snapshot, nameOf: () => 'Documents', applyTooltip: () => {},
+  });
+  expect(t.scheduler.snapshot().states[7].state).toBe('done');
+  expect(tray.update()).toBe('Cloud Backup');
+});
+
+test('U4: a skip that the user or a link causes leaves no mark', () => {
+  const t = setup();
+  manual(t, { ...CLEAN, skipped: [{ path: 'a', reason: 'user' }, { path: 'l', reason: 'symlink' }] });
+  expect(marks(t)).toEqual({});
+});
+
+test('U5: a later clean automatic run clears the mark', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  await finishRun(t, FILE_ERROR);
+  expect(marks(t)[7]).toMatchObject({ failed: true });
+  await flush(30000);
+  await finishRun(t, CLEAN);
+  expect(marks(t)).toEqual({});
+});
+
+test('U6: an automatic run that throws marks the folder failed', async () => {
+  const t = setup();
+  t.backupFolder.mockImplementationOnce(() => { throw new Error('boom'); });
+  t.scheduler.start();
+  await flush();
+  expect(marks(t)).toEqual({ 7: { failed: true, at: 0 } });
+});
+
+test.each([...FAILED_SUMMARIES, ['no summary', undefined], ['no state', {}]])(
+  'U7: a manual run with %s marks the folder failed and tells the observer',
+  async (_label, summary) => {
+    const t = setup();
+    const done = t.scheduler.trackRun('7');
+    expect(marks(t)).toEqual({});
+    await flush(5000);
+    done(summary);
+    expect(marks(t)).toEqual({ 7: { failed: true, at: 5000 } });
+    expect(t.states).toEqual([{ state: 'manual_run' }]);
+    expect(t.events).toEqual([]);
+  },
+);
+
+test.each(LEFT_OUT)('U8: a manual run with %s marks left-out files', (_label, summary) => {
+  const t = setup();
+  manual(t, summary);
+  expect(marks(t)).toEqual({ 7: { failed: false, at: 0 } });
+});
+
+test('U9: a clean manual run clears the mark of that folder only', () => {
+  const t = setup({ folders: { 7: { localPath: '/root/7' }, 8: { localPath: '/root/8' } } });
+  manual(t, FILE_ERROR);
+  t.scheduler.trackRun(8)(FILE_ERROR);
+  manual(t, CLEAN);
+  expect(Object.keys(marks(t))).toEqual(['8']);
+});
+
+test.each(GONE_STATES)('U10: a run that ends %s clears the mark', (state) => {
+  const t = setup();
+  manual(t, FILE_ERROR);
+  manual(t, { state });
+  expect(marks(t)).toEqual({});
+});
+
+test('U11: a signed_out run says nothing about the folder', () => {
+  const t = setup();
+  manual(t, { state: 'signed_out' });
+  expect(marks(t)).toEqual({});
+  manual(t, FILE_ERROR);
+  manual(t, { state: 'signed_out' });
+  expect(marks(t)[7]).toMatchObject({ failed: true });
+});
+
+test.each(['removeFolder', 'refresh'])('U12: an unlink seen by %s drops the mark', async (how) => {
+  const t = setup({ folders: { 7: { localPath: '/root/7' }, 8: { localPath: '/root/8' } } });
+  t.scheduler.start();
+  await flush();
+  await finishRun(t, FILE_ERROR);
+  await finishRun(t, FILE_ERROR);
+  delete t.config.folders['7'];
+  if (how === 'removeFolder') t.scheduler.removeFolder(7);
+  else t.scheduler.refresh();
+  expect(Object.keys(marks(t))).toEqual(['8']);
+});
+
+test('U13: stop drops every mark', () => {
+  const t = setup();
+  manual(t, FILE_ERROR);
+  t.scheduler.stop();
+  expect(marks(t)).toEqual({});
+});
+
+test('U14: a manual run that outlives stop() marks nothing, also after a new start', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  const done = t.scheduler.trackRun(7);
+  t.scheduler.stop();
+  t.scheduler.start();
+  await flush();
+  done(FILE_ERROR);
+  expect(marks(t)).toEqual({});
+});
+
+test('U15: a folder id that is not an integer is ignored', () => {
+  const t = setup();
+  t.scheduler.trackRun('x')(FILE_ERROR);
+  expect(marks(t)).toEqual({});
+});
+
+// ---- A manual run after an automatic failure --------------------------------
+
+/** Starts, and fails the boot run of folder 7. The retry is due 30 s later. */
+async function startAndFail(t) {
+  t.scheduler.start();
+  await flush();
+  await finishRun(t, FILE_ERROR);
+}
+
+const tooltip = (t) => createTrayStatus({
+  getSnapshot: t.scheduler.snapshot, nameOf: () => 'Documents', applyTooltip: () => {},
+}).update();
+
+test('M1: a good manual run replaces the error record with done', async () => {
+  const t = setup();
+  await startAndFail(t);
+  expect(tooltip(t)).toBe('Last error in Documents');
+  await flush(1000);
+  manual(t, CLEAN);
+  expect(t.scheduler.snapshot().states[7]).toEqual({ folderId: 7, state: 'done', at: 1000 });
+  expect(t.events.filter(([channel]) => channel === STATE).pop()[1])
+    .toEqual({ folderId: 7, state: 'done', at: 1000 });
+  expect(marks(t)).toEqual({});
+  expect(tooltip(t)).toBe('All folders up to date');
+});
+
+test('M2: a good manual run cancels the retry and sets the next check', async () => {
+  const t = setup();
+  await startAndFail(t);
+  manual(t, CLEAN);
+  await flush(DAY_MS - 1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(1);
+  await flush(1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+});
+
+test('M3: a good manual run starts the retry delays again', async () => {
+  const t = setup();
+  await startAndFail(t);
+  manual(t, CLEAN);
+  t.watchers[0].listener();
+  await flush(5000);
+  await finishRun(t, FILE_ERROR);
+  await flush(29999);
+  expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  await flush(1);
+  expect(t.backupFolder).toHaveBeenCalledTimes(3);
+});
+
+test('M4: a good manual run starts the failure-notice count again', async () => {
+  const t = setup();
+  const show = jest.fn();
+  const notifier = createFailureNotifier({ isEnabled: () => true, nameOf: () => 'Documents', show });
+  let seen = 0;
+  const feed = () => {
+    t.states.slice(seen).forEach(notifier.onRecord);
+    seen = t.states.length;
+  };
+  const failAfterChange = async () => {
+    t.watchers[0].listener();
+    await flush(5000);
+    await finishRun(t, FILE_ERROR);
+    feed();
+  };
+  await startAndFail(t);
+  feed();
+  manual(t, CLEAN);
+  feed();
+  await failAfterChange();
+  expect(show).not.toHaveBeenCalled();
+  await failAfterChange();
+  expect(show).toHaveBeenCalledTimes(1);
+});
+
+test('M5: with auto-backup off, a good manual run ends the error and schedules nothing', async () => {
+  const t = setup();
+  await startAndFail(t);
+  t.config.autoBackup = false;
+  t.scheduler.onSettingsSet();
+  manual(t, CLEAN);
+  expect(t.scheduler.snapshot().states[7].state).toBe('done');
+  await flush(3 * DAY_MS);
+  expect(t.backupFolder).toHaveBeenCalledTimes(1);
+});
+
+test.each(LEFT_OUT)('M6: a manual run with %s ends the error and keeps its mark', async (_label, summary) => {
+  const t = setup();
+  await startAndFail(t);
+  manual(t, summary);
+  expect(t.scheduler.snapshot().states[7].state).toBe('done');
+  expect(marks(t)[7]).toMatchObject({ failed: false });
+  expect(tooltip(t)).toBe('Cloud Backup');
+});
+
+test.each([...FAILED_SUMMARIES, ['signed_out', { state: 'signed_out' }]])(
+  'M7: a manual run with %s keeps the error record and the retry',
+  async (_label, summary) => {
+    const t = setup();
+    await startAndFail(t);
+    manual(t, summary);
+    expect(t.scheduler.snapshot().states[7].state).toBe('error');
+    expect(t.emitted(7, 'done')).toEqual([]);
+    await flush(30000);
+    expect(t.backupFolder).toHaveBeenCalledTimes(2);
+  },
+);
+
+test('M8: a good manual run with no earlier error emits no record', async () => {
+  const t = setup();
+  await startAndFinish(t);
+  manual(t, CLEAN);
+  expect(t.emitted(7, 'done')).toHaveLength(1);
+  expect(t.states[t.states.length - 1]).toEqual({ state: 'manual_run' });
+});
+
+test('M9: a good manual run during an automatic run leaves its running record', async () => {
+  const t = setup();
+  t.scheduler.start();
+  await flush();
+  manual(t, CLEAN);
+  expect(t.scheduler.snapshot().states[7].state).toBe('running');
+});
+
+// ---- A manual run of a folder that is not linked ----------------------------
+
+test.each([['a failed', FILE_ERROR], ['a left-out', { ...CLEAN, complete: false }]])(
+  'M10: %s manual run that ends after the unlink leaves no mark',
+  (_label, summary) => {
+    const t = setup();
+    const done = t.scheduler.trackRun(7);
+    delete t.config.folders['7'];
+    t.scheduler.removeFolder(7);
+    done(summary);
+    expect(marks(t)).toEqual({});
+    expect(tooltip(t)).toBe('Cloud Backup');
+  },
+);
+
+test('M11: a good manual run that ends after the unlink emits no record', async () => {
+  const t = setup();
+  await startAndFail(t);
+  const done = t.scheduler.trackRun(7);
+  delete t.config.folders['7'];
+  const before = t.states.length;
+  done(CLEAN);
+  expect(t.states).toHaveLength(before);
 });

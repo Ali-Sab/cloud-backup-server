@@ -41,8 +41,8 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
 - `scripts/dev/steps/list-alignment.js` — opens Activity and Account and checks right edges: the time and size columns share one edge across activity rows, the event column shares one right edge, and each header label lines up with the row cell it names; across device rows the metadata cells share one right edge, and each Revoke button sits at its row's content edge. It throws and prints the measurements on a mismatch.
 - `scripts/dev/steps/narrow-layout.js` — checks a narrow window keeps content
   readable: a folder card's body is not crushed and does not overlap its
-  action row, the folder name keeps width, the four summary stats stay inside
-  their box, and a device row's last-used meta neither runs under the Revoke
+  action row, the folder name keeps width, the summary stats and the overall status
+  line stay inside their box, and a device row's last-used meta neither runs under the Revoke
   button nor clips. Run it at `HARNESS_WINDOW=560x520` and `320x520` (the
   window has no minimum width); it also passes at the default size. It throws
   and names the card or row index.
@@ -103,11 +103,14 @@ instead seeds `autoBackup: true, autoBackupMigrated: false`, writes
 `notes/migrate-preboot.txt` before boot and seeds the token, so the scheduler
 must hold the catch-up until the renderer migrates.
 
-`HARNESS_AGED_FOLDER=1` (used by `folder-freshness`, together with
+The harness never adds a real login entry: `run.js` passes a stand-in
+`loginItem` that keeps its state in `<root>/login-item.json`.
+
+`HARNESS_AGED_FOLDER=1` (used by `backup-summary`, together with
 `HARNESS_THIRD_FOLDER=1`) seeds one server-only file `aged-notebook.txt` into
-Notebook whose version is three days old, so `GET folders` reports Notebook's
-`last_backup_at` three days back and the dashboard shows the amber freshness
-state. The file is server-only like `server only.txt`: with auto-backup off
+Notebook whose version is ten days old, so `GET folders` reports Notebook's
+`last_backup_at` ten days back and the dashboard shows the folder as one that
+needs attention. The file is server-only like `server only.txt`: with auto-backup off
 nothing scans it, so it is not reported missing. `HARNESS_AGED_FOLDER` implies
 `HARNESS_THIRD_FOLDER`; the seed is fully conditional.
 
@@ -174,17 +177,19 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `empty-folder` | a new empty local directory is backed up | it is a live server dir (`missing_since` null), a "Folder backed up" row, no file entry and an unchanged file count |
 | `folder-status` | edits `notes/todo.md` locally, then backs up | the `notes` row turns `outdated` from its changed child, returns to `done` after the upload, and the server holds the new sha |
 | `file-status-words` | opens Documents, writes `smoke-status.txt`, expands `notes` through its real tree toggle, edits `notes/todo.md`, skips the new file through the context menu, backs up | every per-file state reads as a full, unclipped word beside its mark (`Backed up` / `Not backed up` / `Out of date` / `Skipped` / `Cloud only`, folders included), the not-backed-up mark clears 3:1, the `Not backed up` and `Out of date` words and the now-unfaded skipped word clear 4.5:1, the cloud-only name keeps full text colour, the status slot is a span not a button, the details button rests readable, and a skipped file never reaches the server |
-| `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline, the health dot is not green and names the new count, and the attention control opens the file browser for that folder |
-| `folder-freshness` | `HARNESS_THIRD_FOLDER=1`, `HARNESS_AGED_FOLDER=1`: reads the three seeded cards at boot | every freshness state carries a word through `role="img"` + `aria-label` shared with the dot title (`Backed up recently` / `Backup is more than 24 hours old` / `Never backed up`), the word follows the age only (the seeded missing dir turns the Documents dot, not its bar word), the hover title is the word not a percent, the strip keeps its 4 px full-bleed place as the card's last child, and the server really reports the ages the words claim |
+| `missing-files` | deletes the backed-up `versions.txt`, then backs up from the dashboard | the server reports `missing_count` above its pre-delete baseline and a check, the card still says `Checked …` (auto-backup is off) with no dot or bar, and the attention control opens the file browser for that folder |
+| `backup-summary` | `HARNESS_THIRD_FOLDER=1`, `HARNESS_AGED_FOLDER=1`, `keepAlive: true`: reads the three seeded cards, backs up into a full server (507), visits the folder, reloads, backs up each folder, refuses one folder list read from the card (then reloads, closes the window and opens it with the tray Open handler) and from `Backup Now`, adds a file with a backslash in its name, turns auto-backup on, unlinks Notebook, and removes a link while the folder list fails | each card and the overall line say the state in words that match the server's `last_backup_at` and `last_checked_at`; a recent upload with no clean check never says `Up to date` or `Checked`; a failed manual run stays `Backup failed` after leaving and returning, a page reload and a new window, also when the server still holds the last check; a left-out file name clears the check; no folder says `Up to date` with auto-backup off or without a link; the stats do not repeat the status words; a failed list has no overall line |
+| `start-at-login` | turns the Settings switch on, reopens Settings, removes `login-item.json`, then turns the switch on and off | the switch writes and reads the system record (the stand-in file), and the config does not save `startAtLogin` |
+| `web-folders-status` | `web: true`, phone viewport, `HARNESS_STATUS_EXTRAS=1`: reads the folders page, finishes scans without and with `clean` and then without again, uploads into the old and empty folders, taps Camera's badge, uses Back and Forward, opens a file, a list of one and an empty list | each row and the summary line match the server fields, only a newest clean scan says `Checked`, the badge counts missing files only (no badge for a missing dir), it is its own tap target, the count line reads `N files not on computer` in the body colour, and Back returns |
 | `auto-backup` | writes from the dashboard, in a subfolder, and after leaving the folder; rewrites a file during its upload; skips a file while a sibling uploads; clicks Backup during an auto run | every linked folder uploads without the folder open, a mid-run rewrite makes two versions, a skipped file stays local, and the manual click joins one scan and one version |
 | `auto-backup-off` | writes with auto-backup off for 15 s, then turns it on in Settings | no server version during the window, then one catch-up version with the right sha and size |
 | `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
 | `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
 | `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
-| `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock), the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
+| `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock) and the line never repeats the status words, the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
 | `activity-log` | opens Activity from the header, reads the seeded feed, toggles `server only.txt`'s time, and switches the folder filter to Projects and back | the header row names the columns and leads the list (a static first row, not sticky), every row states `Backup` or `Restore` matching the real history route in order, the seeded restore keeps its provenance title, the device column shows (and a version without one shows no cell), the time toggle round-trips without reflowing the Event header, and the empty state shows no header |
 | `keyboard-controls` | opens Documents, focuses the `notes` folder name and presses Enter, then opens Activity, focuses the `server only.txt` time cell and presses Space then Enter | both formerly mouse-only controls are real tab stops that show the DR-16 focus ring and activate from real key events — the folder name opens its folder (breadcrumb names `notes` and `todo.md` reads as a visible row), the time cell toggles relative/absolute — each press follows a poll that the focused element is still `document.activeElement`, while their click behaviour is unchanged (pinned by `activity-log` and Jest `S5`/`A5b`) |
-| `date-format` | opens the dashboard, toggles Documents' Last backup stat, toggles `server only.txt`'s activity time, reads Account's `old-laptop` line, then opens `readme.txt`'s details | every user-visible timestamp renders through the one shared format — both toggles land on the same absolute string, Account's "Last used" drops seconds and the numeric month, and the details "Last backed up" row and v3 history row both equal the helper's output for the server's `created_at`; every expected string is computed in the page by `window.DateFormat` from the real server value |
+| `date-format` | opens the dashboard, fails one Documents backup so that the card shows its last upload, toggles the Last upload time on the Documents card, toggles `server only.txt`'s activity time, reads Account's `old-laptop` line, then opens `readme.txt`'s details | every user-visible timestamp renders through the one shared format — both toggles land on the same absolute string, Account's "Last used" drops seconds and the numeric month, and the details "Last backed up" row and v3 history row both equal the helper's output for the server's `created_at`; every expected string is computed in the page by `window.DateFormat` from the real server value |
 | `header-account-contrast` | reads the boot theme, opens the avatar dropdown and sweeps all three menu items while it is open, opens Account through the real menu item, sweeps every header and Account text pair, flips the real theme toggle, reopens the dropdown and sweeps its items and the Account pairs again | the avatar initials (the seeded subject's, 1-2 characters, still 32px round), the brand title, the Activity button, all three dropdown menu items (measured while the dropdown is open), both Account section titles ("Devices" and "Server data"), both seeded device rows' names and meta, the description note and the restore note (the `/backup/.` line) as separate pairs, the This device pill, labels, Revoke, the copy link and Delete all server data buttons, Sign out — clear 4.5:1 in BOTH themes (the icon-only theme toggle clears the 3:1 non-text bar); the audit's "dark avatar ~3.2:1" was the pre-fill-token value and must not return |
 | `phone-import` | `HARNESS_PHONE_IMPORT=1`: imports from the Projects card, imports again, then backs up a new local file from this PC | the button is only on the import folder's card, a run reports progress and its result, the server holds one version per phone file with its sha (also after the second run), the card counts move, and the backup leaves `missing_count` at 0 |
 | `web-photo` | `web: true`, phone viewport: opens a JPG on the web page, steps with Previous and Next through the folder, opens HTML and SVG content named `.jpg`, goes Back, steps onto a HEIC file, opens a photo far down the list, opens the HEIC file again with faked HEIC support (first with its own bytes, then with a JPG address), opens a text file, reloads a photo page, and opens the photo in a one-photo folder | the image loads the listed version with the server's bytes under the page CSP, the count and the disabled ends are right, other content shows the error, runs nothing and answers 415, one Back returns to the list and scrolls to the last row, a HEIC file that the browser cannot show gives the HEIC message and no preview request, the preview route answers `image/heic` with the server's bytes, with faked support the page asks once for the listed version and a decoded picture fits its box on a short screen, leaving that page takes the HEIC source out of its picture, a text file page has no photo parts, a direct load still gets the step buttons, no loading line stays after a photo loads, after a Next tap the step row is at the top of the viewport and Next has focus, a first open and a reload leave the page at the top with no focused element, a step onto the last photo puts focus on Previous, and a one-photo folder shows no step buttons |
@@ -311,14 +316,6 @@ assert fires, revert. All of these are recorded here.
 | `file-status-words` | restore `.file-item.skipped-file { opacity: 0.45 }` | `skipped word contrast is 1.96:1, expected at least 4.5:1` (Jest `F2c` also fails: `Expected pattern: not /\.file-item\.skipped-file\s*\{[^}]*opacity/`) |
 | `file-status-words` | remove `.file-status-text.local-only { color: var(--color-text) }` | Jest `F2c`: `Expected pattern: /\.file-status-text\.local-only\s*\{[^}]*color:\s*var\(--color-text\)/` |
 | `file-status-words` | set `.file-status-text.outdated` to `var(--color-muted)` | Jest `F2c`: `Expected pattern: /\.file-status-text\.outdated\s*\{[^}]*color:\s*var\(--color-warning\)/` (the flow's contrast still passes: muted is darker than warning) |
-| `missing-files` | make `folderHealthStatus` age-only (drop the `missingCount > 0` branch) | `health dot is green with 4 missing items` (the server folder still reports the deleted file) |
-| `folder-freshness` | drop the `role`/`aria-label`/`title` block on the bar in `buildFolderCard` | `Documents bar role is null, expected "img"` |
-| `folder-freshness` | label the bar from `health` instead of `freshnessHealth` | `Documents bar label is "Backup is more than 24 hours old", expected "Backed up recently"` (the seeded missing dir makes health amber) |
-| `folder-freshness` | make `folderAgeWord` return `'Out of date'` for amber | `Notebook bar label is "Out of date", expected "Backup is more than 24 hours old"` |
-| `folder-freshness` | restore the percent-only bar (no `role`, no `aria-label`, percent `title`) | `Documents bar role is null, expected "img"` — the label is unset first, so the role assert fires before the title one |
-| `folder-freshness` | keep the label but put the percent back in `title` | `Documents bar title is "Backup freshness: 100%", expected the same word as the label (the percent tooltip is gone)` |
-| `folder-freshness` | make `folderAgeWord` return `null` for every health | flow `Documents bar role is null, expected "img"`; Jest `D12` `Expected: "img", Received: null`; `folder-state-text` `Expected: "Backed up recently", Received: null` |
-| `folder-freshness` | skip the aged `addVersion` in `run.js` | `Notebook last_backup_at is <n> ms old, expected about 3 days` |
 | `auto-backup-off` | remove the `enabled` check from the scheduler's event and pump gates | `GET auto-off.txt answered 200 after 15 s with auto-backup off` |
 | `auto-backup` | make the scheduler's `onEvent` return before it debounces | `timed out waiting for 1 version(s) of auto-dash.txt` |
 | `auto-backup` | ignore the rerun flag when a run finishes | `timed out waiting for 2 version(s) of auto-rerun.txt` |
@@ -349,7 +346,7 @@ assert fires, revert. All of these are recorded here.
 | `version-current` | make the fake's version-delete leave `file.current` pointing at the removed id | `server current after the bin is id 19, expected v3 (id 3)` (ids differ per run) |
 | `date-format` | `account.js`: back to `'Last used ' + new Date(d.last_used_at).toLocaleString()` | `old-laptop "Last used" reads "Last used 08/12/2026, 02:59:45", expected "Last used 8 Dec 2026, 02:59"` |
 | `date-format` | `history.js`: toggle and `title` back to `ts.toLocaleString()` | `timed out waiting for:` the `server only.txt` absolute poll ending `…querySelector('.history-item-time').textContent === "9 Dec 2026, 02:59"` |
-| `date-format` | `dashboard.js`: `absLabel` back to `new Date(ms).toLocaleString()` | `the Last backup toggle shows "09/12/2026, 03:00:16", expected "9 Dec 2026, 03:00"` |
+| `date-format` | `dashboard.js`: `absLabel` back to `new Date(ms).toLocaleString()` | `the card time toggle shows "09/12/2026, 03:00:16", expected "9 Dec 2026, 03:00"` |
 | `date-format` | `files.js`: `formatDate` back to a bare `toLocaleString()` body | `"Last backed up" reads "09/12/2026, 03:00:23", expected "9 Dec 2026, 03:00"` |
 | `date-format` | drop `<script src="date-format.js">` from `index.html` | `timed out waiting for: document.querySelector('.folder-card')`; Jest `U7` also fails: `the page loads exactly the fourteen listed scripts, in order` (`Expected` holds `date-format.js`, `Received` does not) |
 | Jest DF4 | remove the ≥30-day fallback from `date-format.js` (`return days + 'd ago'`) | `DF4: at 30 days the absolute form takes over` — `Expected: "9 Nov 2026, 03:00", Received: "30d ago"`; `D11b` and `A14` also fire (`Received: <button class="rel-time-btn" …>45d ago</button>` / `Expected: "25 Oct 2026, 04:00", Received: "45d ago"`) |
@@ -361,29 +358,65 @@ assert fires, revert. All of these are recorded here.
 | `narrow-layout` (560x520) | remove the `@media (max-width: 700px)` folder-card rule | `card 0 body is crushed to 0 px` |
 | `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` device rule | `device row 1 meta runs under the Revoke button` |
 | `narrow-layout` (320x520) | remove the `@media (max-width: 400px)` summary rule | `summary stats overflow: 338 > 197` |
-| `narrow-layout` (320x620) | `white-space: nowrap` back on `.summary-stat-value` (the toggle's absolute date is then clipped) | `the absolute Last backup date is clipped: 130 > 87` |
 | `ui-alignment` | re-pin `.backup-history-item > .version-badge-group` to `1 / 2` in `styles.css` | `badge group gridColumnStart is 2, expected 1` |
 | `ui-alignment` | remove `.backup-history-item > .version-badge-group { grid-area: 1 / 1 }` | `badge group gridColumnStart is auto, expected 1`; Jest `V8`: `Expected pattern: /\.backup-history-item\s*>\s*\.version-badge-group\s*\{[^}]*grid-area\s*:\s*1\s*\/\s*1/` |
 | Jest `V8` | restore the light `--color-success` to `#059669` | `Expected pattern: /html\[data-theme="light"\]\s*\{[^}]*--color-success\s*:\s*#047857/` |
-| `dashboard-live-state` | make `folderLiveLine` return `null` for every record | `timed out waiting for the Documents running live line` |
+| `dashboard-live-state` | make `folderLiveLine` return `null` for every record | `timed out waiting for the Documents running live line with counts` |
 | `dashboard-live-state` | remove the `emit(id, 'done')` from the scheduler's `applyResult` | `timed out waiting for the boot catch-up to settle` |
 | `dashboard-live-state` | remove the `scheduleTerminalReload()` call in `dashboard.js`'s scheduler listener | `timed out waiting for the Projects card to report 1 file` |
 | `dashboard-live-state` | make `folderLiveLine` return `'Backed up · 14:32'` for `done` | `timed out waiting for the Documents live line to hide on done` |
 | `dashboard-live-state` | make `trayTooltipText` return `'Cloud Backup'` for every snapshot | `tooltip read "Cloud Backup", expected "Backing up 2 folders"` |
 | `dashboard-live-state` | make the up-to-date branch of `trayTooltipText` return `'Cloud Backup'` | `tooltip read "Cloud Backup", expected "All folders up to date"` |
 | `dashboard-live-state` | drop the `9` link from the THIRD_FOLDER config seed in `run.js` | `timed out waiting for: (() => { … })()` (the card's `open-folder-btn`; an unlinked card has none) |
-| `dashboard-live-state` | remove the gate-closed `noteQueued` emit (the `enqueue` call site and the `pump` sweep) | `timed out waiting for the Notebook queued live line` |
-| `dashboard-live-state` (alt.) | raise `maxConcurrentFolders` in the scheduler `DEFAULTS` to 8 | `timed out waiting for the Notebook queued live line` |
+| `dashboard-live-state` | remove the gate-closed `noteQueued` emit (the `enqueue` call site and the `pump` sweep) | `timed out waiting for:` the Notebook card poll for `Waiting to back up` |
+| `dashboard-live-state` (alt.) | raise `maxConcurrentFolders` in the scheduler `DEFAULTS` to 8 | `timed out waiting for:` the Notebook card poll for `Waiting to back up` |
 | `dashboard-live-state` | drop `retryAt` from the scheduler's error emit in `applyResult` | `timed out waiting for the Documents failed live line with a retry time` |
 | `dashboard-live-state` | remove the error branch from `trayTooltipText` | `tooltip read "Cloud Backup", expected "Last error in files"` |
 | `dashboard-live-state` | remove the `started && !enabled` 'Auto-backup off' branch from `trayTooltipText` | `tooltip read "All folders up to date", expected "Auto-backup off"` |
+| `backup-summary` | `folderCardStatus`: ignore `last_checked_at` and the age (any `last_backup_at` is `Up to date`) | `Documents says {"words":"Up to date","tone":"ok",…}` |
+| `backup-summary` | `folderCardStatus`: drop the `error` / `watch_failed` branch | `timed out waiting for:` the Documents card poll for `Backup failed` |
+| `backup-summary` | fake server: count a `complete` scan without `clean` as a check | `a run with a file error counts as a check: <ms>` |
+| `web-folders-status` | fake server: count a `complete` scan without `clean` as a check | `after a run with errors, Papers reads "PapersChecked just now…"` |
+| `web-folders-status` | `app.js` `backupStatus`: ignore `last_checked_at` | `Phone photos reads {"text":"Phone photosLast upload just now…",…}` |
+| `web-folders-status` | `app.js` `filterMedia`: keep every file for `missing` | `the missing list is ["IMG_0004.JPG.MOV",…]` |
+| `start-at-login` | `ipc.js`: remove the `loginItem.set` call | `timed out waiting for login-item.json to say true` |
+| `dashboard-live-state` | `folderCardStatus`: drop the `running` / `queued` branch | `timed out waiting for:` the card poll for `Backing up` |
+| `missing-files` | `folderCardStatus`: let `missing_count` change the status | `timed out waiting for:` the card poll for `Checked …` |
+| `backup-summary` | `app.js`: do not pass `trackRun` to `createHandlers` | `timed out waiting for:` the Documents card poll for `Backup failed` |
+| `backup-summary` | `dashboard.js`: `syncLiveStates` does not read `unclean` | `timed out waiting for:` the Documents card poll for `Backup failed` (after the reload) |
+| `backup-summary` | `app.js`: stop and start the scheduler when the window closes | `after a failed run and a new window, the card says {"words":"Checked just now",…}` |
+| `backup-summary` | `app.js`: stop and start the scheduler from the second page reload on | `after a failed run and a page reload, the card says {"words":"Checked just now",…}` |
+| `backup-summary` | `engine.js`: an `unsupported_name` skip stays clean | `timed out waiting for the run with a left-out name to clear the check` |
+| `backup-summary` | `folderCardStatus`: drop `autoBackup === false` from the `Checked` branch | `timed out waiting for folder 7 to say /^Checked …/ (info)` |
+| `backup-summary` | `folderCardStatus`: drop `folder.path === null` from the `Checked` branch | `timed out waiting for folder 9 to say /^Checked …/ (info)` |
+| `backup-summary` | `renderFolderListError`: keep `_folders` and the overall line | `with no folder list the overall line is {"text":"No folder needs attention","shown":true}` |
+| `backup-summary` | `paintCard`: show the last time also when the status says it | `Documents says its upload twice: …` |
+| `dashboard-live-state` | `liveDetail`: return the whole line | `timed out waiting for the Documents running live line with counts` |
+| `missing-files` | `missingLabel`: back to `missing on this PC` | `timed out waiting for:` the attention control poll |
+| `start-at-login` | `settings.js`: change the switch hint | `the switch hint reads …` |
+| `web-folders-status` | `app.js`: the badge uses `missing_count` | `the Camera badges are [["3 not on computer",…]]` |
+| `web-folders-status` | `app.js`: no special count line for `missing` | `timed out waiting for:` the poll for `2 files not on computer` |
+| `web-folders-status` | fake server: take the newest clean scan, not the newest finished scan | `after a clean run and then errors, Papers reads "PapersChecked just now…"` |
+| `main-scheduler` Jest | remove `unclean.clear()` from `stop()` | `U13: stop drops every mark` |
+| `main-scheduler` Jest | remove the epoch check in `trackRun` | `U14: a manual run that outlives stop() marks nothing, also after a new start` |
+| `main-scheduler` Jest | `trackRun`: remove the `isLinked` check | `M10: a failed manual run that ends after the unlink leaves no mark` |
+| `main-scheduler` Jest | `trackRun`: never replace the error record | `M1: a good manual run replaces the error record with done` |
+| `main-scheduler` Jest | `trackRun`: do not reset `attempts` | `M3: a good manual run starts the retry delays again` |
+| `main-scheduler` Jest | `trackRun`: keep the pending retry | `M2: a good manual run cancels the retry and sets the next check` |
+| `main-scheduler` Jest | `trackRun`: emit `idle` in place of `done` | `M4: a good manual run starts the failure-notice count again` |
+| `main-scheduler` Jest | `trackRun`: ignore the file errors of a `done` run | `M7: a manual run with a file error keeps the error record and the retry` |
+| `main-scheduler` Jest | remove `unclean.delete(id)` from `dropFolder` | `U12: an unlink seen by removeFolder drops the mark` |
+| `folder-state-text` Jest | `trayTooltipText`: drop `&& !unclean[id]` | `left-out files are no error and never up to date` — received `"All folders up to date"` |
+| `folder-state-text` Jest | `trayTooltipText`: ignore failed marks | `a failed mark is an error…` — `Expected: "Last error in Projects"`, received `"Cloud Backup"` |
+| `main-ipc` Jest | remove the `done(…)` call in the `catch` of the backup handler | `a run that throws reports its code and still throws` |
+| `main-app` Jest | do not pass `trackRun` to `createHandlers` | `a failed manual backup reaches the tray…` — `Expected: "Last error in Documents"`, received `"Cloud Backup"` |
+| `renderer-ui` Jest | `syncLiveStates` does not read `unclean` | `a page that starts again reads the failure from the main process` |
 | `main-app` Jest | make `startApp` pass a no-op `onState` | `W11: scheduler records reach the tray tooltip…` — `Expected: "Backing up 1 folder"`, received `"Waiting to back up 1 folder"` |
 | `main-app` Jest | remove the `trayStatus.update()` after the tray is created | `W11: the tooltip updates as the tray is created…` — `Expected: "Auto-backup off"`, received `"Cloud Backup"` |
 | `main-app` Jest | make `stop()` skip `notify('stopped')` | `W11: stop clears the tooltip…` — `Expected: "Cloud Backup"`, received `"Backing up 1 folder"` |
 | `main-scheduler` Jest | remove the queued-`lastStates` cleanup in the off branch of `onSettingsSet` | `S27: the off edge clears a parked queued record…` — `Expected: undefined`, received a queued record for folder 9 |
 | `main-scheduler` Jest | make `snapshot()` always list `running` (`running: [...running.keys()]`) | `S30: a stopped scheduler reports no running folder…` — `Expected: []`, received `[7]` |
 | `main-scheduler` Jest | drop the `if (!started \|\| held \|\| !enabled) return;` gate from `noteQueued` | `S29: a link made while auto-backup is off emits no queued record` — `Expected: []`, received a queued record for folder 9 |
-| `renderer-ui` Jest | make `liveHealth` always return `null` | `dashboard live state › an error record shows its retry time and a red dot` — `Expected: true`, received `false` (the dot never turns `health-red`) |
 | `activity-log` | remove the `ul.appendChild(_buildHeaderRow())` call in `_loadPage` | `timed out waiting for:` the header-leads poll (`firstElementChild !== head`) |
 | `activity-log` | label the event column `Action` in `_buildHeaderRow` | `timed out waiting for:` the same poll (the cell-text JSON compare) |
 | `activity-log` | make `_eventWord` return `'Backup'` unconditionally | `readme.txt v3 event is "Backup", expected "Restore"` |

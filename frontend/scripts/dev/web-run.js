@@ -127,6 +127,21 @@ function seed(fake, mp4) {
   }
   const papers = fake.addFolder('Papers');
   fake.addVersion(papers.id, 'a.txt', Buffer.from('x\n'));
+  // The three states of the folders page: a check three days ago (Phone photos), never
+  // used, and a last upload ten days ago. The other folders have a recent upload only.
+  const tenDaysAgo = Date.now() - 10 * 86_400_000;
+  fake.markChecked(folder.id, Date.now() - 3 * 86_400_000);
+  fake.addFolder('Never used');
+  const old = fake.addFolder('Old');
+  fake.addVersion(old.id, 'old.txt', Buffer.from('x\n'), { created_at: tenDaysAgo, mtime_ms: tenDaysAgo });
+  // A missing file that is not a photo, for the list of files not on the computer.
+  if (process.env.HARNESS_STATUS_EXTRAS === '1') {
+    fake.markFileMissing('Extras/notes.txt', camera.id);
+    // Missing dirs, which the badge and the list leave out.
+    fake.addDirMissing('Gone', camera.id);
+    fake.addDirMissing('Gone', papers.id);
+    fake.markFileMissing('old.txt', old.id);
+  }
   // Names with quotes, for the typed confirm: one straight, one curly.
   if (process.env.HARNESS_QUOTE_FOLDERS === '1') {
     fake.addFolder('Mum\'s "old" files');

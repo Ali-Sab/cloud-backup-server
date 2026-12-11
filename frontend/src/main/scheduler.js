@@ -15,6 +15,7 @@ const DEFAULTS = Object.freeze({
   maxConcurrentFolders: 2,
   retryDelaysMs: Object.freeze([30000, 60000, 120000, 300000]),
   watchRetryMs: 300000,
+  recheckMs: 24 * 60 * 60 * 1000,
 });
 
 const STATE_CHANNEL = 'backup-scheduler-state';
@@ -52,6 +53,9 @@ function createScheduler(deps) {
   const running = new Map(); // folderId -> run
   const lastStates = new Map(); // folderId -> last emitted record
   const watchFailing = new Set(); // folders whose current watch failure streak was reported
+  // Folders whose last run, automatic or manual, was not clean. In memory only:
+  // an app restart forgets it, and the start catch-up runs each folder again.
+  const unclean = new Map(); // folderId -> { failed, at }
 
   function timer(fn, ms) {
     const handle = setTimeout(fn, ms);
@@ -267,11 +271,52 @@ function createScheduler(deps) {
     rerun.delete(id);
     watchFailing.delete(id);
     lastStates.delete(id);
+    unclean.delete(id);
     const at = queue.indexOf(id);
     if (at !== -1) queue.splice(at, 1);
   }
 
   // ---- Dispatch and results -------------------------------------------------
+
+  /** `failed` is false when the run ended well but left files out. */
+  function noteResult(id, summary) {
+    const state = typeof summary.state === 'string' ? summary.state : 'error';
+    if (state === 'signed_out') return;
+    if (DROPPED_STATES.has(state)) {
+      unclean.delete(id);
+      return;
+    }
+    const failed = state !== 'done' || (summary.errors || []).length > 0;
+    const leftOut = summary.complete === false
+      || (summary.skipped || []).some((s) => s.reason === 'unsupported_name');
+    if (failed || leftOut) unclean.set(id, { failed, at: now() });
+    else unclean.delete(id);
+  }
+
+  /** Call before a manual run; give the result to the returned function. */
+  function trackRun(folderId) {
+    const id = Number(folderId);
+    const at = epoch;
+    return (summary) => {
+      // A run that outlived stop() says nothing about the next account.
+      // A folder unlinked during the run leaves no mark, as in finish().
+      if (at !== epoch || !isLinked(id)) return;
+      const result = summary || {};
+      noteResult(id, result);
+      const last = lastStates.get(id);
+      // A good manual run ends an earlier failure. A running or queued folder
+      // gets its own result. The 'done' record also resets the notice count.
+      if (result.state === 'done' && (result.errors || []).length === 0
+        && last && last.state === 'error' && !running.has(id) && queue.indexOf(id) === -1) {
+        attempts.delete(id);
+        clearTimer(retries, id);
+        emit(id, 'done');
+        scheduleRetry(id, now() + settings.recheckMs);
+        return;
+      }
+      notify('manual_run');
+    };
+  }
 
   function pump() {
     if (!started || held || !enabled) return;
@@ -335,6 +380,7 @@ function createScheduler(deps) {
       dropFolder(id);
       return false;
     }
+    noteResult(id, summary);
     if (state === 'signed_out') {
       attempts.delete(id);
       emit(id, 'paused', { reason: 'signed_out' });
@@ -345,6 +391,8 @@ function createScheduler(deps) {
       if (errors.length === 0) {
         attempts.delete(id);
         emit(id, 'done');
+        // Keeps the last check time current for a folder that does not change.
+        if (!rerunPending) scheduleRetry(id, now() + settings.recheckMs);
         return true;
       }
       const retryAt = nextRetryAt(id);
@@ -443,6 +491,7 @@ function createScheduler(deps) {
     attempts.clear();
     watchFailing.clear();
     lastStates.clear();
+    unclean.clear();
     // An in-flight run stops before its next upload. Its completion still frees the slot.
     cancelAll();
     notify('stopped');
@@ -509,10 +558,11 @@ function createScheduler(deps) {
       queued: queue.slice(),
       linked: linkedFolders(),
       states,
+      unclean: Object.fromEntries(unclean),
     };
   }
 
-  return { start, stop, refresh, removeFolder, onSettingsSet, snapshot };
+  return { start, stop, refresh, removeFolder, onSettingsSet, snapshot, trackRun };
 }
 
 module.exports = { createScheduler, DEFAULTS };

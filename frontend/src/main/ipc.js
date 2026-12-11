@@ -116,10 +116,19 @@ async function apiRequest(transport, arg) {
   return { status: result.status, body: result.body };
 }
 
+const NO_LOGIN_ITEM = Object.freeze({ supported: false, isEnabled: () => false, set() {} });
+
 /** Returns {[channel]: async (...args) => data}. */
-function createHandlers({ appState, localFiles, engine, scheduler, transport, dialog, getWindow, media }) {
+function createHandlers({
+  appState, localFiles, engine, scheduler, transport, dialog, getWindow, media,
+  loginItem = NO_LOGIN_ITEM, trackRun = () => () => {},
+}) {
   return {
-    [CHANNELS.getAppState]: async () => appState.getState(),
+    [CHANNELS.getAppState]: async () => ({
+      ...appState.getState(),
+      startAtLoginSupported: loginItem.supported,
+      startAtLogin: loginItem.isEnabled(),
+    }),
 
     [CHANNELS.setServerUrl]: async (url) => {
       const result = await appState.setServerUrl(url);
@@ -194,7 +203,19 @@ function createHandlers({ appState, localFiles, engine, scheduler, transport, di
       buffer: await localFiles.readPreview(folderId, relPath),
     }),
 
-    [CHANNELS.backupFolder]: async (folderId) => engine.backupFolder(folderId),
+    // Manual runs bypass the scheduler, so their result is reported to it here.
+    [CHANNELS.backupFolder]: async (folderId) => {
+      const done = trackRun(folderId);
+      let summary;
+      try {
+        summary = await engine.backupFolder(folderId);
+      } catch (err) {
+        done({ state: err && err.code });
+        throw err;
+      }
+      done(summary);
+      return summary;
+    },
 
     [CHANNELS.backupFile]: async (folderId, relPath) => engine.backupFile(folderId, relPath),
 
@@ -231,7 +252,16 @@ function createHandlers({ appState, localFiles, engine, scheduler, transport, di
     },
 
     [CHANNELS.setSettings]: async (arg) => {
-      const result = appState.setSettings(plainArgument(arg));
+      const settings = plainArgument(arg);
+      // The operating system is the only record of this one, so the config is not written.
+      if (Object.keys(settings).length === 1 && typeof settings.startAtLogin === 'boolean') {
+        loginItem.set(settings.startAtLogin);
+        if (loginItem.supported && loginItem.isEnabled() !== settings.startAtLogin) {
+          throw new AppError('login_item_failed');
+        }
+        return {};
+      }
+      const result = appState.setSettings(settings);
       scheduler.onSettingsSet();
       return result;
     },

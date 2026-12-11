@@ -784,6 +784,9 @@ if (typeof module !== 'undefined') {
     const btn = document.getElementById('backup-now-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Backing up…'; }
     _backupInFlight = true;
+    // The dashboard shows this run and keeps its failure.
+    const dashboard = window.Dashboard || {};
+    if (dashboard.beginBackup) dashboard.beginBackup(folderId);
 
     let r;
     try {
@@ -791,6 +794,7 @@ if (typeof module !== 'undefined') {
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
     }
+    if (dashboard.endBackup) dashboard.endBackup(folderId, r);
 
     function finish(disabled) {
       if (folderId !== currentFolderId) return;

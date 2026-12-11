@@ -203,8 +203,10 @@ class FakeServer {
       expect(call.route).not.toBe('unknown');
       if (call.route === 'scans') expect(call.body).toBeUndefined();
       if (call.route === 'finish') {
-        expect(Object.keys(call.body)).toEqual(['complete']);
-        expect(typeof call.body.complete).toBe('boolean');
+        // A server whose folder list has no last_checked_at refuses `clean`.
+        const keys = 'last_checked_at' in this.folderStats ? ['clean', 'complete'] : ['complete'];
+        expect(Object.keys(call.body).sort()).toEqual(keys);
+        for (const key of keys) expect(typeof call.body[key]).toBe('boolean');
       }
       if (call.route === 'entries') {
         expect(Object.keys(call.body)).toEqual(['entries']);

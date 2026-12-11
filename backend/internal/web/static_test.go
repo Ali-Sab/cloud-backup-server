@@ -324,11 +324,23 @@ func TestAppJSTreeDirShowsMissingBadge(t *testing.T) {
 
 	require.Contains(t, dirBranch, "entry.missing_since !== null")
 	require.Contains(t, dirBranch, "entry.missing_since !== undefined")
-	requireInOrder(t, dirBranch, "entry.missing_since !== undefined", "addText(row, 'missing', 'span', 'badge')")
+	requireInOrder(t, dirBranch, "entry.missing_since !== undefined", "addText(row, 'Not on computer', 'span', 'badge')")
 	require.NotRegexp(t, `innerHTML`, dirBranch, "the badge text is never HTML")
 
 	sink := appSection(t, src, "function addText(", "function clearView(")
 	require.Contains(t, sink, "node.textContent = text;")
+}
+
+// TestAppJSNotOnComputerWording pins the words for a file that is not on the computer and
+// the list of such files.
+func TestAppJSNotOnComputerWording(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, "missing: {title: 'Not on computer', one: 'File', empty: 'No files are missing from the computer. Empty folders may be.'}")
+	require.NotContains(t, src, "addText(row, 'missing', 'span', 'badge')", "every badge says Not on computer")
+	// The count line of that list, and the folder badge, count files only.
+	require.Contains(t, src, "noun = (rows.length === 1 ? 'file' : 'files') + ' not on computer';")
+	require.Contains(t, src, "if (f.missing_file_count > 0) {")
+	require.NotContains(t, src, "f.missing_count", "missing_count includes dirs, which the list does not show")
 }
 
 func TestIndexHTMLIsStatic(t *testing.T) {

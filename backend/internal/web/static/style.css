@@ -136,6 +136,16 @@ p.day {
   font-weight: 600;
 }
 
+/* A badge link sits above the row link and has a 44px tap area. */
+.row.tap > a.badge {
+  position: relative;
+  z-index: 1;
+}
+
+.row.tap > a.badge::after {
+  inset: -11px -4px;
+}
+
 .notice {
   padding: 8px 12px;
   border-radius: 6px;
@@ -240,6 +250,17 @@ input {
 
 select {
   margin: 8px 0;
+}
+
+/* After the row focus rules, which would hide the outline of the badge link. */
+.row.tap > a.badge:focus-visible {
+  outline: 3px solid var(--focus);
+}
+
+.row.tap > a.badge:focus-visible::after {
+  left: -4px;
+  right: -4px;
+  outline: none;
 }
 
 .results {

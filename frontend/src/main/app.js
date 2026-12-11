@@ -21,6 +21,7 @@ const { createScheduler } = require('./scheduler');
 const { createTrayStatus } = require('./tray-status');
 const { createTray } = require('./tray-icon');
 const { createFailureNotifier } = require('./failure-notifier');
+const { createLoginItem } = require('./login-item');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
@@ -29,6 +30,7 @@ const PERMITTED = 'clipboard-sanitized-write';
 async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
   keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {},
+  loginItem = null, startHidden = false,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
 
@@ -224,6 +226,8 @@ async function startApp(electron, {
 
   const handlers = createHandlers({
     appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
+    loginItem: loginItem || createLoginItem({ app }),
+    trackRun: scheduler.trackRun,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
 
@@ -283,7 +287,8 @@ async function startApp(electron, {
     return createWindow();
   }
 
-  createWindow();
+  // A start at sign-in opens no window. The tray, the Dock or a second start opens one.
+  if (!(startHidden && keepAlive)) createWindow();
   booted = true;
   if (keepAlive) {
     try {
@@ -308,6 +313,8 @@ async function startApp(electron, {
       tray = null;
     }
   }
+  // With no tray and no keep-alive host, a hidden app could not be reached.
+  if (!win && startHidden && !keepsRunning()) createWindow();
   // The tooltip must be correct from the first hover, not only after the
   // first scheduler record.
   trayStatus.update();

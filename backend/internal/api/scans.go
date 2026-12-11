@@ -179,6 +179,7 @@ func (s *Server) finishScan(w http.ResponseWriter, r *http.Request, p auth.Princ
 	}
 	var body struct {
 		Complete bool `json:"complete"`
+		Clean    bool `json:"clean"`
 	}
 	if !decodeJSON(w, r, &body, maxJSONBody, s.jsonTimeout) {
 		return
@@ -186,7 +187,7 @@ func (s *Server) finishScan(w http.ResponseWriter, r *http.Request, p auth.Princ
 	var missing int64
 	if !s.mutate(w, r, p, "finish scan", func() error {
 		var err error
-		missing, err = s.st.FinishScan(r.Context(), f.ID, scanID, body.Complete, s.now().UnixMilli())
+		missing, err = s.st.FinishScanChecked(r.Context(), f.ID, scanID, body.Complete, body.Clean, s.now().UnixMilli())
 		return err
 	}) {
 		return

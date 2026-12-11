@@ -161,7 +161,14 @@ function makeDeps() {
     close: jest.fn(async () => {}),
     releaseAll: jest.fn(async () => {}),
   };
-  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win, media };
+  // The operating system record of "start with the computer".
+  const os = { enabled: false };
+  const loginItem = {
+    supported: true,
+    isEnabled: jest.fn(() => os.enabled),
+    set: jest.fn((open) => { os.enabled = open; }),
+  };
+  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win, media, loginItem };
 }
 
 /** Handlers, and the same handlers behind registerIpc with a trusted sender. */
@@ -527,7 +534,9 @@ describe('createHandlers', () => {
   });
 
   test.each([
-    ['getAppState', [], { serverUrl: 'https://h', signedIn: false }],
+    ['getAppState', [], {
+      serverUrl: 'https://h', signedIn: false, startAtLoginSupported: true, startAtLogin: false,
+    }],
     ['getFolderLinks', [], { links: { 7: '/data' } }],
     ['readDirectory', [7], { entries: [], complete: true, errors: [] }],
     ['backupFolder', [7], { state: 'done' }],
@@ -549,6 +558,106 @@ describe('createHandlers', () => {
     expect(result.ok).toBe(true);
     expect(Object.keys(result.data)).toEqual(['buffer']);
     expect(result.data.buffer.byteLength).toBe(3);
+  });
+});
+
+describe('manual folder backup reports its result', () => {
+  const tracked = () => {
+    const deps = makeDeps();
+    const done = jest.fn();
+    const trackRun = jest.fn(() => done);
+    const handlers = createHandlers({ ...deps, trackRun });
+    return { ...deps, trackRun, done, run: () => handlers[CHANNELS.backupFolder](7) };
+  };
+
+  test('tracking starts before the run and gets the summary', async () => {
+    const t = tracked();
+    const summary = { state: 'done', errors: [] };
+    t.engine.backupFolder.mockImplementation(async () => {
+      expect(t.trackRun.mock.calls).toEqual([[7]]);
+      expect(t.done).not.toHaveBeenCalled();
+      return summary;
+    });
+    await expect(t.run()).resolves.toBe(summary);
+    expect(t.done.mock.calls).toEqual([[summary]]);
+  });
+
+  test('a run that throws reports its code and still throws', async () => {
+    const t = tracked();
+    const err = Object.assign(new Error('x'), { code: 'folder_in_bin' });
+    t.engine.backupFolder.mockRejectedValue(err);
+    await expect(t.run()).rejects.toBe(err);
+    expect(t.done.mock.calls).toEqual([[{ state: 'folder_in_bin' }]]);
+  });
+
+  test('a single file backup is not reported', async () => {
+    const deps = makeDeps();
+    const trackRun = jest.fn(() => () => {});
+    await createHandlers({ ...deps, trackRun })[CHANNELS.backupFile](7, 'a');
+    expect(trackRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('start with the computer', () => {
+  test('getAppState reads the login item, not the config', async () => {
+    const t = setup();
+    t.appState.getState.mockReturnValue({ signedIn: true, startAtLogin: false });
+    t.loginItem.isEnabled.mockReturnValue(true);
+    await expect(t.invoke('getAppState')).resolves.toStrictEqual({
+      ok: true, data: { signedIn: true, startAtLoginSupported: true, startAtLogin: true },
+    });
+  });
+
+  test('without a login item the state says unsupported and a write does nothing', async () => {
+    const { loginItem, ...deps } = makeDeps();
+    const handlers = createHandlers(deps);
+    await expect(handlers[CHANNELS.getAppState]()).resolves.toStrictEqual({
+      serverUrl: 'https://h', signedIn: false, startAtLoginSupported: false, startAtLogin: false,
+    });
+    await expect(handlers[CHANNELS.setSettings]({ startAtLogin: true })).resolves.toStrictEqual({});
+    expect(deps.appState.setSettings).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])('startAtLogin %s goes to the login item and nowhere else', async (value) => {
+    const t = setup();
+    t.loginItem.isEnabled.mockReturnValueOnce(value);
+    await expect(t.invoke('setSettings', { startAtLogin: value }))
+      .resolves.toStrictEqual({ ok: true, data: {} });
+    expect(t.loginItem.set.mock.calls).toStrictEqual([[value]]);
+    expect(t.appState.setSettings).not.toHaveBeenCalled();
+    expect(t.scheduler.onSettingsSet).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])('a write of %s that does not take gives login_item_failed', async (value) => {
+    const t = setup();
+    t.loginItem.set.mockImplementation(() => {});
+    t.loginItem.isEnabled.mockReturnValue(!value);
+    await expect(t.invoke('setSettings', { startAtLogin: value }))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'login_item_failed' } });
+    expect(t.loginItem.set.mock.calls).toStrictEqual([[value]]);
+  });
+
+  test('a throw from the login item is an error and saves nothing', async () => {
+    const t = setup();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    t.loginItem.set.mockImplementation(() => { throw new Error('/home/jo/secret'); });
+    await expect(t.invoke('setSettings', { startAtLogin: true }))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'internal_error' } });
+    expect(t.appState.setSettings).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a string', { startAtLogin: 'true' }],
+    ['a number', { startAtLogin: 1 }],
+    ['a null', { startAtLogin: null }],
+    ['a second key', { startAtLogin: true, autoBackup: false }],
+  ])('%s takes the app state path, which refuses it', async (_label, arg) => {
+    const t = setup();
+    t.appState.setSettings.mockImplementation(() => { throw new AppError('invalid_argument'); });
+    await expect(t.invoke('setSettings', arg))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
+    expect(t.loginItem.set).not.toHaveBeenCalled();
+    expect(t.appState.setSettings.mock.calls).toStrictEqual([[arg]]);
   });
 });
 

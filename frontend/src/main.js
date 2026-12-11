@@ -14,7 +14,11 @@ require('./main/media').registerMediaScheme(electron.protocol);
 
 // The shipped app keeps running after the window closes: the tray is the way
 // back in, and auto-backup runs with no window. The harness overrides this.
-require('./main/app').startApp(electron, { keepAlive: true }).catch((err) => {
+require('./main/app').startApp(electron, {
+  keepAlive: true,
+  // The login entry passes this flag.
+  startHidden: process.argv.includes('--hidden'),
+}).catch((err) => {
   console.error('[main] start failed:', err && (err.code || err.name));
   electron.app.quit();
 });

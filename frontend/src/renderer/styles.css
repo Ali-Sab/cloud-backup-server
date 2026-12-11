@@ -888,7 +888,15 @@ input.input-error:focus {
 .skeleton-card-sub  { height: 11px; width: 65%; }
 
 /* ---- Dashboard summary strip (#15) ---- */
-.summary-stat-value--sm { font-size: 0.95rem; }
+.dashboard-overall { margin-bottom: 12px; font-weight: 600; overflow-wrap: anywhere; }
+
+/* Backup status words. The words carry the state; the colour is extra. */
+.folder-status { font-size: 0.8rem; font-weight: 600; }
+.dashboard-overall[data-tone="ok"], .folder-status[data-tone="ok"] { color: var(--color-success); }
+.dashboard-overall[data-tone="info"], .folder-status[data-tone="info"] { color: var(--color-muted); }
+.dashboard-overall[data-tone="warn"], .folder-status[data-tone="warn"] { color: var(--color-warning); }
+.dashboard-overall[data-tone="bad"], .folder-status[data-tone="bad"] { color: var(--color-error); }
+.dashboard-overall[data-tone="busy"], .folder-status[data-tone="busy"] { color: var(--color-primary); }
 
 .dashboard-summary {
   display: flex;
@@ -919,23 +927,6 @@ input.input-error:focus {
   letter-spacing: 0.06em;
   margin-top: 2px;
 }
-
-/* ---- Folder card storage bar (#16) ---- */
-.folder-freshness-bar {
-  height: 4px;
-  background: var(--color-border);
-  border-radius: 0;
-  margin: 8px -24px 0;
-  overflow: hidden;
-}
-.folder-freshness-fill {
-  height: 100%;
-  border-radius: 0;
-  transition: width 0.4s ease;
-}
-.folder-freshness-fill.health-green  { background: var(--color-success); }
-.folder-freshness-fill.health-amber  { background: var(--color-warning); }
-.folder-freshness-fill.health-red    { background: var(--color-error); }
 
 /* ---- Empty state (#17) ---- */
 .empty-state {
@@ -1040,7 +1031,7 @@ input.input-error:focus {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
-  padding: 18px 24px 0;
+  padding: 18px 24px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1056,8 +1047,9 @@ input.input-error:focus {
 }
 .folder-card-name-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
 }
 .folder-card:hover { border-color: var(--color-primary); }
 
@@ -1065,6 +1057,7 @@ input.input-error:focus {
 .folder-card-icon  { font-size: 1.6rem; line-height: 26px; flex-shrink: 0; }
 .folder-card-info  { min-width: 0; }
 .folder-card-name  {
+  max-width: 100%;
   font-weight: 600;
   font-size: 1rem;
   white-space: nowrap;
@@ -1185,17 +1178,6 @@ input.input-error:focus {
 .file-preview-btn:focus-visible { opacity: 0.6; }
 .file-preview-btn:hover,
 .file-preview-btn:focus-visible { opacity: 1 !important; border-color: var(--color-border); color: var(--color-primary); }
-
-/* ---- Folder health dot (#6) ---- */
-.folder-health-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.folder-health-dot.health-green  { background: var(--color-success); }
-.folder-health-dot.health-amber  { background: var(--color-warning); }
-.folder-health-dot.health-red    { background: var(--color-error); }
 
 /* ---- Backup progress bar (#8) ---- */
 .backup-progress {
@@ -1876,6 +1858,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   gap: 16px;
 }
 .settings-row--column { flex-direction: column; align-items: flex-start; }
+.settings-row + .settings-row { margin-top: 14px; }
 .settings-row-label {
   display: flex;
   flex-direction: column;
@@ -2431,17 +2414,11 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   .device-item > .btn-secondary { grid-area: 3 / 1 / 4 / 3; justify-self: end; }
   .folder-import .import-phone-btn { padding-left: 8px; padding-right: 8px; }
 
-  .summary-stat-value--sm { font-size: 0.85rem; }
   .summary-stat { padding: 10px 6px; }
 }
 
-/* The four summary stats could not shrink: at narrow widths the last one was
-   clipped and "just now" wrapped, so the Last backup label fell out of line
-   with its neighbours. Below 600 px they sit two per row, where every value
-   fits on one line. The 0.85rem value and the tighter padding are kept in
-   the 400 px block above; a common bottom-aligned value line box keeps the
-   smaller value's label level with the others. An absolute date toggled in
-   the Last backup cell may wrap rather than be clipped. */
+/* Below 600 px the summary stats sit two per row and the last one takes a full
+   row, so that no value is clipped. */
 @media (max-width: 600px) {
   .dashboard-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary-stat-value {
@@ -2454,5 +2431,5 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
     border-right: none;
     border-bottom: 1px solid var(--color-border);
   }
-  .summary-stat:nth-last-child(-n + 2) { border-bottom: none; }
+  .summary-stat:last-child { grid-column: 1 / -1; border-bottom: none; }
 }

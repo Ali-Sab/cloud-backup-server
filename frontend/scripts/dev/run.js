@@ -28,8 +28,8 @@ const { root: ROOT, userData: USER_DATA, debugPort: DEBUG_PORT } =
   bootstrap(app, path.join(__dirname, '.harness'));
 const FILES = path.join(ROOT, 'files');
 const FILES2 = path.join(ROOT, 'files2');
-// An aged server-only file in Notebook puts that folder's last backup three
-// days back, so the dashboard's amber freshness state can be driven and
+// An aged server-only file in Notebook puts that folder's last upload ten
+// days back, so the dashboard's attention state can be driven and
 // screenshotted. It implies the third folder (below).
 const AGED_FOLDER = process.env.HARNESS_AGED_FOLDER === '1';
 // A third linked folder proves the gate-queued state in the dashboard flow.
@@ -51,7 +51,7 @@ const PHONE_FOLDERS = process.env.HARNESS_PHONE_FOLDERS === '1';
 const FAST_RETRY = process.env.HARNESS_FAST_RETRY === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
-const AGED_TEXT = 'Seeded three days ago, so the dashboard shows an aged folder.\n';
+const AGED_TEXT = 'Seeded ten days ago, so the dashboard shows an aged folder.\n';
 
 const DEMO = {
   'readme.txt': 'Cloud Backup harness demo.\nEdit me and back up again.\n',
@@ -130,6 +130,23 @@ function fakeSignIn() {
     cancel() {},
   };
 }
+
+// The harness must not add a real login entry, so this stand-in keeps the state
+// in <root>/login-item.json. A flow reads and removes that file.
+const LOGIN_ITEM_FILE = path.join(ROOT, 'login-item.json');
+const fakeLoginItem = {
+  supported: true,
+  isEnabled() {
+    try {
+      return JSON.parse(fs.readFileSync(LOGIN_ITEM_FILE, 'utf8')).openAtLogin === true;
+    } catch {
+      return false;
+    }
+  },
+  set(open) {
+    fs.writeFileSync(LOGIN_ITEM_FILE, JSON.stringify({ openAtLogin: open }));
+  },
+};
 
 /**
  * Drives the real tray handlers from a flow. The tray icon itself cannot be
@@ -242,7 +259,7 @@ async function main() {
   const notebook = THIRD_FOLDER ? fake.addFolder('Notebook') : null;
   if (AGED_FOLDER) {
     fake.addVersion(notebook.id, 'aged-notebook.txt', AGED_TEXT, {
-      created_at: Date.now() - 3 * 86_400_000,
+      created_at: Date.now() - 10 * 86_400_000,
     });
   }
   const v1 = fake.addVersion(folder.id, 'readme.txt', SEED_V1_TEXT, {
@@ -277,6 +294,7 @@ async function main() {
     startSignIn: fakeSignIn,
     hostname: () => DEVICE_NAME,
     seedToken: MIGRATE_SEED ? TOKEN : null,
+    loginItem: fakeLoginItem,
     keepAlive: KEEP_ALIVE,
     // xvfb has no tray host, so the probe drives the handlers without one.
     keepAliveWithoutTray: KEEP_ALIVE,

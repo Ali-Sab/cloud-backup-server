@@ -60,7 +60,7 @@ Session means a bearer token or a valid cookie.
 | DELETE `/backup/api/folders/{id}/versions/{versionID}` | session | | 200 `{trash_id, kind}` |
 | POST `/backup/api/folders/{id}/scans` | session | | 201 `{scan_id}` |
 | POST `/backup/api/folders/{id}/scans/{scanID}/entries` | session | `{entries}` | 200 `{results}` |
-| POST `/backup/api/folders/{id}/scans/{scanID}/finish` | session | `{complete}` | 200 `{missing}` |
+| POST `/backup/api/folders/{id}/scans/{scanID}/finish` | session | `{complete, clean?}` | 200 `{missing}` |
 | GET `/backup/api/history` | session | `?folder_id=&before_id=&limit=` | `{items}` |
 | DELETE `/backup/api/account/data` | session | `{confirm}` | 200 `{trash_id, kind}` |
 | GET `/backup/api/bin` | session | | `{items, total_size}` |
@@ -206,7 +206,9 @@ A scan has three steps:
    The body must arrive within 2 min, or the response is 408 `request body timeout`. The server
    processes at most 2 scan requests at once. A scan request that waits more than 30 s for a slot
    answers 503 `server is busy` with `Retry-After: 5`, and the body is not read.
-3. `POST .../scans/{scanID}/finish` with `complete`. When `complete` is true, every file that the
+3. `POST .../scans/{scanID}/finish` with `complete` and, optionally, `clean`. Send `clean` true only
+   when no file had an error or was left out. A scan with both `complete` and `clean` true sets the
+   folder's `last_checked_at`; a later finished scan without both clears it. A server whose folder list has no `last_checked_at` refuses `clean`. When `complete` is true, every file that the
    scan did not see gets `missing_since`. Dirs that the scan did not see get `missing_since` only
    when the scan carried dir entries; a files-only scan does not label dirs. The response is
    `{missing}`, the count of files and dirs marked missing by this scan. A file with an `ok` row in
@@ -309,9 +311,13 @@ also when it has the same name as an old one. To detect another account, compare
 `last_used_at` int, `current` bool (true for the session that made the request).
 
 **Folder** (one item of `folders`, and the body of 201): `id` int, `name` string, `created_at` int,
-`file_count` int, `total_bytes` int, `missing_count` int, `last_backup_at` int, nullable. The 201
-response sends the counts as 0 and `last_backup_at` as `null`. `missing_count` counts missing files
-and missing dirs. `file_count` and `total_bytes` count files only.
+`file_count` int, `total_bytes` int, `missing_count` int, `last_backup_at` int, nullable,
+`last_checked_at` int, nullable, `newest_file_at` int, nullable, `missing_file_count` int. The 201
+response sends the counts as 0 and the three times as `null`. `last_checked_at` is when the newest
+finished scan finished, if that scan was `complete` and `clean`; otherwise it is `null`. The server
+keeps finished scans for 7 days, so an older check can become `null`. `newest_file_at` is the latest `mtime_ms` of the current versions of the live files; a
+`mtime_ms` of 0 does not count. `missing_count` counts missing files
+and missing dirs; `missing_file_count` counts missing files only. `file_count` and `total_bytes` count files only.
 
 **Version**: `id` int, `version` int, `sha256` string, `size` int, `mtime_ms` int, `created_at` int,
 `restored_from_version_id` int, nullable, `device_name` string.

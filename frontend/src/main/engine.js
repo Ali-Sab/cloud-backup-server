@@ -605,9 +605,16 @@ class BackupEngine {
 
     try {
       this._checkLink(id, run.link);
+      const body = { complete: run.complete };
+      // An older server rejects a field that it does not know.
+      if ('last_checked_at' in folder) {
+        // A file whose name the server cannot hold is not backed up.
+        body.clean = run.complete && summary.errors.length === 0
+          && !summary.skipped.some((s) => s.reason === 'unsupported_name');
+      }
       const fin = await this._request(id, () => {
         this._guard(id, run.link);
-        return this.transport.json('POST', this._url(id, `scans/${run.scanId}/finish`), { complete: run.complete });
+        return this.transport.json('POST', this._url(id, `scans/${run.scanId}/finish`), body);
       }, 200, (b) => Boolean(b && Number.isSafeInteger(b.missing) && b.missing >= 0), 'server_unavailable', run.link);
       summary.missing = fin.missing;
       run.state = 'done';

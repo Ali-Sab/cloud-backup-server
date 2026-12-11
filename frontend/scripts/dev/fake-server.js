@@ -125,7 +125,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
   const trees = new Map(); // folder id -> { files: Map, dirs: Map, missing: Map }
   const content = new Map(); // version id -> Buffer
   const history = [];
-  const scans = new Map(); // scan id -> { folderId, seen:Set, sawDirs:boolean, complete:boolean }
+  const scans = new Map(); // scan id -> { folderId, seen:Set, sawDirs, complete, clean, finished_at }
   let nextVersionId = 1;
   let nextScanId = 1;
   let nextTrashId = 1;
@@ -239,15 +239,25 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         }
       }
     }
+    // As on the server: only a complete scan with no file errors counts as a check, and
+    // the newest file date comes from the current versions.
+    // Only the newest finished scan counts. Map order is id order, which breaks a tie.
+    const newest = [...scans.values()]
+      .filter((s) => s.folderId === folder.id && s.finished_at !== null)
+      .reduce((best, s) => (!best || s.finished_at >= best.finished_at ? s : best), null);
+    const missingFiles = list.filter((p) => missingOf(folder.id, p) !== null).length;
+    const dates = list.map((p) => current(folder.id, p).mtime_ms).filter(Boolean);
     return {
       id: folder.id,
       name: folder.name,
       created_at: folder.created_at,
       file_count: list.length,
       total_bytes: list.reduce((sum, p) => sum + current(folder.id, p).size, 0),
-      missing_count: list.filter((p) => missingOf(folder.id, p) !== null).length
-        + [...tree.dirs.values()].filter((since) => since !== null).length,
+      missing_count: missingFiles + [...tree.dirs.values()].filter((since) => since !== null).length,
+      missing_file_count: missingFiles,
       last_backup_at: lastBackupAt,
+      last_checked_at: newest && newest.complete && newest.clean ? newest.finished_at : null,
+      newest_file_at: dates.length ? Math.max(...dates) : null,
     };
   }
 
@@ -669,7 +679,9 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     }
     if (rest === 'scans' && m === 'POST') {
       const id = nextScanId++;
-      scans.set(id, { folderId, seen: new Set(), sawDirs: false, complete: false });
+      scans.set(id, {
+        folderId, seen: new Set(), sawDirs: false, complete: false, clean: false, finished_at: null,
+      });
       return json(res, 201, { scan_id: id });
     }
 
@@ -688,7 +700,14 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         }) });
       }
       if (scan[2] === 'finish' && m === 'POST') {
+        // The real server refuses a field that it does not know.
+        if (Object.entries(body || {}).some(([key, value]) => !['complete', 'clean'].includes(key)
+          || typeof value !== 'boolean')) {
+          return json(res, 400, { error: 'invalid request body' });
+        }
         run.complete = !!(body && body.complete);
+        run.clean = !!(body && body.clean);
+        run.finished_at = Date.now();
         let count = 0;
         if (run.complete) {
           for (const filePath of tree.files.keys()) {
@@ -806,6 +825,12 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       treeOf(folderId ?? firstFolderId()).dirs.set(dirPath, now);
     },
     markFileMissing: (filePath, folderId) => treeOf(folderId ?? firstFolderId()).missing.set(filePath, now),
+    /** Seeds a complete scan with no file errors that finished at `at`. */
+    markChecked: (folderId, at) => {
+      scans.set(nextScanId++, {
+        folderId, seen: new Set(), sawDirs: false, complete: true, clean: true, finished_at: at,
+      });
+    },
     // A harness stand-in for POST device/token, never an HTTP route. The real
     // route creates a session row and returns its id; here a session is a device
     // row, so a fresh sign-in gets a new device id. The token is random so the

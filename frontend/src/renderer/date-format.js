@@ -5,8 +5,8 @@
  *
  * formatDateTime(ms) is the single absolute format: locale-aware, short
  * month, two-digit hour and minute, no seconds. relativeTime(ms) is the
- * single relative vocabulary for the two toggle surfaces (the dashboard
- * "Last backup" stat and the Activity Log time cell); past 30 days it
+ * single relative vocabulary for the two toggle surfaces (the folder card
+ * time and the Activity Log time cell); past 30 days it
  * returns the absolute form, because a day count past 30 says less than
  * the date itself.
  *

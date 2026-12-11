@@ -19,8 +19,10 @@
   var kinds = {
     photos: {title: 'Photos', one: 'Photo', empty: 'No photos in this folder.'},
     live: {title: 'Live Photos', one: 'Live Photo', empty: 'No Live Photos in this folder.'},
-    videos: {title: 'Videos', one: 'Video', empty: 'No videos in this folder.'}
+    videos: {title: 'Videos', one: 'Video', empty: 'No videos in this folder.'},
+    missing: {title: 'Not on computer', one: 'File', empty: 'No files are missing from the computer. Empty folders may be.'}
   };
+  var staleMs = 7 * 24 * 60 * 60 * 1000;
 
   function el(tag) {
     return document.createElement(tag);
@@ -99,6 +101,36 @@
       return 'Never';
     }
     return new Date(ms).toLocaleString();
+  }
+
+  function timeAgo(ms) {
+    var minutes = Math.floor(ms / 60000);
+    if (minutes < 1) {
+      return 'just now';
+    }
+    var n = minutes;
+    var unit = 'minute';
+    if (minutes >= 1440) {
+      n = Math.floor(minutes / 1440);
+      unit = 'day';
+    } else if (minutes >= 60) {
+      n = Math.floor(minutes / 60);
+      unit = 'hour';
+    }
+    return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago';
+  }
+
+  // The page cannot see a failure on the computer, so it never says that all is backed up.
+  function backupStatus(folder, now) {
+    var checked = folder.last_checked_at;
+    if (checked && now - checked <= staleMs) {
+      return {text: 'Checked ' + timeAgo(now - checked), attention: false};
+    }
+    var uploaded = folder.last_backup_at;
+    if (uploaded) {
+      return {text: 'Last upload ' + timeAgo(now - uploaded), attention: now - uploaded > staleMs};
+    }
+    return {text: 'Nothing backed up yet', attention: true};
   }
 
   function parentDir(path) {
@@ -371,7 +403,8 @@
       var live = isLiveStillName(f.path) && clipNames(baseName(f.path)).some(function (name) {
         return clips.has(liveDir + '/' + name);
       });
-      var keep = kind === 'photos' ? isPhotoName(f.path) :
+      var keep = kind === 'missing' ? f.missing :
+        kind === 'photos' ? isPhotoName(f.path) :
         kind === 'live' ? live : isVideoName(f.path) && !inLiveDir(f.path);
       if (keep) {
         out.push({path: f.path, size: f.size, mtime: f.mtime, missing: f.missing, live: live, day: f.day});
@@ -1110,17 +1143,30 @@
         addText(view, 'No folders yet.', 'p', 'meta');
         return;
       }
+      var now = Date.now();
+      var attention = folders.filter(function (f) {
+        return backupStatus(f, now).attention;
+      }).length;
+      addText(view, attention === 0 ? 'All folders checked or updated in the last 7 days' :
+        attention + (attention === 1 ? ' folder needs attention' : ' folders need attention'),
+        'p', attention === 0 ? 'meta' : 'warn');
       folders.forEach(function (f) {
         var row = el('div');
         row.className = 'row tap';
         var name = link('#/f/' + f.id + '?dir=', f.name);
         name.className = 'name';
         row.appendChild(name);
+        var status = backupStatus(f, now);
+        addText(row, status.text, 'span', status.attention ? 'warn' : 'meta');
+        if (f.newest_file_at) {
+          addText(row, 'Newest file dated ' + dayLabel(dayOf('', f.newest_file_at)), 'span', 'meta');
+        }
         addText(row, 'Files: ' + f.file_count, 'span', 'meta');
         addText(row, 'Size: ' + fmtBytes(f.total_bytes), 'span', 'meta');
-        addText(row, 'Last backup: ' + fmtDate(f.last_backup_at), 'span', 'meta');
-        if (f.missing_count > 0) {
-          addText(row, 'missing: ' + f.missing_count, 'span', 'badge');
+        if (f.missing_file_count > 0) {
+          var badge = link(typeHash(f.id, 'missing'), f.missing_file_count + ' not on computer');
+          badge.className = 'badge';
+          row.appendChild(badge);
         }
         view.appendChild(row);
       });
@@ -1236,7 +1282,7 @@
           }
           row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), text));
           if (entry.missing_since !== null && entry.missing_since !== undefined) {
-            addText(row, 'missing', 'span', 'badge');
+            addText(row, 'Not on computer', 'span', 'badge');
           }
         } else {
           row.appendChild(link(fileHash(id, full), entry.name));
@@ -1246,7 +1292,7 @@
           if (entry.file) {
             addText(row, fmtBytes(entry.file.current.size), 'span', 'meta');
             if (entry.file.missing_since !== null && entry.file.missing_since !== undefined) {
-              addText(row, 'missing', 'span', 'badge');
+              addText(row, 'Not on computer', 'span', 'badge');
             }
           }
         }
@@ -1287,7 +1333,7 @@
       row.className = 'row tap';
       row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(dir + '/' + e.name), e.name));
       if (e.missing_since !== null && e.missing_since !== undefined) {
-        addText(row, 'missing', 'span', 'badge');
+        addText(row, 'Not on computer', 'span', 'badge');
       }
       view.appendChild(row);
     });
@@ -1314,7 +1360,7 @@
         row.appendChild(link(fileHash(id, item.path, type), baseName(item.path)));
         addText(row, fmtBytes(item.size), 'span', 'meta');
         if (item.missing) {
-          addText(row, 'missing', 'span', 'badge');
+          addText(row, 'Not on computer', 'span', 'badge');
         }
         if (lastFile !== null && lastFile.id === id && lastFile.path === item.path) {
           lastRow = row;
@@ -1504,13 +1550,17 @@
           return;
         }
         body.appendChild(sortControl(render));
-        var count = addText(body, '', 'p', 'meta count');
+        var count = addText(body, '', 'p', kind === 'missing' ? 'count' : 'meta count');
         var list = el('div');
         body.appendChild(list);
 
         function render() {
           var rows = filterMedia(files, kind);
-          count.textContent = rows.length.toLocaleString() + ' ' + (rows.length === 1 ? kinds[kind].one : kinds[kind].title);
+          var noun = rows.length === 1 ? kinds[kind].one : kinds[kind].title;
+          if (kind === 'missing') {
+            noun = (rows.length === 1 ? 'file' : 'files') + ' not on computer';
+          }
+          count.textContent = rows.length.toLocaleString() + ' ' + noun;
           var fragment = document.createDocumentFragment();
           var lastRow = null;
           rows.forEach(function (item) {
@@ -1526,7 +1576,7 @@
               addText(row, 'Live Photo', 'span', 'meta');
             }
             if (item.missing) {
-              addText(row, 'missing', 'span', 'badge');
+              addText(row, 'Not on computer', 'span', 'badge');
             }
             if (lastFile !== null && lastFile.id === id && lastFile.path === item.path) {
               lastRow = row;

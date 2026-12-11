@@ -445,7 +445,7 @@ module.exports = {
       Array.from(row.querySelectorAll('.badge')).map((b) => b.textContent).join(),
     ])`);
     const wantedRows = [
-      ['Video/VID_0001.MOV', ''], ['IMG_0003.JPG', ''], ['BURST_10.JPG', ''], ['BURST_2.JPG', 'missing'],
+      ['Video/VID_0001.MOV', ''], ['IMG_0003.JPG', ''], ['BURST_10.JPG', ''], ['BURST_2.JPG', 'Not on computer'],
     ].map(([name, badge]) => [fileHash('2026-02-10/' + name, 'day'), 1, badge]);
     if (js(dayRows) !== js(wantedRows)) t.fail('[link, size, badge] of the day rows is ' + js(dayRows));
     await rowsTappable(t, 'a day page');

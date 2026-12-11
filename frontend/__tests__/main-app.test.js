@@ -46,7 +46,9 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
   if (token) {
     fs.writeFileSync(path.join(userData, 'token.bin'), Buffer.from('enc:' + token).toString('base64'));
   }
-  const fake = { userData, windows: [], handlers: new Map(), storageUses: [] };
+  // A temporary home, so that no test can reach the real one.
+  const home = makeTmp();
+  const fake = { userData, home, windows: [], handlers: new Map(), storageUses: [] };
 
   const app = new EventEmitter();
   app.isPackaged = packaged;
@@ -54,9 +56,16 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
   app.quit = jest.fn();
   app.whenReady = jest.fn(() => ready);
   app.getPath = jest.fn((name) => {
+    if (name === 'home') return home;
     if (name !== 'userData') throw new Error('unexpected path ' + name);
     return userData;
   });
+  app.getAppPath = jest.fn(() => path.join(SRC, '..'));
+  fake.launchItems = [];
+  app.setLoginItemSettings = jest.fn(({ openAtLogin, name }) => {
+    fake.launchItems = openAtLogin ? [{ name, scope: 'user', enabled: true }] : [];
+  });
+  app.getLoginItemSettings = jest.fn(() => ({ openAtLogin: false, launchItems: fake.launchItems }));
 
   class BrowserWindow extends EventEmitter {
     static getAllWindows() {
@@ -492,6 +501,26 @@ describe('tray and keep-alive', () => {
     expect(fake.started.trayTooltip()).toBe('Cloud Backup');
   });
 
+  test('a failed manual backup reaches the tray and a window opened later', async () => {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: path.join(makeTmp(), 'Documents') } } }),
+      token: 'tok-1',
+    }, { keepAlive: true });
+    // Stopped, so no automatic run or queue takes part. A manual run still reports.
+    lastScheduler().stop();
+    expect(fake.trays[0].tooltip).toBe('Cloud Backup');
+
+    await expect(fake.invoke('backupFolder', 7))
+      .resolves.toMatchObject({ ok: true, data: { state: 'unavailable' } });
+    expect(fake.trays[0].tooltip).toBe('Last error in Documents');
+
+    fake.closeWindow(fake.windows[0]);
+    fake.started.trayOpen();
+    expect(fake.windows).toHaveLength(2);
+    await expect(fake.invoke('getSchedulerState'))
+      .resolves.toMatchObject({ ok: true, data: { unclean: { 7: { failed: true } } } });
+  });
+
   test('W11: the tooltip updates as the tray is created and reports auto-backup off', async () => {
     const fake = await boot({
       config: config({
@@ -583,12 +612,14 @@ describe('wiring', () => {
   const folders = { method: 'GET', path: '/backup/api/folders' };
 
   test('the app state comes from the user data folder', async () => {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
     const fake = await boot({ config: config(), token: 'tok-1' });
     await expect(fake.invoke('getAppState')).resolves.toStrictEqual({
       ok: true,
       data: {
         serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
         configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
+        startAtLoginSupported: false, startAtLogin: false,
       },
     });
   });
@@ -1044,6 +1075,98 @@ describe('failure notices', () => {
   });
 });
 
+describe('start with the computer', () => {
+  const fakeLoginItem = () => {
+    const item = {
+      supported: true, enabled: false,
+      isEnabled: jest.fn(() => item.enabled),
+      set: jest.fn((open) => { item.enabled = open; }),
+    };
+    return item;
+  };
+  const savedConfig = (fake) => JSON.parse(fs.readFileSync(path.join(fake.userData, 'config.json'), 'utf8'));
+
+  test('the loginItem option drives the state and the setting, and the config is not written', async () => {
+    const loginItem = fakeLoginItem();
+    const fake = await boot({ config: config() }, { loginItem });
+    await expect(fake.invoke('setSettings', { startAtLogin: true }))
+      .resolves.toStrictEqual({ ok: true, data: {} });
+    expect(loginItem.set.mock.calls).toStrictEqual([[true]]);
+    await expect(fake.invoke('getAppState'))
+      .resolves.toMatchObject({ data: { startAtLoginSupported: true, startAtLogin: true } });
+    expect(savedConfig(fake).startAtLogin).toBe(false);
+  });
+
+  test.each([
+    ['a value that is not a boolean', { startAtLogin: 'yes' }],
+    ['a second key', { startAtLogin: true, autoBackup: false }],
+  ])('%s is refused and changes nothing', async (_label, arg) => {
+    const loginItem = fakeLoginItem();
+    const fake = await boot({ config: config() }, { loginItem });
+    await expect(fake.invoke('setSettings', arg))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
+    expect(loginItem.set).not.toHaveBeenCalled();
+    expect(savedConfig(fake)).toMatchObject({ autoBackup: true, startAtLogin: false });
+  });
+
+  test('the default login item uses the app of this process', async () => {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+    const fake = await boot({ config: config() });
+    await expect(fake.invoke('setSettings', { startAtLogin: true }))
+      .resolves.toStrictEqual({ ok: true, data: {} });
+    expect(fake.electron.app.setLoginItemSettings.mock.calls).toStrictEqual([[{
+      openAtLogin: true,
+      name: 'Cloud Backup',
+      path: `"${process.execPath}"`,
+      args: [`"${path.join(SRC, '..')}"`, '--hidden'],
+    }]]);
+    await expect(fake.invoke('getAppState'))
+      .resolves.toMatchObject({ data: { startAtLoginSupported: true, startAtLogin: true } });
+  });
+
+  test('a hidden start with a tray opens no window until one is asked for', async () => {
+    const fake = await boot({}, { keepAlive: true, startHidden: true });
+    expect(fake.trays).toHaveLength(1);
+    expect(fake.windows).toHaveLength(0);
+    fake.started.trayOpen();
+    expect(fake.windows).toHaveLength(1);
+    expect(fake.windows[0].loadFile).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['second-instance', 'activate'])('after a hidden start, %s opens the window', async (event) => {
+    const fake = await boot({}, { keepAlive: true, startHidden: true });
+    expect(fake.windows).toHaveLength(0);
+    fake.electron.app.emit(event);
+    expect(fake.windows).toHaveLength(1);
+  });
+
+  test('a hidden start still runs the backup', async () => {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: makeTmp() } }, autoBackupMigrated: true }),
+      token: 'tok-1',
+    }, { keepAlive: true, startHidden: true });
+    expect(fake.windows).toHaveLength(0);
+    expect(lastScheduler().snapshot()).toMatchObject({ started: true, enabled: true });
+    lastScheduler().stop();
+  });
+
+  test('a headless host with keepAliveWithoutTray stays hidden', async () => {
+    const fake = await boot({ tray: false },
+      { keepAlive: true, keepAliveWithoutTray: true, startHidden: true });
+    expect(fake.windows).toHaveLength(0);
+  });
+
+  test.each([
+    ['a hidden start with no tray host', { tray: false }, { keepAlive: true, startHidden: true }],
+    ['a hidden start without keep-alive', {}, { startHidden: true }],
+    ['a normal start with a tray', {}, { keepAlive: true }],
+  ])('%s opens exactly one window', async (_label, options, deps) => {
+    const fake = await boot(options, deps);
+    expect(fake.windows).toHaveLength(1);
+    expect(fake.windows[0].loadFile).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('main.js', () => {
   const source = () => fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
 
@@ -1053,6 +1176,10 @@ describe('main.js', () => {
     }
     expect(source()).toMatch(/require\(\s*'\.\/main\/app'\s*\)/);
     // The shipped entry opts in, so the real app has a tray and runs after close.
-    expect(source()).toMatch(/startApp\(\s*electron\s*,\s*\{\s*keepAlive:\s*true\s*\}\s*\)/);
+    expect(source()).toMatch(/startApp\(\s*electron\s*,\s*\{\s*keepAlive:\s*true\b/);
+  });
+
+  test('a start at sign-in passes --hidden on as startHidden', () => {
+    expect(source()).toMatch(/startHidden:\s*process\.argv\.includes\(\s*'--hidden'\s*\)/);
   });
 });

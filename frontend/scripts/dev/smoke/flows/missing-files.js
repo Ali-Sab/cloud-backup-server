@@ -1,8 +1,9 @@
 'use strict';
 
-// Missing files: a backed-up file that is deleted from the PC must not leave
-// the folder green. The server scan marks it missing, the dashboard shows a
-// warning dot and an attention control, and the control opens the folder.
+// Missing files: a backed-up file that is deleted from the PC gets an attention
+// control that opens the folder. A missing item is a note only: after a clean
+// backup the card still says when it was checked (auto-backup is off here, so
+// not "Up to date"), and no colour dot or bar remains.
 
 const MISSING_FILE = 'versions.txt';
 
@@ -43,7 +44,7 @@ module.exports = {
     }, 'the server to report missing_count above ' + baseline, 60000);
 
     const expected = folder.missing_count + ' item'
-      + (folder.missing_count === 1 ? '' : 's') + ' missing on this PC';
+      + (folder.missing_count === 1 ? '' : 's') + ' not on this computer';
 
     // Wait for the card to rebuild with the new count, not the pre-delete one.
     await t.wait(`(() => {
@@ -52,24 +53,21 @@ module.exports = {
       return !!control && control.textContent === ${JSON.stringify(expected)};
     })()`, 60000);
 
+    if (!folder.last_checked_at) t.fail('the server records no check after a clean backup');
+    await t.wait(`(() => {
+      const card = ${t.cardJs(folderId)};
+      const span = card && card.querySelector('.folder-card-name-row .folder-status');
+      return !!span && /^Checked (just now|1 minute ago)$/.test(span.textContent) && span.dataset.tone === 'info';
+    })()`, 60000);
     const state = await t.eval(`(() => {
       const card = ${t.cardJs(folderId)};
-      const dot = card.querySelector('.folder-health-dot');
       const control = card.querySelector('.folder-attention');
       return {
-        dotGreen: dot ? dot.classList.contains('health-green') : null,
-        dotTitle: dot ? dot.title : null,
+        old: card.querySelectorAll('.folder-health-dot, .folder-freshness-bar').length,
         text: control ? control.textContent : null,
       };
     })()`);
-
-    if (state.dotGreen) {
-      t.fail('health dot is green with ' + folder.missing_count + ' missing items');
-    }
-    if (state.dotTitle !== expected) {
-      t.fail('health dot title is ' + JSON.stringify(state.dotTitle)
-        + ', expected ' + JSON.stringify(expected));
-    }
+    if (state.old !== 0) t.fail('the card still has a health dot or a freshness bar');
     if (state.text !== expected) {
       t.fail('attention text is ' + JSON.stringify(state.text)
         + ', expected ' + JSON.stringify(expected));

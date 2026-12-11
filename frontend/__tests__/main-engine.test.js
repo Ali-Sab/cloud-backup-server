@@ -1198,6 +1198,68 @@ describe('Windows names that cannot be confined', () => {
 // backupFile and moveToCloudOnly
 // ---------------------------------------------------------------------------
 
+describe('the clean flag of the finish request', () => {
+  const finishBody = (h) => h.server.of('finish')[0].body;
+  /** A server whose folder list has the field. */
+  const checking = (files, lastCheckedAt = null) => {
+    const h = harnessWith(files);
+    h.server.folderStats = { last_checked_at: lastCheckedAt };
+    return h;
+  };
+
+  test.each([null, 1600000000000])('a good run sends clean:true when last_checked_at is %s', async (at) => {
+    const h = checking({ a: '1' }, at);
+    await h.engine.backupFolder(ID);
+    expect(finishBody(h)).toStrictEqual({ complete: true, clean: true });
+  });
+
+  test('a run with one upload error sends complete:true and clean:false', async () => {
+    const h = checking({ a: '1', b: '2' });
+    h.server.on('upload', (call, next) => (
+      call.query.get('path') === 'a' ? reply(507, { error: 'server storage is full' }) : next()));
+    await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({
+      state: 'done', complete: true, errors: [{ path: 'a', code: 'upload_507' }],
+    });
+    expect(finishBody(h)).toStrictEqual({ complete: true, clean: false });
+  });
+
+  test('an incomplete run is not clean', async () => {
+    const h = checking({});
+    h.server.folderStats.file_count = 3;
+    await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ warning: 'folder_empty' });
+    expect(finishBody(h)).toStrictEqual({ complete: false, clean: false });
+  });
+
+  // Windows cannot create these names, so there is no such file to leave out there.
+  (onWindows ? test.skip : test).each(['a\\b', 'line\nbreak'])(
+    'a file left out for its name %j makes a complete run unclean', async (name) => {
+      const h = checking({ ok: '1', [name]: '2' });
+      const summary = await h.engine.backupFolder(ID);
+      expect(summary).toMatchObject({
+        state: 'done', complete: true, errors: [], skipped: [{ path: name, reason: 'unsupported_name' }],
+      });
+      expect(h.server.sentEntries().map((e) => e.path)).toEqual(['ok']);
+      expect(finishBody(h)).toStrictEqual({ complete: true, clean: false });
+    },
+  );
+
+  (onWindows ? test.skip : test)('a left-out link does not make the run unclean', async () => {
+    const h = checking({ ok: '1' });
+    fs.symlinkSync(path.join(h.root, 'ok'), path.join(h.root, 'link'));
+    await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({
+      skipped: [{ path: 'link', reason: 'symlink' }],
+    });
+    expect(finishBody(h)).toStrictEqual({ complete: true, clean: true });
+  });
+
+  test('a server without the field gets complete only, also after a file error', async () => {
+    const h = harnessWith({ a: '1' });
+    h.server.on('upload', () => reply(507, { error: 'server storage is full' }));
+    await h.engine.backupFolder(ID);
+    expect(finishBody(h)).toStrictEqual({ complete: true });
+  });
+});
+
 describe('backupFile', () => {
   test('F1: uploads one file with no scan_id and reports the result', async () => {
     const h = harnessWith({ 'd/a #.txt': 'alpha' });

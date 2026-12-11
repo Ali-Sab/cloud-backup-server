@@ -198,6 +198,59 @@ describe('folder last_backup_at', () => {
   });
 });
 
+describe('folder check and file dates', () => {
+  async function finishScan(body) {
+    const auth = { authorization: 'Bearer ' + TOKEN };
+    const started = await fetch(url('folders/' + folder.id + '/scans'), { method: 'POST', headers: auth });
+    const { scan_id: id } = await started.json();
+    const res = await fetch(url('folders/' + folder.id + '/scans/' + id + '/finish'), {
+      method: 'POST', headers: auth, body: JSON.stringify(body),
+    });
+    return res.status;
+  }
+
+  test('only a complete and clean finish sets last_checked_at', async () => {
+    expect((await getFolders())(folder.id)).toMatchObject({ last_checked_at: null, newest_file_at: null });
+    for (const body of [{ complete: true }, { complete: true, clean: false }, { complete: false, clean: true }]) {
+      expect(await finishScan(body)).toBe(200);
+    }
+    expect((await getFolders())(folder.id).last_checked_at).toBeNull();
+    expect(await finishScan({ complete: true, clean: true })).toBe(200);
+    expect((await getFolders())(folder.id).last_checked_at).toEqual(expect.any(Number));
+  });
+
+  test('only the newest finished scan counts', async () => {
+    fake.markChecked(folder.id, 1234);
+    for (const body of [{ complete: true, clean: false }, { complete: false }]) {
+      expect(await finishScan({ complete: true, clean: true })).toBe(200);
+      expect((await getFolders())(folder.id).last_checked_at).toEqual(expect.any(Number));
+      expect(await finishScan(body)).toBe(200);
+      expect((await getFolders())(folder.id).last_checked_at).toBeNull();
+    }
+  });
+
+  test('missing_file_count leaves out the dirs', async () => {
+    fake.addVersion(folder.id, 'a.txt', 'one');
+    fake.markFileMissing('a.txt', folder.id);
+    fake.addDirMissing('gone', folder.id);
+    expect((await getFolders())(folder.id)).toMatchObject({ missing_count: 2, missing_file_count: 1 });
+  });
+
+  test('markChecked seeds a check, and an unknown finish field is refused', async () => {
+    fake.markChecked(folder.id, 1234);
+    expect((await getFolders())(folder.id).last_checked_at).toBe(1234);
+    expect(await finishScan({ complete: true, extra: true })).toBe(400);
+  });
+
+  test('newest_file_at is the newest date of a current version', async () => {
+    fake.addVersion(folder.id, 'a.txt', 'one', { mtime_ms: 9000 });
+    fake.addVersion(folder.id, 'a.txt', 'two', { mtime_ms: 100 });
+    fake.addVersion(folder.id, 'b.txt', 'bee', { mtime_ms: 300 });
+    fake.addVersion(folder.id, 'zero.txt', 'z', { mtime_ms: 0 });
+    expect((await getFolders())(folder.id).newest_file_at).toBe(300);
+  });
+});
+
 describe('devices and tokens', () => {
   test('GET devices lists both devices with one current and no token leak', async () => {
     const res = await fetch(url('devices'), { headers: { authorization: 'Bearer ' + TOKEN } });

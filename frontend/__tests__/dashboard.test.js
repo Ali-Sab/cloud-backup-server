@@ -1,6 +1,5 @@
 /**
  * Unit tests for dashboard.js pure functions.
- * `last_backup_at` is Unix milliseconds (the server field), not an ISO string.
  */
 
 'use strict';
@@ -8,63 +7,13 @@
 global.window = global.window || {};
 window._testMode = true;
 
-const {
-  folderHealthStatus,
-  folderFreshnessPercent,
-  mergeFolderLinks,
-} = require('../src/renderer/dashboard');
+const dashboard = require('../src/renderer/dashboard');
 
-const MINUTE = 60 * 1000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+const { mergeFolderLinks } = dashboard;
 
-describe('folderHealthStatus', () => {
-  test('returns red for null (never backed up)', () => {
-    expect(folderHealthStatus(null)).toBe('red');
-  });
-
-  test('returns red for undefined', () => {
-    expect(folderHealthStatus(undefined)).toBe('red');
-  });
-
-  test('returns green for a backup within the last hour', () => {
-    expect(folderHealthStatus(Date.now() - 30 * MINUTE)).toBe('green');
-  });
-
-  test('returns green for a backup exactly 23 hours ago', () => {
-    expect(folderHealthStatus(Date.now() - 23 * HOUR)).toBe('green');
-  });
-
-  test('returns amber for a backup 25 hours ago', () => {
-    expect(folderHealthStatus(Date.now() - 25 * HOUR)).toBe('amber');
-  });
-
-  test('returns amber for a backup 7 days ago', () => {
-    expect(folderHealthStatus(Date.now() - 7 * DAY)).toBe('amber');
-  });
-});
-
-describe('folderFreshnessPercent', () => {
-  test('returns 0 for null', () => {
-    expect(folderFreshnessPercent(null)).toBe(0);
-  });
-
-  test('returns 0 for undefined', () => {
-    expect(folderFreshnessPercent(undefined)).toBe(0);
-  });
-
-  test('returns 5 for a backup older than 7 days', () => {
-    expect(folderFreshnessPercent(Date.now() - 8 * DAY)).toBe(5);
-  });
-
-  test('returns a high value (>90) for a very recent backup', () => {
-    expect(folderFreshnessPercent(Date.now() - MINUTE)).toBeGreaterThan(90);
-  });
-
-  test('returns a value between 5 and 95 for a mid-range backup', () => {
-    const pct = folderFreshnessPercent(Date.now() - 3 * DAY);
-    expect(pct).toBeGreaterThan(5);
-    expect(pct).toBeLessThan(95);
+describe('exports', () => {
+  test('the age-only dot and bar helpers are gone', () => {
+    expect(Object.keys(dashboard)).toEqual(['mergeFolderLinks']);
   });
 });
 

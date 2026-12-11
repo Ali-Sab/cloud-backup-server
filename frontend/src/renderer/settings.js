@@ -28,6 +28,7 @@
   // The last auto-backup value the main process confirmed, for rollback on a failed write.
   let _autoBackupSaved = false;
   let _notificationsSaved = true;
+  let _startAtLoginSaved = false;
 
   function getPref(key, defaultVal) {
     try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
@@ -38,10 +39,23 @@
 
   // ---- Render ----------------------------------------------------------------
 
-  function render(autoBackupOn, notificationsOn) {
+  // startAtLogin is null where the system has no support.
+  function render(autoBackupOn, notificationsOn, startAtLogin) {
     const el = document.getElementById('settings');
 
     const currentTheme = getPref(STORAGE_KEYS.theme, 'dark');
+
+    const startAtLoginRow = startAtLogin === null ? '' : `
+          <div class="settings-row">
+            <div class="settings-row-label">
+              <span>Start Cloud Backup when I sign in to this computer</span>
+              <span class="settings-row-hint">Starts hidden; open it from its icon. Backups run by themselves only if auto-backup is on</span>
+            </div>
+            <label class="settings-switch" aria-label="Start Cloud Backup at sign-in">
+              <input type="checkbox" id="start-at-login-toggle" ${startAtLogin ? 'checked' : ''} />
+              <span class="settings-switch-track"></span>
+            </label>
+          </div>`;
 
     el.innerHTML = `
       <div class="settings-panel">
@@ -75,7 +89,7 @@
               <input type="checkbox" id="auto-backup-toggle" ${autoBackupOn ? 'checked' : ''} />
               <span class="settings-switch-track"></span>
             </label>
-          </div>
+          </div>${startAtLoginRow}
         </section>
 
         <section class="settings-section">
@@ -146,6 +160,24 @@
       }
       _autoBackupSaved = wanted;
     });
+    if (startAtLogin !== null) {
+      document.getElementById('start-at-login-toggle').addEventListener('change', async function (e) {
+        const toggle = e.target;
+        const wanted = toggle.checked;
+        let r;
+        try {
+          r = await window.electronAPI.setSettings({ startAtLogin: wanted });
+        } catch {
+          r = { ok: false, error: { code: 'internal_error' } };
+        }
+        if (!r || !r.ok) {
+          toggle.checked = _startAtLoginSaved;
+          window.UI.toast('Could not save the setting.', 'error');
+          return;
+        }
+        _startAtLoginSaved = wanted;
+      });
+    }
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
   }
 
@@ -233,7 +265,9 @@
     _autoBackupSaved = autoBackupOn;
     const notificationsOn = !data || data.notifications !== false;
     _notificationsSaved = notificationsOn;
-    render(autoBackupOn, notificationsOn);
+    const startAtLogin = data && data.startAtLoginSupported ? data.startAtLogin === true : null;
+    _startAtLoginSaved = startAtLogin === true;
+    render(autoBackupOn, notificationsOn, startAtLogin);
     document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
   }

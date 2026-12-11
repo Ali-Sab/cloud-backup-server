@@ -48,6 +48,8 @@ func folderJSONOf(f store.FolderSummary) folderJSON {
 	return folderJSON{
 		ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt, FileCount: f.FileCount,
 		TotalBytes: f.TotalBytes, MissingCount: f.MissingCount, LastBackupAt: f.LastBackupAt,
+		LastCheckedAt: f.LastCheckedAt, NewestFileAt: f.NewestFileAt,
+		MissingFileCount: f.MissingFileCount,
 	}
 }
 

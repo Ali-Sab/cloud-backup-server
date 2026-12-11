@@ -32,7 +32,7 @@ const fakeSafeStorage = (available = true) => ({
 
 const config = (extra = {}) => ({
   serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true,
-  autoBackupMigrated: false, startAtLogin: false, ...extra,
+  autoBackupMigrated: false, startAtLogin: false, notifications: true, ...extra,
 });
 
 /**
@@ -151,7 +151,7 @@ describe('creation and state', () => {
     expect(env.store.clear).not.toHaveBeenCalled();
     expect(env.state.getState()).toStrictEqual({
       serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
-      configError: false, autoBackup: true, autoBackupMigrated: false,
+      configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
     });
     expect(env.state.getConfig()).toMatchObject({ serverUrl: SERVER, account: ACCOUNT });
   });
@@ -160,7 +160,7 @@ describe('creation and state', () => {
     const env = setup();
     expect(env.state.getState()).toStrictEqual({
       serverUrl: null, account: null, signedIn: false, signingIn: false, persistent: true,
-      configError: false, autoBackup: true, autoBackupMigrated: false,
+      configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
     });
     await expect(env.state.setServerUrl(SERVER)).resolves.toStrictEqual({ serverUrl: SERVER, changed: true });
     expect(env.readConfig().serverUrl).toBe(SERVER);
@@ -863,6 +863,7 @@ describe('S15: setSettings', () => {
       autoBackup: false,
       autoBackupMigrated: false,
       startAtLogin: true,
+      notifications: true,
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: false });
   });
@@ -883,6 +884,7 @@ describe('S15: setSettings', () => {
       autoBackup: false,
       autoBackupMigrated: true,
       startAtLogin: true,
+      notifications: true,
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: true });
   });
@@ -903,9 +905,22 @@ describe('S15: setSettings', () => {
   test.each([
     ['a non-boolean autoBackup', { autoBackup: 'false' }],
     ['a non-boolean autoBackupMigrated', { autoBackupMigrated: 1 }],
+    ['a non-boolean notifications', { notifications: 'false' }],
   ])('S15: %s is invalid_argument', (_label, arg) => {
     const env = setup({ config: config() });
     expect(thrown(() => env.state.setSettings(arg))).toMatchObject(invalid);
+  });
+
+  test('S15: notifications is saved alone, both ways, and read back', () => {
+    const env = setup({ config: config() });
+    expect(env.state.setSettings({ notifications: false })).toEqual({});
+    expect(saved(env)).toEqual(config({ notifications: false }));
+    expect(env.state.getState().notifications).toBe(false);
+    expect(env.state.getConfig().notifications).toBe(false);
+
+    expect(env.state.setSettings({ notifications: true })).toEqual({});
+    expect(saved(env).notifications).toBe(true);
+    expect(env.state.getState().notifications).toBe(true);
   });
 
   test('S15: autoBackupMigrated true -> false is rejected, but false -> true is allowed', () => {

@@ -20,6 +20,7 @@ const { scanFolder, hashFile } = require('./scanner');
 const { createScheduler } = require('./scheduler');
 const { createTrayStatus } = require('./tray-status');
 const { createTray } = require('./tray-icon');
+const { createFailureNotifier } = require('./failure-notifier');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
@@ -27,7 +28,7 @@ const PERMITTED = 'clipboard-sanitized-write';
 /** Starts the app. Defaults: signin.startSignIn and os.hostname. */
 async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
-  keepAliveWithoutTray = false,
+  keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {},
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
 
@@ -65,6 +66,10 @@ async function startApp(electron, {
   });
 
   await app.whenReady();
+  // Windows needs an ID to show notices from an unpackaged app.
+  if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+    app.setAppUserModelId(process.execPath);
+  }
 
   const userData = app.getPath('userData');
   const configPath = path.join(userData, 'config.json');
@@ -143,6 +148,19 @@ async function startApp(electron, {
     onUnauthorized: () => appState.handleUnauthorized(),
     net,
   });
+  // The dashboard card shows the server's folder name, so the failure notice
+  // keeps the names from each folder list that goes through the transport.
+  const serverNames = new Map();
+  const sendJson = transport.json;
+  transport.json = async (method, requestPath, body) => {
+    const res = await sendJson(method, requestPath, body);
+    if (method === 'GET' && requestPath === '/backup/api/folders'
+      && res.status === 200 && res.body && Array.isArray(res.body.folders)) {
+      serverNames.clear();
+      for (const f of res.body.folders) if (f && f.name) serverNames.set(f.id, f.name);
+    }
+    return res;
+  };
   const engine = new BackupEngine({
     transport,
     getConfig: () => appState.getConfig(),
@@ -160,7 +178,13 @@ async function startApp(electron, {
     backupFolder: (folderId) => engine.backupFolder(folderId),
     cancelAll: () => engine.cancelAll(),
     send,
-    opts: { onState: () => trayStatus.update() },
+    opts: {
+      ...schedulerOpts,
+      onState: (record) => {
+        trayStatus.update();
+        notifier.onRecord(record);
+      },
+    },
   });
 
   // The tray names a folder by the local path's last segment; the
@@ -177,6 +201,20 @@ async function startApp(electron, {
     getSnapshot: () => scheduler.snapshot(),
     nameOf: folderDisplayName,
     applyTooltip: (text) => { if (tray) tray.setToolTip(text); },
+  });
+  // Held here, so the notice is not collected before the user clicks it.
+  let lastNotice = null;
+  function showSystemNotice({ title, body }) {
+    const { Notification } = electron;
+    if (!Notification || !Notification.isSupported()) return;
+    lastNotice = new Notification({ title, body });
+    lastNotice.on('click', () => showWindow());
+    lastNotice.show();
+  }
+  const notifier = createFailureNotifier({
+    isEnabled: () => appState.getConfig().notifications === true,
+    nameOf: (id) => serverNames.get(id) || folderDisplayName(id),
+    show: showNotification || showSystemNotice,
   });
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {

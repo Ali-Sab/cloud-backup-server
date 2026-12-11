@@ -24,6 +24,7 @@ const {
   findLiveClip,
   filterTree,
   sortEntries,
+  cloudOnlyDirEntries,
 } = require('../src/renderer/files');
 
 const summary = (extra) => ({
@@ -435,6 +436,68 @@ describe('filterTree', () => {
     };
     const result = filterTree(nested, 'myFolder');
     expect(Object.keys(result)).toContain('myFolder');
+  });
+});
+
+describe('filterTree: what a folder keeps', () => {
+  const nested = () => ({
+    '2026-03-16': {
+      entry: { name: '2026-03-16', relativePath: '2026-03-16', isDirectory: true },
+      children: {
+        ...makeChildren([{ name: 'IMG_0002.jpg' }, { name: 'notes.txt' }]),
+        Live: {
+          entry: { name: 'Live', relativePath: '2026-03-16/Live', isDirectory: true },
+          children: makeChildren([{ name: 'clip.mov' }]),
+        },
+      },
+    },
+  });
+
+  test('a folder name match keeps all of its contents, at every depth', () => {
+    const day = filterTree(nested(), '2026-03-16')['2026-03-16'];
+    expect(Object.keys(day.children).sort()).toEqual(['IMG_0002.jpg', 'Live', 'notes.txt']);
+    expect(Object.keys(day.children.Live.children)).toEqual(['clip.mov']);
+  });
+
+  test('a child match keeps only that child', () => {
+    const day = filterTree(nested(), 'notes')['2026-03-16'];
+    expect(Object.keys(day.children)).toEqual(['notes.txt']);
+  });
+});
+
+describe('cloudOnlyDirEntries', () => {
+  const dir = (relativePath, name) => ({
+    name, relativePath, isDirectory: true, isCloudOnly: true, size: 0, modified: 0,
+  });
+  const sorted = (entries) => entries.slice().sort((a, b) => (a.relativePath < b.relativePath ? -1 : 1));
+
+  test('nested paths give each parent prefix once', () => {
+    const paths = ['a/b/one.txt', 'a/b/two.txt', 'a/three.txt', 'c/b/four.txt'];
+    expect(sorted(cloudOnlyDirEntries(paths, new Set()))).toStrictEqual([
+      dir('a', 'a'), dir('a/b', 'b'), dir('c', 'c'), dir('c/b', 'b'),
+    ]);
+  });
+
+  test('a local prefix is left out, and a deeper server-only one is kept', () => {
+    expect(cloudOnlyDirEntries(['a/b/c/one.txt'], new Set(['a', 'a/b'])))
+      .toStrictEqual([dir('a/b/c', 'c')]);
+  });
+
+  test('a root file gives nothing', () => {
+    expect(cloudOnlyDirEntries(['one.txt'], new Set())).toStrictEqual([]);
+    expect(cloudOnlyDirEntries([], new Set())).toStrictEqual([]);
+  });
+
+  test('a path that is a server file gets no folder entry', () => {
+    expect(cloudOnlyDirEntries(['a', 'a/b'], new Set())).toStrictEqual([]);
+    // The order of the paths does not matter, and other parents stay.
+    expect(sorted(cloudOnlyDirEntries(['c/d/e', 'c/d', 'x/y'], new Set())))
+      .toStrictEqual([dir('c', 'c'), dir('x', 'x')]);
+  });
+
+  test('any iterable works, such as the keys of a Map', () => {
+    const files = new Map([['d/x.txt', {}]]);
+    expect(cloudOnlyDirEntries(files.keys(), new Set())).toStrictEqual([dir('d', 'd')]);
   });
 });
 

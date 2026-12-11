@@ -11,7 +11,7 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
 
-const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false };
+const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false, notifications: true };
 const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 
 function configFile(value) {
@@ -148,7 +148,7 @@ describe('loadConfig', () => {
 
   test('C4: a good URL is normalized and boolean flags are kept', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h/', autoBackup: false, startAtLogin: true }));
-    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true });
+    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true, notifications: true });
   });
 
   test('C4: autoBackupMigrated loads as a boolean, defaults false, and ignores other types', () => {
@@ -157,6 +157,15 @@ describe('loadConfig', () => {
     for (const value of ['true', 1, null, {}]) {
       expect(loadConfig(configFile({ autoBackupMigrated: value })))
         .toMatchObject({ autoBackupMigrated: false });
+    }
+  });
+
+  test('C4: notifications loads as a boolean, defaults true, and ignores other types', () => {
+    expect(DEFAULT_CONFIG.notifications).toBe(true);
+    expect(loadConfig(configFile({}))).toMatchObject({ notifications: true });
+    expect(loadConfig(configFile({ notifications: false }))).toMatchObject({ notifications: false });
+    for (const value of ['false', 0, null, {}]) {
+      expect(loadConfig(configFile({ notifications: value }))).toMatchObject({ notifications: true });
     }
   });
 
@@ -223,6 +232,7 @@ describe('saveConfig', () => {
     autoBackup: false,
     autoBackupMigrated: true,
     startAtLogin: true,
+    notifications: false,
   });
 
   test('C5: save then load round-trips, with no temporary file left', () => {

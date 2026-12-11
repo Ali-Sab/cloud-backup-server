@@ -1308,6 +1308,48 @@ describe('settings', () => {
     expectHome();
   });
 
+  const NOTIFY_HINT = 'Tell me if automatic backup of a folder keeps failing';
+  const SIGNED = { signedIn: true, account: 'jane.doe' };
+
+  test('the notifications switch comes from getAppState, not from localStorage', async () => {
+    await openSettings({ ...SIGNED, notifications: false });
+    expect($('#notifications-toggle').checked).toBe(false);
+    expect(settingsText()).toContain(NOTIFY_HINT);
+
+    const env = load({ ...SIGNED, notifications: true }, { settings_notifications: 'false' });
+    await check();
+    window.Settings.show();
+    await settle();
+    expect($('#notifications-toggle').checked).toBe(true);
+    expect(env.bridge.setSettings.mock.calls.filter(([arg]) => 'notifications' in arg)).toEqual([]);
+  });
+
+  test('changing the notifications switch writes setSettings and keeps no localStorage key', async () => {
+    const env = await openSettings({ ...SIGNED, notifications: true });
+    env.bridge.setSettings.mockClear();
+    await click($('#notifications-toggle'));
+    expect(env.bridge.setSettings.mock.calls).toEqual([[{ notifications: false }]]);
+    await click($('#notifications-toggle'));
+    expect(env.bridge.setSettings.mock.calls[1]).toEqual([{ notifications: true }]);
+    expect(localStorage.getItem('settings_notifications')).toBeNull();
+  });
+
+  test('a failed notifications write shows the error toast and restores the saved switch', async () => {
+    const env = await openSettings({ ...SIGNED, notifications: true });
+    env.bridge.setSettings.mockResolvedValue(fail('internal_error'));
+    await click($('#notifications-toggle'));
+    expect(env.toast.mock.calls).toContainEqual(['Could not save the setting.', 'error']);
+    expect($('#notifications-toggle').checked).toBe(true);
+
+    // The rollback goes to the last value that was saved, not to the first one.
+    env.bridge.setSettings.mockResolvedValue(ok());
+    await click($('#notifications-toggle'));
+    expect($('#notifications-toggle').checked).toBe(false);
+    env.bridge.setSettings.mockRejectedValue(new Error('ipc down'));
+    await click($('#notifications-toggle'));
+    expect($('#notifications-toggle').checked).toBe(false);
+  });
+
   const errorText = () => text($('#server-url-error'));
 
   test('U6: a declined change shows no error and restores the saved address', async () => {
@@ -5830,5 +5872,201 @@ describe('phone import', () => {
     await homeRunning(running({ failed: 1, failures: [{ path: 'a.jpg', error: 'x' }] }));
     expect(lineText()).toContain('1 failed');
     expect($('#folder-list details')).toBeNull();
+  });
+});
+
+describe('folders that are only on the server', () => {
+  const CLOUD_LABEL = 'Cloud only — not present locally';
+  const BASE_DELETE = (name) => 'Move "' + name + '" and all its versions to the server bin? '
+    + 'It is kept for 90 days.';
+  const cloudFile = (relPath) => ({ path: relPath, missing_since: null, current: { size: 5, mtime_ms: 1 } });
+
+  const exactRow = (name, scope = $('#file-list')) => [...scope.querySelectorAll('.file-item')]
+    .find((li) => {
+      const el = li.querySelector('.file-name');
+      return el && el.textContent === name;
+    });
+  const childrenOf = (row) => row.nextElementSibling;
+  const isOpen = (row) => !childrenOf(row).classList.contains('hidden');
+  const segments = () => [...document.querySelectorAll('#breadcrumb .breadcrumb-seg')]
+    .map((s) => s.textContent);
+  const openFolder = (name) => click(exactRow(name).querySelector('.file-name'));
+
+  async function search(value) {
+    const input = $('#file-search-input');
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle();
+  }
+
+  async function browse(cloudOnly, entries = [], extra) {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse(entries));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], cloudOnly.map(cloudFile), extra));
+    await openFiles(env);
+    return env;
+  }
+
+  function expectCloudFolder(name) {
+    const row = exactRow(name);
+    expect(row).toBeTruthy();
+    expect(row.classList.contains('is-dir')).toBe(true);
+    const words = [...row.querySelectorAll('.file-status-text')];
+    expect(words.map((w) => w.textContent)).toEqual(['Cloud only']);
+    expect(words[0].classList.contains('cloud-only')).toBe(true);
+    expect(row.querySelector('.backup-status')).toBeNull();
+    expect(row.querySelector('.cloud-archive-btn')).toBeNull();
+    expect(row.querySelector('.file-info-btn')).toBeTruthy();
+  }
+
+  test('a server-only parent is a folder row that opens', async () => {
+    await browse(['d/Live/a.mov']);
+    expectCloudFolder('d');
+    expectCloudFolder('Live');
+
+    await openFolder('d');
+    expect(segments()).toEqual(['Docs', 'd']);
+    expectCloudFolder('Live');
+    await openFolder('Live');
+    expect(segments()).toEqual(['Docs', 'd', 'Live']);
+    expect(exactRow('a.mov')).toBeTruthy();
+  });
+
+  test.each([
+    [['a', 'a/b']],
+    [['a/b', 'a']],
+  ])('a server file that also has files under its path stays a file row (%j)', async (paths) => {
+    await browse(paths);
+    const row = exactRow('a');
+    expect(row.classList.contains('is-dir')).toBe(false);
+    expect(row.querySelector('.cloud-delete-btn')).toBeTruthy();
+  });
+
+  test('its details say that it is not present locally', async () => {
+    await browse(['d/a.mov']);
+    await click(exactRow('d').querySelector('.file-info-btn'));
+    expect(backupRow($('#metadata-modal'))).toBe(CLOUD_LABEL);
+  });
+
+  test('a local folder with server-only contents keeps its own status', async () => {
+    await browse(['d/a.mov'], [dirEntry('d')]);
+    expectStatusMark(exactRow('d').querySelector('.backup-status'), 'done', 'Folder backed up', 'circle-check');
+    expect(exactRow('d').querySelector('.file-status-text.cloud-only')).toBeNull();
+    expect([...$('#file-list').querySelectorAll('.file-item.is-dir')]).toHaveLength(1);
+  });
+
+  test('a search for the folder name gives a folder row that keeps its contents', async () => {
+    await browse(['d/Live/a.mov', 'other.txt']);
+    await search('d');
+    expectCloudFolder('d');
+    expect(exactRow('other.txt')).toBeUndefined();
+    expect($('#file-list .cloud-archive-btn')).toBeNull();
+    expect(text($('#file-list'))).not.toContain('Not backed up');
+
+    await openFolder('d');
+    expect(segments()).toEqual(['Docs', 'd']);
+    expectCloudFolder('Live');
+  });
+
+  test('two folders with the same name expand independently', async () => {
+    await browse(['2026-03-15/Live/a.mov', '2026-03-16/Live/b.mov']);
+    const live = (day) => exactRow('Live', childrenOf(exactRow(day)));
+    const toggle = (row) => click(row.querySelector('.tree-toggle'));
+
+    await toggle(exactRow('2026-03-15'));
+    await toggle(live('2026-03-15'));
+    // A sort change draws the list again from the stored open folders.
+    await click($('#file-sort-dir-btn'));
+
+    expect(isOpen(exactRow('2026-03-15'))).toBe(true);
+    expect(isOpen(live('2026-03-15'))).toBe(true);
+    expect(isOpen(exactRow('2026-03-16'))).toBe(false);
+    expect(isOpen(live('2026-03-16'))).toBe(false);
+  });
+
+  test('a name click after a search clears the search', async () => {
+    await browse([], [
+      dirEntry('photos'), fileEntry('a.png', { relativePath: 'photos/a.png' }), fileEntry('notes.txt'),
+    ]);
+    await search('photos');
+    expect($('#file-search-clear').classList.contains('hidden')).toBe(false);
+
+    await openFolder('photos');
+    expect($('#file-search-input').value).toBe('');
+    expect($('#file-search-clear').classList.contains('hidden')).toBe(true);
+    expect(exactRow('a.png')).toBeTruthy();
+
+    // The root view is not filtered either.
+    await click($('.breadcrumb-root'));
+    expect(exactRow('notes.txt')).toBeTruthy();
+  });
+
+  /** Deletes the only file of the open folder; the next status read no longer has it. */
+  async function deleteOpenFile(env, relPath, remaining) {
+    const url = '/backup/api/folders/1/file?path=' + encodeURIComponent(relPath);
+    env.routes['GET ' + url] = () => http(200, { file: { missing_since: null }, versions: [] });
+    env.routes['DELETE ' + url] = () => http(200, { kind: 'file' });
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], remaining.map(cloudFile)));
+    await click(exactRow(relPath.split('/').pop()).querySelector('.cloud-delete-btn'));
+    expect(deletes(env)).toEqual([{ method: 'DELETE', path: url }]);
+  }
+
+  test('deleting the last file of an open server-only folder returns to the root', async () => {
+    const env = await browse(['d/Live/a.mov'], [fileEntry('keep.txt')]);
+    await openFolder('d');
+    await openFolder('Live');
+    expect(segments()).toEqual(['Docs', 'd', 'Live']);
+    await deleteOpenFile(env, 'd/Live/a.mov', []);
+
+    expect(segments()).toEqual(['Docs']);
+    expect($('.breadcrumb-root').classList.contains('active')).toBe(true);
+    expect($('.breadcrumb-back')).toBeNull();
+    expect(exactRow('keep.txt')).toBeTruthy();
+  });
+
+  test('it returns only as far as the nearest folder that is still there', async () => {
+    const env = await browse(['d/e/a.txt', 'd/b.txt']);
+    await openFolder('d');
+    await openFolder('e');
+    await deleteOpenFile(env, 'd/e/a.txt', ['d/b.txt']);
+
+    expect(segments()).toEqual(['Docs', 'd']);
+    expect(exactRow('b.txt')).toBeTruthy();
+  });
+
+  const details = () => ({
+    file: {
+      current: {
+        id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+        created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+      },
+      missing_since: null,
+    },
+    versions: [{
+      id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
+      created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+    }],
+  });
+  const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
+
+  test.each([
+    ['', []],
+    ['skipped ', ['a.txt']],
+  ])('the delete confirm of a %sserver-only file has only the base sentence', async (_label, skippedPaths) => {
+    const env = await browse(['a.txt'], [], { skippedPaths });
+    env.routes['GET ' + FILE_URL] = () => http(200, details());
+    window.confirm.mockReturnValue(false);
+    await click(exactRow('a.txt').querySelector('.cloud-delete-btn'));
+    expect(window.confirm.mock.calls).toEqual([[BASE_DELETE('a.txt')]]);
+  });
+
+  test('the delete confirm of its current version has only the base sentence', async () => {
+    const env = await browse(['a.txt']);
+    env.routes['GET ' + FILE_URL] = () => http(200, details());
+    window.confirm.mockReturnValue(false);
+    await click(exactRow('a.txt').querySelector('.file-info-btn'));
+    await click(btnIn($('#metadata-modal'), 'Move to bin'));
+    expect(window.confirm.mock.calls).toEqual([['Move v2 to the server bin? It is kept for 90 days.']]);
+    expect(deletes(env)).toEqual([]);
   });
 });

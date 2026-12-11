@@ -282,10 +282,9 @@ function filterTree(children, query) {
   for (const name of Object.keys(children)) {
     const node = children[name];
     const nameMatch = name.toLowerCase().includes(q);
-    const filteredChildren = filterTree(node.children, query);
-    const childMatch = Object.keys(filteredChildren).length > 0;
-    if (nameMatch || childMatch) {
-      result[name] = { entry: node.entry, children: filteredChildren };
+    const kept = nameMatch ? node.children : filterTree(node.children, query);
+    if (nameMatch || Object.keys(kept).length > 0) {
+      result[name] = { entry: node.entry, children: kept };
     }
   }
   return result;
@@ -325,10 +324,33 @@ function sortEntries(keys, children, field, dir) {
   });
 }
 
+/**
+ * Folder entries for the parents of server-only files that have no local entry.
+ * @param {Iterable<string>} cloudPaths  relative paths of server-only files
+ * @param {Set<string>} localPaths       relative paths of local entries
+ * @returns {{name:string, relativePath:string, isDirectory:true, isCloudOnly:true, size:0, modified:0}[]}
+ */
+function cloudOnlyDirEntries(cloudPaths, localPaths) {
+  const files = new Set(cloudPaths);
+  const dirs = new Map();
+  for (const cloudPath of files) {
+    const parts = cloudPath.split('/');
+    let prefix = '';
+    for (const part of parts.slice(0, -1)) {
+      prefix = prefix ? prefix + '/' + part : part;
+      if (localPaths.has(prefix) || files.has(prefix) || dirs.has(prefix)) continue;
+      dirs.set(prefix, {
+        name: part, relativePath: prefix, isDirectory: true, isCloudOnly: true, size: 0, modified: 0,
+      });
+    }
+  }
+  return Array.from(dirs.values());
+}
+
 if (typeof module !== 'undefined') {
   module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
     formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
-    findLiveClip, filterTree, sortEntries };
+    findLiveClip, filterTree, sortEntries, cloudOnlyDirEntries };
 }
 
 // ---- Browser / Electron UI ----------------------------------------------
@@ -872,6 +894,7 @@ if (typeof module !== 'undefined') {
         });
       }
     }
+    combined.push(...cloudOnlyDirEntries(cloudOnlyFiles.keys(), local));
     return combined;
   }
 
@@ -1003,6 +1026,12 @@ if (typeof module !== 'undefined') {
       relPath = relPath ? relPath + '/' + part : part;
       viewStack.push({ name: part, relativePath: relPath });
     }
+    // The query belongs to the list that the user leaves.
+    _searchQuery = '';
+    const searchInput = document.getElementById('file-search-input');
+    if (searchInput) searchInput.value = '';
+    const clearBtn = document.getElementById('file-search-clear');
+    if (clearBtn) clearBtn.classList.add('hidden');
     renderView();
   }
 
@@ -1013,12 +1042,15 @@ if (typeof module !== 'undefined') {
 
   function resolveViewNode(tree) {
     let node = tree;
-    for (const seg of viewStack) {
-      if (node.children[seg.name]) {
-        node = node.children[seg.name];
-      } else {
-        return tree;
+    for (let i = 0; i < viewStack.length; i++) {
+      const next = node.children[viewStack[i].name];
+      // A server-only folder goes away with its last file.
+      if (!next) {
+        viewStack = viewStack.slice(0, i);
+        renderBreadcrumb();
+        break;
       }
+      node = next;
     }
     return node;
   }
@@ -1173,8 +1205,10 @@ if (typeof module !== 'undefined') {
 
     if (entry) {
       const actions = make('span', undefined, { class: 'file-actions' });
-      // An ignored name (such as .git) is never backed up, so it gets no status slot.
-      if (entry.link !== true && entry.neverBackedUp !== true) {
+      if (entry.isCloudOnly) {
+        actions.appendChild(make('span', CLOUD_ONLY_STATUS_TEXT, { class: 'file-status-text cloud-only' }));
+      } else if (entry.link !== true && entry.neverBackedUp !== true) {
+        // An ignored name (such as .git) is never backed up, so it gets no status slot.
         const status = folderStatus(relPath, node);
         actions.appendChild(buildStatusText(status));
         actions.appendChild(buildStatusSlot(status, { label: FOLDER_STATUS_LABELS[status] }));
@@ -1492,7 +1526,7 @@ if (typeof module !== 'undefined') {
     if (currentFolderId !== folderId) return;
 
     let msg = 'Move "' + name + '" and all its versions to the server bin? It is kept for 90 days.';
-    if (details.file && details.file.missing_since === null) {
+    if (!cloudOnlyFiles.has(relativePath) && details.file && details.file.missing_since === null) {
       if (skippedFiles.has(relativePath)) {
         msg += ' This file is skipped in backups on this PC, so the next backup from this PC '
           + 'will not copy it again.';
@@ -1561,7 +1595,9 @@ if (typeof module !== 'undefined') {
     if (entry.modified) rows.push(['Modified', formatDate(entry.modified)]);
     if (entry.created && entry.created > 0) rows.push(['Created', formatDate(entry.created)]);
 
-    if (entry.isDirectory) {
+    if (entry.isDirectory && entry.isCloudOnly) {
+      rows.push(['Backup', 'Cloud only — not present locally']);
+    } else if (entry.isDirectory) {
       // Same aggregate as the row, so the modal cannot say "Backed up" over changed children.
       rows.push(['Backup', formatBackupStatusLabel(folderStatus(entry.relativePath, node))]);
     } else {
@@ -1885,7 +1921,7 @@ if (typeof module !== 'undefined') {
   async function deleteVersion(v, data, entry, ul) {
     const current = data.file && data.file.current;
     const warn = Boolean(current) && v.id === current.id
-      && data.file.missing_since === null;
+      && data.file.missing_since === null && !cloudOnlyFiles.has(entry.relativePath);
     let msg = 'Move v' + v.version + ' to the server bin? It is kept for 90 days.';
     if (warn) {
       msg += " This version is the file's current version, and the file was on a computer at the "

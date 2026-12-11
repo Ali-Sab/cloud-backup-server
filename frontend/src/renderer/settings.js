@@ -21,13 +21,13 @@
   const LEGACY_AUTO_BACKUP_KEY = 'settings_auto_backup';
 
   const STORAGE_KEYS = {
-    theme:         'theme',
-    notifications: 'settings_notifications',
+    theme: 'theme',
   };
 
   let _returnToFiles = false;
   // The last auto-backup value the main process confirmed, for rollback on a failed write.
   let _autoBackupSaved = false;
+  let _notificationsSaved = true;
 
   function getPref(key, defaultVal) {
     try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
@@ -38,11 +38,10 @@
 
   // ---- Render ----------------------------------------------------------------
 
-  function render(autoBackupOn) {
+  function render(autoBackupOn, notificationsOn) {
     const el = document.getElementById('settings');
 
-    const currentTheme         = getPref(STORAGE_KEYS.theme, 'dark');
-    const notificationsEnabled = getPref(STORAGE_KEYS.notifications, 'true') === 'true';
+    const currentTheme = getPref(STORAGE_KEYS.theme, 'dark');
 
     el.innerHTML = `
       <div class="settings-panel">
@@ -84,10 +83,10 @@
           <div class="settings-row">
             <div class="settings-row-label">
               <span>Desktop notifications</span>
-              <span class="settings-row-hint">Show a system notification when a backup completes</span>
+              <span class="settings-row-hint">Tell me if automatic backup of a folder keeps failing</span>
             </div>
             <label class="settings-switch" aria-label="Enable desktop notifications">
-              <input type="checkbox" id="notifications-toggle" ${notificationsEnabled ? 'checked' : ''} />
+              <input type="checkbox" id="notifications-toggle" ${notificationsOn ? 'checked' : ''} />
               <span class="settings-switch-track"></span>
             </label>
           </div>
@@ -114,8 +113,21 @@
     document.getElementById('settings-close-btn').addEventListener('click', hide);
     document.getElementById('theme-dark-btn').addEventListener('click', function () { applyTheme('dark'); });
     document.getElementById('theme-light-btn').addEventListener('click', function () { applyTheme('light'); });
-    document.getElementById('notifications-toggle').addEventListener('change', function (e) {
-      setPref(STORAGE_KEYS.notifications, e.target.checked ? 'true' : 'false');
+    document.getElementById('notifications-toggle').addEventListener('change', async function (e) {
+      const toggle = e.target;
+      const wanted = toggle.checked;
+      let r;
+      try {
+        r = await window.electronAPI.setSettings({ notifications: wanted });
+      } catch {
+        r = { ok: false, error: { code: 'internal_error' } };
+      }
+      if (!r || !r.ok) {
+        toggle.checked = _notificationsSaved;
+        window.UI.toast('Could not save the setting.', 'error');
+        return;
+      }
+      _notificationsSaved = wanted;
     });
     document.getElementById('auto-backup-toggle').addEventListener('change', async function (e) {
       const toggle = e.target;
@@ -219,7 +231,9 @@
     }
     const autoBackupOn = !!(data && data.autoBackup === true);
     _autoBackupSaved = autoBackupOn;
-    render(autoBackupOn);
+    const notificationsOn = !data || data.notifications !== false;
+    _notificationsSaved = notificationsOn;
+    render(autoBackupOn, notificationsOn);
     document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
   }

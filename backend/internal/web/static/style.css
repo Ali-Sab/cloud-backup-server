@@ -371,3 +371,12 @@ dialog menu {
 dialog p {
   margin: 0 0 8px;
 }
+
+#confirm-msg p {
+  overflow-wrap: anywhere;
+}
+
+#confirm-input-row label {
+  display: block;
+  overflow-wrap: anywhere;
+}

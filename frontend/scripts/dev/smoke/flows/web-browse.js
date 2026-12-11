@@ -9,6 +9,7 @@ const { TOKEN } = require('../../consts');
 
 const SORT_OPTIONS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['name', 'Name (A to Z)']];
 const TYPES = ['By day', 'Photos', 'Live Photos', 'Videos'];
+const FOLDER_ACTIONS = ['Rename', 'Delete from server'];
 
 const BY_DAY_NEWEST = ['Extras', '2026-03-15', '2026-02-10', '2026-01-05', 'old.png'];
 const BY_DAY_OLDEST = ['Extras', '2026-01-05', '2026-02-10', '2026-03-15', 'old.png'];
@@ -164,8 +165,8 @@ async function topIs(t, name) {
   return [top.path, top.y];
 }
 
-/** Sort comes before the rows, and Rename and Delete from server come after them. */
-async function actionsBelowList(t, what) {
+/** Sort comes before the rows, and the folder buttons in `expected` come after them. */
+async function actionsBelowList(t, what, expected) {
   const state = await t.eval(`(() => {
     const box = (e) => e.getBoundingClientRect();
     const sort = document.querySelector('#view label.sort');
@@ -181,7 +182,7 @@ async function actionsBelowList(t, what) {
     };
   })()`);
   const wanted = {
-    buttons: ['Rename', 'Delete from server'], sortBelowTop: true, rowsBelowSort: true, buttonsBelowRows: true,
+    buttons: expected, sortBelowTop: true, rowsBelowSort: true, buttonsBelowRows: true,
   };
   if (js(state) !== js(wanted)) t.fail(what + ' has the wrong page order: ' + js(state));
 }
@@ -288,7 +289,7 @@ module.exports = {
     if (js(options) !== js(SORT_OPTIONS)) t.fail('the sort options are ' + js(options));
     await typeIs(t, 'By day');
     const byDayTop = await topIs(t, 'Camera');
-    await actionsBelowList(t, 'the folder page');
+    await actionsBelowList(t, 'the folder page', FOLDER_ACTIONS);
     const lines = await typeLines(t);
     if (js(lines) !== js([2, 2])) t.fail('the type buttons on a phone are in lines of ' + js(lines));
     await noSidewaysScroll(t, 'the folder page');
@@ -298,7 +299,7 @@ module.exports = {
     await t.eval("document.querySelector('select#sort').focus(); true");
     await setSort(t, 'oldest');
     await rows(t, BY_DAY_OLDEST);
-    await actionsBelowList(t, 'the folder page after a change of the order');
+    await actionsBelowList(t, 'the folder page after a change of the order', FOLDER_ACTIONS);
     if (!(await t.eval("document.activeElement !== null && document.activeElement.id === 'sort'"))) {
       t.fail('a change of the sort order lost the focus of the control');
     }
@@ -311,7 +312,7 @@ module.exports = {
     if (await t.eval("document.querySelectorAll('.types').length") !== 0) {
       t.fail('a day folder shows the type buttons');
     }
-    await actionsBelowList(t, 'a day folder');
+    await actionsBelowList(t, 'a day folder', []);
     await setSort(t, 'oldest');
     await rows(t, DAY_OLDEST);
 

@@ -82,9 +82,6 @@ func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
 		// PLAN-35 delete-forever warnings.
 		"'Items from this folder that are listed separately in the bin are deleted too.'",
 		"'Items that are listed separately in the bin are deleted too.'",
-		// Typed confirmations.
-		"'Type DELETE ALL to confirm.'",
-		"'Type EMPTY BIN to confirm.'",
 		// One-shot notice after an automatic file-to-bin move.
 		"'The file went to the bin.'",
 		"setNotice(",
@@ -119,12 +116,13 @@ func TestAppJSTypedConfirmsMatchTheirRequests(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 
 	account := appSection(t, src, "deleteAllButton.addEventListener('click'", "actions.appendChild(deleteAllButton)")
-	require.Contains(t, account, "warn: ['Type DELETE ALL to confirm.']")
+	// The input label says what to type, so there is no second line with it.
+	require.NotContains(t, account, "warn:")
 	require.Regexp(t, `expected:\s*'DELETE ALL'[\s\S]*api\('DELETE', '/account/data', \{confirm: 'DELETE ALL'\}\)`, account)
 	require.NotContains(t, account, "EMPTY BIN")
 
 	empty := appSection(t, src, "emptyButton.addEventListener('click'", "actions.appendChild(emptyButton)")
-	require.Contains(t, empty, "warn: ['Type EMPTY BIN to confirm.']")
+	require.NotContains(t, empty, "warn:")
 	require.Regexp(t, `expected:\s*'EMPTY BIN'[\s\S]*api\('DELETE', '/bin', \{confirm: 'EMPTY BIN'\}\)`, empty)
 	require.NotContains(t, empty, "DELETE ALL")
 }
@@ -137,6 +135,61 @@ func TestAppJSFolderDeleteConfirmsWithTypedName(t *testing.T) {
 	require.Regexp(t, `expected:\s*folder\.name[\s\S]*api\('DELETE', '/folders/' \+ id, \{confirm_name: folder\.name\}\)`, block)
 	// This flow is confirmed by the typed folder name, not a fixed phrase.
 	require.NotRegexp(t, `expected:\s*'`, block)
+}
+
+// TestAppJSTypedConfirmLabelsTheInput pins the label that says what to type, the trimmed
+// comparison, and the button state that follows the input.
+func TestAppJSTypedConfirmLabelsTheInput(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, `'Type "' + expected + '" to confirm'`)
+	require.Contains(t, src, "straightQuotes(value.trim()) === straightQuotes(expected)")
+
+	dialog := appSection(t, src, "function askDialog(", "function ask(opts)")
+	require.Regexp(t, `getElementById\('confirm-label'\)\.textContent = opts\.label \|\| ''`, dialog)
+	require.Contains(t, dialog, "addEventListener('input', update)")
+	require.Contains(t, dialog, "removeEventListener('input', update)")
+	require.Contains(t, dialog, "okButton.disabled = false")
+	// The button is only a hint: the click handler still checks the value.
+	require.Regexp(t, `function onOk\(\)[\s\S]*!opts\.confirm\(value\)`, dialog)
+
+	css := readStatic(t, "static/style.css")
+	// A long folder name must wrap in the message too, not only in the label.
+	require.Regexp(t, `#confirm-msg p\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+	require.Regexp(t, `#confirm-input-row label\s*\{[^}]*display:\s*block`, css)
+	require.Regexp(t, `#confirm-input-row label\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+}
+
+func TestIndexHTMLConfirmInput(t *testing.T) {
+	src := readStatic(t, "static/index.html")
+	require.Contains(t, src, `<label for="confirm-input" id="confirm-label"></label>`)
+	// A phone keyboard must not capitalise or correct a name that must match exactly.
+	for _, want := range []string{`autocapitalize="none"`, `autocorrect="off"`, `spellcheck="false"`} {
+		require.Contains(t, src, want)
+	}
+}
+
+// TestAppJSFolderActionsOnlyAtTheTop keeps Rename and Delete, which act on the whole backup
+// folder, off the pages of its subfolders.
+func TestAppJSFolderActionsOnlyAtTheTop(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Regexp(t, `dir === ''\)\s*\{\s*addFolderActions\(`, src)
+	// The definition and the one guarded call: no other path can add the buttons.
+	require.Equal(t, 2, strings.Count(src, "addFolderActions("))
+
+	tree := appSection(t, src, "function renderTree(", "function addFolderActions(")
+	require.NotContains(t, tree, "'Rename'")
+	require.NotContains(t, tree, "'Delete from server'")
+
+	actions := appSection(t, src, "function addFolderActions(", "function getFolder(")
+	require.Contains(t, actions, "'Rename'")
+	require.Contains(t, actions, "'Delete from server'")
+	require.Contains(t, actions, `'Move all of "' + folder.name + '" (' + count + ') to the bin?'`)
+	require.Contains(t, actions, "folder.file_count === 1 ? '1 file'")
+	require.NotContains(t, actions, "warn:")
+
+	rename := appSection(t, src, "function askRename(", "function route()")
+	require.Contains(t, rename, `'Rename "' + currentName + '"'`)
+	require.Contains(t, rename, "label: 'Folder name'")
 }
 
 // TestAppJSDeleteVersionWarnsAndRequestsVersionDelete proves the PLAN-30 warning is

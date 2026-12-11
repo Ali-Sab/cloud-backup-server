@@ -75,6 +75,30 @@ module.exports = {
         + ', expected ' + JSON.stringify(expected));
     }
 
+    await t.shot('missing-files-dashboard');
+
+    // The generic button style must not win over the warning text style.
+    const look = await t.eval(`(() => {
+      const card = ${t.cardJs(folderId)};
+      const control = card.querySelector('.folder-attention');
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--color-warning)';
+      card.appendChild(probe);
+      const warning = getComputedStyle(probe).color;
+      probe.remove();
+      const style = getComputedStyle(control);
+      return { border: style.borderTopStyle, color: style.color, warning, line: style.textDecorationLine };
+    })()`);
+    if (look.border !== 'none') {
+      t.fail('attention control border-top-style is ' + JSON.stringify(look.border) + ', expected "none"');
+    }
+    if (look.line !== 'underline') {
+      t.fail('attention control text-decoration is ' + JSON.stringify(look.line) + ', expected "underline"');
+    }
+    if (look.color !== look.warning) {
+      t.fail('attention control color is ' + look.color + ', expected the warning color ' + look.warning);
+    }
+
     await t.eval(`(() => {
       const card = ${t.cardJs(folderId)};
       const control = card && card.querySelector('.folder-attention');

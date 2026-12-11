@@ -1068,3 +1068,42 @@ describe('web page and photo preview', () => {
     expect((await preview('a.jpg', { headers: {} })).status).toBe(401);
   });
 });
+
+describe('folder deletion', () => {
+  function deleteFolder(id, body) {
+    return fetch(url('folders/' + id), {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  test.each([
+    ['another case', { confirm_name: 'documents' }],
+    ['another name', { confirm_name: 'Photos' }],
+    ['no name', {}],
+  ])('%s answers 400 and keeps the folder', async (_label, body) => {
+    const res = await deleteFolder(folder.id, body);
+    expect(res.status).toBe(400);
+    expect((await getFolders())(folder.id)).toBeTruthy();
+  });
+
+  test('the exact name bins only that folder', async () => {
+    const other = fake.addFolder('Photos');
+    const res = await deleteFolder(folder.id, { confirm_name: 'Documents' });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(typeof body.trash_id).toBe('number');
+    expect(body.kind).toBe('folder');
+    const get = await getFolders();
+    expect(get(folder.id)).toBeUndefined();
+    expect(get(other.id)).toBeTruthy();
+    expect((await getFile('a.txt')).status).toBe(410);
+  });
+
+  test('an unknown or binned folder answers 404', async () => {
+    expect((await deleteFolder(999, { confirm_name: 'Documents' })).status).toBe(404);
+    expect((await deleteFolder(folder.id, { confirm_name: 'Documents' })).status).toBe(200);
+    expect((await deleteFolder(folder.id, { confirm_name: 'Documents' })).status).toBe(404);
+  });
+});

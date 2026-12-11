@@ -15,6 +15,13 @@ module.exports = Object.freeze({
   SEED_V1_TEXT: '12 bytes txt',
   // Seeded cloud-only file, so a download has a known payload to compare.
   SERVER_ONLY_TEXT: 'This file is on the server, not on this PC.\n',
+  // Server-only day folders in Projects for HARNESS_PHONE_FOLDERS=1.
+  SERVER_DAY_FILES: Object.freeze([
+    Object.freeze({ path: '2026-03-15/IMG_0001.jpg', text: 'photo of the fifteenth' }),
+    Object.freeze({ path: '2026-03-15/Live/IMG_0001.jpg.mov', text: 'motion of the fifteenth' }),
+    Object.freeze({ path: '2026-03-16/IMG_0002.jpg', text: 'photo of the sixteenth' }),
+    Object.freeze({ path: '2026-03-16/Live/IMG_0002.jpg.mov', text: 'motion of the sixteenth' }),
+  ]),
   // Staged phone files for HARNESS_PHONE_IMPORT=1.
   PHONE_FILES: Object.freeze([
     Object.freeze({ path: 'IMG_0001.jpg', text: 'first phone photo' }),

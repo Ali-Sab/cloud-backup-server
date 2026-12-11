@@ -115,6 +115,17 @@ nothing scans it, so it is not reported missing. `HARNESS_AGED_FOLDER` implies
 routes, with **Projects** as the import folder and `consts.PHONE_FILES` as the
 staged phone files. Without it the routes answer 404.
 
+`HARNESS_PHONE_FOLDERS=1` (used by `server-folders`) adds
+`consts.SERVER_DAY_FILES` to **Projects** on the server only: two day folders,
+each with a photo and a `Live` clip, and nothing of them on the PC.
+
+`HARNESS_FAST_RETRY=1` (used by `backup-failure-notice`) sets the scheduler's
+retry delay to 500 ms. The harness always writes each system notification as one
+JSON line to `<root>/notifications.log` in place of showing it.
+
+`HARNESS_QUOTE_FOLDERS=1` (web harness, used by `web-folder-actions`) adds two
+empty folders with quotes in their names, one straight and one curly.
+
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
 harness root, which is git-ignored. A failing flow leaves a screenshot at
@@ -180,6 +191,9 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `web-video` | `web: true`, phone viewport: opens Live Photos (a clip with the photo extension in its name, one without, none, and a broken one) and plays the motion with a tap and with the button, opens MOV and MP4 videos, a broken video and HTML content named `.mp4`, opens a HEIC photo that has a clip and one that has a broken clip, opens the HEIC photo with the metadata event held back and then loses its connection, steps onto it with Next and with Previous on a short screen, holds the Live listing back past a page change and past an error, answers Delete with 500 and 503 on a video page, and fakes a lost connection | the clip is the listed version and the server gives its bytes and ranges, the motion is muted and idle until a tap, a second tap stops it, one button click toggles once, the natural end puts the still back, nothing covers the still or takes its long press, leaving a page takes the source out of its video, a photo with no clip has no motion parts, a broken clip or video shows its message, and a video has a player that waits for the user; the button reads `Loading…` until the motion plays and a second tap then stops, the button and the note sit at the top centre of the picture, the video leaves no empty box, a HEIC photo that cannot show gets the clip as its picture (metadata only, no download of the still, the button between the note and the video, the video named with the file path and not hidden from screen readers) and plays it, before the metadata arrives there is no button and a click does nothing, a lost connection on that page takes the clip away and says so, a step onto that page puts the step buttons at the top and an open from the list does not scroll, a HEIC photo with a broken clip says that the motion cannot play and has no motion parts, a late listing attaches nothing, an error that empties the page takes the source out of its video, and a lost connection says so and keeps Download |
 | `web-browse` | `web: true`, mostly phone viewport: changes the sort order on the top of a folder and in a day folder, reloads, opens the Live Photos, Photos and Videos lists (the first from a `files` route cut into pages of 2), steps and goes Back from files of a list, deletes a version (faked) and a file, fails a list with 500, opens unknown kinds in the address and a folder with no video | the newest day is first by default, the order is kept after a reload and the step buttons follow it, the lists hold the right files from every page and match the server, a Live Photo clip is not a video, Previous, Next, Back and a delete stay in the list, Back scrolls to the row, a step to a video keeps the step buttons on screen and in focus, the file list is read once for the type lists and again after the folder page, a failed read is not kept, a type list has the same top as By day (folder name, then the type buttons), Sort is above the rows and Rename and Delete from server are below them, the type buttons are two by two on a phone and in one line on a desktop, the date of a folder wins over the file time, equal times sort by the number in the name, a missing file says so, a new order on a type list reaches the steps of a day folder, a delete with a lost reply reads the file list again, and no page scrolls sideways |
 | `media-preview` | writes recorded H.264 clips and JPGs, one video over 60 MiB, into Documents: previews a video, a JPG and a HEIC Live Photo, a JPG with no clip and a broken video; then moves the video and one clip to cloud only and previews them again | the video plays from a `cbmedia:` address with no temporary copy, the motion plays muted only after a press, a broken video says so, a cloud file plays from one temporary copy with the server's bytes, and close removes it |
+| `web-folder-actions` | `web: true`, phone viewport: opens a day folder of Camera, then the top, opens and cancels the delete, deletes Camera with the typed name, opens Rename and Delete on Papers, types the names of two folders with quotes and deletes one, then Delete all my data and Revoke | only the top of a backup folder has Rename and Delete from server, the delete names the folder and its file count, the input has its label, OK stays disabled until the exact name (also after a reopen; curly and straight quotes match each other), the server drops only the confirmed folders, Rename opens ready, and a dialog with no input is not left disabled |
+| `server-folders` | `HARNESS_PHONE_FOLDERS=1`: opens Projects, expands one day and its `Live`, redraws, opens a day, searches for the other day, opens it from the result and deletes its photo | a server-only parent is a `Cloud only` folder row, each level of the open tree is 20 px further in with its arrow visible and the actions on one right edge, two folders with one name expand one by one, a search keeps the folder and offers no backup, a name click clears the search, and the delete confirm has only the base sentence and the server answers 404 |
+| `backup-failure-notice` | `HARNESS_FAST_RETRY=1`: auto-backup on, fails two uploads of `notify.txt`, turns the Notifications switch off in Settings, fails two uploads of `notify2.txt` | two failed runs give one notice that names the folder, the recovery gives no second one, the switch is saved to the config and read back, and with it off two failed runs give no notice |
 
 ### Tray probe
 
@@ -510,6 +524,16 @@ assert fires, revert. All of these are recorded here.
 | `media-preview` | remove the `closeMedia` loop in `closePreviewModal` | `timed out waiting for media-tmp to be empty after close` |
 | `media-preview` | `media.open` refuses a local file over 50 MiB | `the video failed: "VID_0001.MP4File is too large to preview (60.0 MB)"` |
 | `media-preview` | `styles.css`: remove the `.preview-stage.clip-only .preview-live-video` rule | `the HEIC motion has height 0` |
+| `web-folder-actions` | remove the `dir === ''` guard around `addFolderActions` in the web `renderTree` | `a day folder has the folder buttons ["Rename","Delete from server"]` |
+| `web-folder-actions` | remove the first `update()` call in `askDialog` | `the delete dialog is {…"disabled":false}, expected {…"disabled":true}` |
+| `server-folders` | remove the `cloudOnlyDirEntries` push in `combinedEntries` | `timed out waiting for: … "2026-03-15" … el.textContent !== "Cloud only"` (`waitRowStatusText`) |
+| `backup-failure-notice` | remove the `isEnabled()` check in `failure-notifier.js` | `with notifications off: the notices are [two notices], expected [one notice]` |
+| `missing-files` | revert both `.folder-attention` selectors to `button[type="button"].folder-attention` | `attention control border-top-style is "solid", expected "none"` |
+| `missing-files` | `styles.css`: `.folder-attention` `text-decoration: none` | `attention control text-decoration is "none", expected "underline"` |
+| `server-folders` | `styles.css`: remove the `.tree-children .file-item > .file-name` indent rule | `2026-03-15/Live name indent is 0 px, expected 20` |
+| `server-folders` | `styles.css`: hide the nested `.tree-toggle` | `2026-03-15/Live arrow is not visible` |
+| `web-folder-actions` | `ask`: compare without `straightQuotes` | `with "Dad's files" typed, OK disabled is true, expected false` |
+| `backup-failure-notice` | `app.js`: `nameOf: folderDisplayName` | `after two failures: the notices are [… "files" …], expected [… "Documents" …]` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action

@@ -113,6 +113,11 @@ function seed(fake, mp4) {
   addAt('old.png', bitmap(64, 48, [90, 90, 90]).toPNG(), at(2025, 6, 1));
   const papers = fake.addFolder('Papers');
   fake.addVersion(papers.id, 'a.txt', Buffer.from('x\n'));
+  // Names with quotes, for the typed confirm: one straight, one curly.
+  if (process.env.HARNESS_QUOTE_FOLDERS === '1') {
+    fake.addFolder('Mum\'s "old" files');
+    fake.addFolder('Dad\u2019s files');
+  }
 }
 
 async function main() {

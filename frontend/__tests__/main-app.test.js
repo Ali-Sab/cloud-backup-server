@@ -588,7 +588,7 @@ describe('wiring', () => {
       ok: true,
       data: {
         serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
-        configError: false, autoBackup: true, autoBackupMigrated: false,
+        configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
       },
     });
   });
@@ -883,6 +883,164 @@ describe('wiring', () => {
     expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
     expect(fake.electron.ipcMain.handle).toHaveBeenCalledTimes(count);
     await expect(fake.invoke('getAppState')).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('failure notices', () => {
+  const NOTICE = {
+    title: 'Backup failed',
+    body: 'Automatic backup of "Documents" keeps failing. Open Cloud Backup to check it.',
+  };
+  const linked = (extra) => ({
+    config: config({ folders: { 7: { localPath: '/root/Documents' } }, ...extra }), token: 'tok-1',
+  });
+  const failTwice = () => {
+    const { onState } = lastSchedulerDeps().opts;
+    onState({ folderId: 7, state: 'error', at: 1, retryAt: 2 });
+    onState({ folderId: 7, state: 'error', at: 3, retryAt: 4 });
+  };
+
+  /** A stand-in for Electron's Notification class that records each instance. */
+  function fakeNotification({ supported = true } = {}) {
+    const made = [];
+    class Notification extends EventEmitter {
+      static isSupported() { return supported; }
+
+      constructor(options) {
+        super();
+        this.options = options;
+        this.show = jest.fn();
+        made.push(this);
+      }
+    }
+    return { Notification, made };
+  }
+
+  test('two error records call the injected showNotification once', async () => {
+    const showNotification = jest.fn();
+    await boot(linked(), { showNotification });
+    const { onState } = lastSchedulerDeps().opts;
+    onState({ folderId: 7, state: 'error', at: 1, retryAt: 2 });
+    expect(showNotification).not.toHaveBeenCalled();
+    onState({ folderId: 7, state: 'error', at: 3, retryAt: 4 });
+    onState({ folderId: 7, state: 'error', at: 5, retryAt: 6 });
+    expect(showNotification.mock.calls).toStrictEqual([[NOTICE]]);
+  });
+
+  test('the setting is read from the config, and a change applies without a restart', async () => {
+    const showNotification = jest.fn();
+    const fake = await boot(linked({ notifications: false }), { showNotification });
+    failTwice();
+    expect(showNotification).not.toHaveBeenCalled();
+
+    await expect(fake.invoke('setSettings', { notifications: true })).resolves.toMatchObject({ ok: true });
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'done', at: 5 });
+    failTwice();
+    expect(showNotification).toHaveBeenCalledTimes(1);
+
+    await expect(fake.invoke('setSettings', { notifications: false })).resolves.toMatchObject({ ok: true });
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'done', at: 6 });
+    failTwice();
+    expect(showNotification).toHaveBeenCalledTimes(1);
+  });
+
+  const named = (name) => ({
+    title: 'Backup failed',
+    body: 'Automatic backup of "' + name + '" keeps failing. Open Cloud Backup to check it.',
+  });
+
+  /** Reads the folder list as the dashboard does, with the given server answer. */
+  async function listFolders(fake, body, status = 200) {
+    fake.netAnswer = async () => new Response(JSON.stringify(body), { status });
+    await expect(fake.invoke('apiRequest', { method: 'GET', path: '/backup/api/folders' }))
+      .resolves.toStrictEqual({ ok: true, data: { status, body } });
+  }
+
+  /** The notice of a new run of two failures. */
+  function nextNotice(showNotification) {
+    showNotification.mockClear();
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'done', at: 5 });
+    failTwice();
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    return showNotification.mock.calls[0][0];
+  }
+
+  test('the notice names the folder as the server does, as on the dashboard card', async () => {
+    const showNotification = jest.fn();
+    const fake = await boot(linked(), { showNotification });
+    await listFolders(fake, { folders: [{ id: 8, name: 'Other' }, { id: 7, name: 'Holiday photos' }] });
+    expect(nextNotice(showNotification)).toStrictEqual(named('Holiday photos'));
+
+    // A rename shows in the next list.
+    await listFolders(fake, { folders: [{ id: 7, name: 'Summer' }] });
+    expect(nextNotice(showNotification)).toStrictEqual(named('Summer'));
+
+    // A folder that left the list has the local name again.
+    await listFolders(fake, { folders: [{ id: 8, name: 'Other' }] });
+    expect(nextNotice(showNotification)).toStrictEqual(NOTICE);
+  });
+
+  test.each([
+    ['an error answer', { error: 'internal' }, 500],
+    ['an answer with no list', {}, 200],
+  ])('%s to the folder list keeps the known server name', async (_label, body, status) => {
+    const showNotification = jest.fn();
+    const fake = await boot(linked(), { showNotification });
+    await listFolders(fake, { folders: [{ id: 7, name: 'Holiday photos' }] });
+    await listFolders(fake, body, status);
+    expect(nextNotice(showNotification)).toStrictEqual(named('Holiday photos'));
+  });
+
+  test('schedulerOpts reach createScheduler, and cannot replace the app listener', async () => {
+    const showNotification = jest.fn();
+    const other = jest.fn();
+    await boot(linked(), { showNotification, schedulerOpts: { retryDelaysMs: [500], onState: other } });
+    expect(lastSchedulerDeps().opts.retryDelaysMs).toStrictEqual([500]);
+    failTwice();
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  test('by default the notice is an Electron notification, and a click shows the window', async () => {
+    const { Notification, made } = fakeNotification();
+    const fake = fakeElectron(linked());
+    fake.electron.Notification = Notification;
+    await startApp(fake.electron);
+    failTwice();
+    expect(made).toHaveLength(1);
+    expect(made[0].options).toStrictEqual(NOTICE);
+    expect(made[0].show).toHaveBeenCalledTimes(1);
+
+    const [win] = fake.windows;
+    expect(win.focus).not.toHaveBeenCalled();
+    made[0].emit('click');
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(win.focus).toHaveBeenCalledTimes(1);
+
+    // A click after the window is gone builds a new one.
+    fake.closeWindow(win);
+    made[0].emit('click');
+    expect(fake.windows).toHaveLength(2);
+  });
+
+  test('where notifications are not supported, none is built', async () => {
+    const { Notification, made } = fakeNotification({ supported: false });
+    const fake = fakeElectron(linked());
+    fake.electron.Notification = Notification;
+    await startApp(fake.electron);
+    expect(failTwice).not.toThrow();
+    expect(made).toHaveLength(0);
+  });
+
+  test.each([
+    ['win32', [[process.execPath]]],
+    ['linux', []],
+  ])('on %s, the app user model ID is set as Windows needs it', async (platform, calls) => {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
+    const fake = fakeElectron();
+    fake.electron.app.setAppUserModelId = jest.fn();
+    await startApp(fake.electron);
+    expect(fake.electron.app.setAppUserModelId.mock.calls).toStrictEqual(calls);
   });
 });
 

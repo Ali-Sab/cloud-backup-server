@@ -778,6 +778,7 @@
         msg.appendChild(wp);
       });
 
+      document.getElementById('confirm-label').textContent = opts.label || '';
       if (opts.input) {
         row.hidden = false;
         input.value = opts.value || '';
@@ -787,11 +788,19 @@
       }
       okButton.textContent = opts.okLabel || 'Confirm';
 
+      function update() {
+        okButton.disabled = Boolean(opts.input && opts.confirm && !opts.confirm(input.value));
+      }
+      input.addEventListener('input', update);
+      update();
+
       function finish(result) {
         dialogOpen = false;
         okButton.removeEventListener('click', onOk);
         cancelButton.removeEventListener('click', onCancel);
         dlg.removeEventListener('cancel', onCancel);
+        input.removeEventListener('input', update);
+        okButton.disabled = false;
         if (dlg.open) {
           dlg.close();
         }
@@ -821,6 +830,11 @@
     });
   }
 
+  // Phone keyboards type curly quotes, which a folder name does not usually have.
+  function straightQuotes(text) {
+    return text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+  }
+
   function ask(opts) {
     var expected = opts.expected;
     return askDialog({
@@ -828,10 +842,11 @@
       warn: opts.warn,
       input: typeof expected === 'string',
       value: '',
+      label: typeof expected === 'string' ? 'Type "' + expected + '" to confirm' : '',
       okLabel: opts.okLabel,
       confirm: function (value) {
         if (typeof expected === 'string') {
-          return value === expected;
+          return straightQuotes(value.trim()) === straightQuotes(expected);
         }
         return true;
       }
@@ -842,7 +857,8 @@
 
   function askRename(currentName) {
     return askDialog({
-      message: 'Rename folder',
+      message: 'Rename "' + currentName + '"',
+      label: 'Folder name',
       input: true,
       value: currentName,
       okLabel: 'Rename'
@@ -1045,6 +1061,14 @@
       addText(view, 'The list is truncated.', 'p', 'meta');
     }
 
+    if (dir === '') {
+      addFolderActions(token, id, folder);
+    }
+    renderRows();
+  }
+
+  // Rename and Delete act on the whole backup folder, so only its top page has them.
+  function addFolderActions(token, id, folder) {
     var actions = el('div');
     actions.className = 'actions';
     var renameButton = el('button');
@@ -1056,7 +1080,6 @@
     actions.appendChild(renameButton);
     actions.appendChild(deleteButton);
     view.appendChild(actions);
-    renderRows();
 
     renameButton.addEventListener('click', function () {
       askRename(folder.name).then(function (value) {
@@ -1081,9 +1104,9 @@
     });
 
     deleteButton.addEventListener('click', function () {
+      var count = folder.file_count === 1 ? '1 file' : Number(folder.file_count || 0).toLocaleString() + ' files';
       ask({
-        message: 'This moves the folder and all its files to the bin.',
-        warn: ['Type the folder name to confirm.'],
+        message: 'Move all of "' + folder.name + '" (' + count + ') to the bin?',
         expected: folder.name,
         okLabel: 'Delete'
       }).then(function (ok) {
@@ -1648,7 +1671,6 @@
       deleteAllButton.addEventListener('click', function () {
         ask({
           message: 'This moves every folder and every file to the bin.',
-          warn: ['Type DELETE ALL to confirm.'],
           expected: 'DELETE ALL',
           okLabel: 'Delete'
         }).then(function (ok) {
@@ -1717,7 +1739,6 @@
       emptyButton.addEventListener('click', function () {
         ask({
           message: 'This deletes every item for good.',
-          warn: ['Type EMPTY BIN to confirm.'],
           expected: 'EMPTY BIN',
           okLabel: 'Empty'
         }).then(function (ok) {

@@ -480,6 +480,17 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       }
     }
 
+    const folderDelete = /^folders\/(\d+)$/.exec(p);
+    if (folderDelete && m === 'DELETE') {
+      const target = folders.get(Number(folderDelete[1]));
+      if (!target || target.trashed) return json(res, 404, { error: 'not found' });
+      if (!body || body.confirm_name !== target.name) {
+        return json(res, 400, { error: 'confirm does not match' });
+      }
+      target.trashed = true;
+      return json(res, 200, { trash_id: nextTrashId++, kind: 'folder' });
+    }
+
     const match = /^folders\/(\d+)\/(.*)$/.exec(p);
     if (!match) return json(res, 404, { error: 'not found' });
     const folder = folders.get(Number(match[1]));

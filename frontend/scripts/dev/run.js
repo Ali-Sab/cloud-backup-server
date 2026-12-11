@@ -19,7 +19,7 @@ const { registerMediaScheme } = require('../../src/main/media');
 const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
 const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
-  PHONE_FILES } = require('./consts');
+  PHONE_FILES, SERVER_DAY_FILES } = require('./consts');
 
 // Must run before the app is ready.
 registerMediaScheme(require('electron').protocol);
@@ -45,6 +45,10 @@ const KEEP_ALIVE = process.env.HARNESS_KEEP_ALIVE === 'on';
 const TRAY_PROBE = process.env.HARNESS_TRAY_PROBE === '1';
 // Turns on the fake's import routes, with Projects as the import folder.
 const PHONE_IMPORT = process.env.HARNESS_PHONE_IMPORT === '1';
+// Server-only day folders in Projects, as a phone import leaves them.
+const PHONE_FOLDERS = process.env.HARNESS_PHONE_FOLDERS === '1';
+// A short retry delay, so a flow can see a backup fail twice in a row.
+const FAST_RETRY = process.env.HARNESS_FAST_RETRY === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
 const AGED_TEXT = 'Seeded three days ago, so the dashboard shows an aged folder.\n';
@@ -230,6 +234,11 @@ async function main() {
     fake.setImport(projects.id,
       PHONE_FILES.map((f) => ({ path: f.path, data: Buffer.from(f.text) })));
   }
+  if (PHONE_FOLDERS) {
+    for (const f of SERVER_DAY_FILES) {
+      fake.addVersion(projects.id, f.path, Buffer.from(f.text));
+    }
+  }
   const notebook = THIRD_FOLDER ? fake.addFolder('Notebook') : null;
   if (AGED_FOLDER) {
     fake.addVersion(notebook.id, 'aged-notebook.txt', AGED_TEXT, {
@@ -271,6 +280,11 @@ async function main() {
     keepAlive: KEEP_ALIVE,
     // xvfb has no tray host, so the probe drives the handlers without one.
     keepAliveWithoutTray: KEEP_ALIVE,
+    // A system notice cannot be seen under xvfb, so a flow reads this log.
+    showNotification: (notice) => fs.appendFileSync(
+      path.join(ROOT, 'notifications.log'), JSON.stringify(notice) + '\n',
+    ),
+    schedulerOpts: FAST_RETRY ? { retryDelaysMs: [500] } : {},
   });
   if (TRAY_PROBE && handles) startTrayProbe(handles);
 

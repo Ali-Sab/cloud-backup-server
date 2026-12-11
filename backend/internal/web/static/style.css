@@ -367,7 +367,12 @@ a.button[aria-current] {
   visibility: hidden;
 }
 
-.live-button,
+.live-button {
+  display: block;
+  width: fit-content;
+  margin: 0 auto 8px;
+}
+
 .live-note {
   position: absolute;
   top: 8px;
@@ -390,11 +395,6 @@ a.button[aria-current] {
   max-height: 60vh;
   opacity: 1;
   pointer-events: auto;
-}
-
-.photo-box.clip-only .live-button {
-  position: static;
-  margin: 0 0 8px;
 }
 
 .clip-note {

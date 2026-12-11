@@ -26,7 +26,7 @@ const VIDEOS = ['VID_0002.MP4', 'VID_0001.MOV'];
 
 const js = (value) => JSON.stringify(value);
 
-const BUTTON = "document.querySelector('.photo-box.live button.live-button')";
+const BUTTON = "document.querySelector('button.live-button')";
 const PLAYER = "document.querySelector('.video-box video.video')";
 const ROW_NAMES = "Array.from(document.querySelectorAll('#view .row a')).map((a) => a.textContent)";
 

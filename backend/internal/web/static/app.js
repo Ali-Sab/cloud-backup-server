@@ -663,7 +663,15 @@
     }
     box.classList.add('live');
     box.appendChild(video);
-    box.appendChild(button);
+    // Above the picture, so it never covers it. It is outside the box, so it needs its own listener.
+    box.parentNode.insertBefore(button, box);
+    button.addEventListener('click', function () {
+      if (wanted) {
+        stop();
+      } else {
+        start();
+      }
+    });
     video.src = src;
   }
 

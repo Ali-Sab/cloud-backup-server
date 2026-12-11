@@ -25,9 +25,9 @@ const js = (value) => JSON.stringify(value);
 
 const BOX = "document.querySelector('.photo-box')";
 const LIVE = "document.querySelector('.photo-box.live video.live-video')";
-const BUTTON = "document.querySelector('.photo-box.live button.live-button')";
+const BUTTON = "document.querySelector('button.live-button')";
 const PLAYER = "document.querySelector('.video-box video.video')";
-const CLIP_BUTTON = "document.querySelector('.photo-box.clip-only button.live-button')";
+const CLIP_BUTTON = "document.querySelector('.photo-box.clip-only > button.live-button')";
 
 function linkJs(name) {
   return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
@@ -155,6 +155,18 @@ async function videoErrorIs(t, name) {
 const frames = (t) => t.eval('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
 
 /** The mark (button or note) sits at the top of the picture, in its centre. */
+async function aboveThePicture(t, selector, what) {
+  // The button sits above the picture and never covers it.
+  const [mark, img] = await t.eval(`[${js(selector)}, '.photo-box img.photo'].map((s) => {
+    const r = document.querySelector(s).getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  })`);
+  const offCentre = Math.abs((mark.left + mark.right) - (img.left + img.right)) / 2;
+  if (mark.bottom > img.top + 0.5 || offCentre > 2) {
+    t.fail(what + ' is not above the picture, centred: ' + js({ mark, img }));
+  }
+}
+
 async function onThePicture(t, selector, what) {
   const [mark, img] = await t.eval(`[${js(selector)}, '.photo-box img.photo'].map((s) => {
     const r = document.querySelector(s).getBoundingClientRect();
@@ -187,7 +199,7 @@ async function clipPicture(t, name) {
 
 /** With no still, the button is between the note and the picture and does not cover it. */
 async function buttonAboveClip(t, what) {
-  const [note, button, video] = await t.eval(`['.photo-box p.photo-unsupported', '.photo-box button.live-button',
+  const [note, button, video] = await t.eval(`['.photo-box p.photo-unsupported', 'button.live-button',
     '.photo-box video.live-video'].map((s) => {
     const r = document.querySelector(s).getBoundingClientRect();
     return { top: r.top, bottom: r.bottom, height: r.height };
@@ -364,7 +376,7 @@ module.exports = {
     if (idle.stillEvents === 'none') t.fail('the still ignores the pointer');
     if (!idle.stillOnTop) t.fail('something covers the still, so a long press does not reach it');
 
-    await onThePicture(t, '.photo-box .live-button', 'the Play motion button');
+    await aboveThePicture(t, '#view > .live-button', 'the Play motion button');
 
     // --- A tap on the photo plays, and a second tap stops.
     await t.eval(`(() => {
@@ -768,7 +780,7 @@ module.exports = {
     await viewport(t, 1280, 900, 1, false);
     await theme(t, 'light');
     await frames(t);
-    await onThePicture(t, '.photo-box .live-button', 'the desktop Play motion button');
+    await aboveThePicture(t, '#view > .live-button', 'the desktop Play motion button');
     await t.shot('web-video-live-desktop');
     await open(t, 'Back');
     await open(t, 'IMG_0205.HEIC');

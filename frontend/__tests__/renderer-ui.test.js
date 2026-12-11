@@ -64,6 +64,7 @@ const METHODS = [
   'setSettings',
   'readDirectory', 'openFile', 'readFilePreview', 'backupFolder',
   'backupFile', 'moveToCloudOnly', 'restoreVersion', 'localStatus', 'readServerPreview',
+  'openMedia', 'closeMedia',
 ];
 
 const device = (extra) => ({ created_at: 1690000000000, last_used_at: 1700000000000, current: false, ...extra });
@@ -127,6 +128,10 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.moveToCloudOnly = jest.fn(async () => ok({ status: 'moved' }));
   bridge.readFilePreview = jest.fn(async () => ok({ buffer: new ArrayBuffer(0) }));
   bridge.readServerPreview = jest.fn(async () => ok({ buffer: new ArrayBuffer(0) }));
+  bridge.openMedia = jest.fn(async () => ok({ url: 'cbmedia://media/x' }));
+  // jsdom has no media engine.
+  env.media = { pause: jest.fn(), load: jest.fn(), play: jest.fn(async () => {}) };
+  Object.assign(window.HTMLMediaElement.prototype, env.media);
   bridge.getAppState = jest.fn(async () => ok({ ...env.app }));
   bridge.setServerUrl = jest.fn(async (url) => {
     const changed = url !== env.app.serverUrl;
@@ -186,6 +191,12 @@ function load(state = {}, storage = {}, options = {}) {
 async function settle() {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 }
+
+// A modal that a test leaves open keeps its key handler on the document, which
+// outlives the test. Escape removes it before the next page loads.
+afterEach(() => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+});
 
 const $ = (selector) => document.querySelector(selector);
 const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
@@ -1494,6 +1505,7 @@ describe('U7: the page files', () => {
     const directives = metas[0][1].split(';').map((d) => d.trim()).filter(Boolean);
     expect(directives.sort()).toEqual([
       "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' blob: data:",
+      'media-src cbmedia:',
       'object-src blob:', 'frame-src blob:', "connect-src 'none'", "base-uri 'none'", "form-action 'none'",
     ].sort());
     expect(HTML.match(/<!--/g)).toHaveLength(1);
@@ -2770,6 +2782,531 @@ describe('file browser on the engine', () => {
   });
 });
 
+describe('video and Live Photo preview', () => {
+  const MOTION_ERROR = 'The motion could not be played here.';
+  const VIDEO_ERROR = 'This video could not be played here.';
+  const SERVER_VIDEO_ERROR = 'This video could not be played here. Download the file to play it.';
+  const HEIC_NOTE = 'This app cannot show HEIC photos.';
+  const URL_A = 'cbmedia://media/x';
+
+  const modal = () => $('#preview-modal');
+  const player = () => $('#preview-modal video.preview-video');
+  const motion = () => $('#preview-modal video.preview-live-video');
+  const stage = () => $('#preview-modal .preview-stage');
+  const motionButton = () => $('#preview-modal .preview-motion-btn');
+  const openButton = () => $('#preview-modal .preview-open-btn');
+  const notes = () => [...document.querySelectorAll('#preview-modal .preview-note')].map(text);
+  const errorText = (code) => require('../src/renderer/files').actionErrorText(code);
+
+  const liveEntry = (name, extra) => fileEntry(name, { relativePath: 'Live/' + name, ...extra });
+  const cloudFile = (relPath, size = 12345) => ({
+    path: relPath, missing_since: 1, current: { size, mtime_ms: 12 },
+  });
+
+  async function browse(entries, cloudOnly = []) {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse(entries));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], cloudOnly));
+    await openFiles(env);
+    return env;
+  }
+
+  // rowFor matches a part of the name, so `IMG_1.JPG` could give the row of its clip.
+  const exactRow = (name, scope = $('#file-list')) => [...scope.querySelectorAll('.file-item')]
+    .find((li) => {
+      const el = li.querySelector('.file-name');
+      return el && el.textContent === name;
+    });
+
+  const clickName = (name) => click([...document.querySelectorAll('#file-list .file-name')]
+    .find((el) => el.textContent === name));
+
+  async function fire(el, type) {
+    el.dispatchEvent(new Event(type));
+    await settle();
+  }
+
+  /** What Chromium reports once it has read a clip with a picture. */
+  async function loaded(video, width = 320) {
+    Object.defineProperty(video, 'videoWidth', { value: width, configurable: true });
+    await fire(video, 'loadedmetadata');
+  }
+
+  const escape = async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+  };
+
+  function expectNoBytesRead(env) {
+    expect(env.bridge.readFilePreview).not.toHaveBeenCalled();
+    expect(env.bridge.readServerPreview).not.toHaveBeenCalled();
+  }
+
+  describe('video', () => {
+    test('a local video plays from its media address and reads no bytes', async () => {
+      const env = await browse([fileEntry('clip.mp4')]);
+      await clickName('clip.mp4');
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'clip.mp4', source: 'local' }],
+      ]);
+      expectNoBytesRead(env);
+      expect(env.bridge.openFile).not.toHaveBeenCalled();
+      const video = player();
+      expect(video.getAttribute('src')).toBe(URL_A);
+      expect(video.controls).toBe(true);
+      expect(video.getAttribute('preload')).toBe('metadata');
+      expect(video.getAttribute('aria-label')).toBe('clip.mp4');
+      expect(video.autoplay).toBe(false);
+      expect(env.media.play).not.toHaveBeenCalled();
+      expect(env.bridge.closeMedia).not.toHaveBeenCalled();
+
+      await loaded(video);
+      expect(player()).toBe(video);
+
+      expect(text(openButton())).toBe('Open on this PC');
+      await click(openButton());
+      expect(env.bridge.openFile).toHaveBeenCalledWith(1, 'clip.mp4');
+    });
+
+    test.each([
+      ['the close button', () => click($('#preview-modal .modal-close'))],
+      ['Escape', escape],
+      ['leaving the folder view', async () => { window.Files.hide(); await settle(); }],
+    ])('closing with %s stops the video and releases the address', async (_label, close) => {
+      const env = await browse([fileEntry('clip.mp4')]);
+      await clickName('clip.mp4');
+      const video = player();
+      env.media.pause.mockClear();
+      env.media.load.mockClear();
+      await close();
+      expect(modal()).toBeNull();
+      expect(env.bridge.closeMedia.mock.calls).toEqual([[URL_A]]);
+      expect(video.hasAttribute('src')).toBe(false);
+      expect(env.media.pause).toHaveBeenCalled();
+      expect(env.media.load).toHaveBeenCalled();
+    });
+
+    test('an address that arrives after the modal closed is released', async () => {
+      const env = await browse([fileEntry('clip.mp4')]);
+      const gate = deferred();
+      env.bridge.openMedia.mockReturnValue(gate.promise);
+      await clickName('clip.mp4');
+      expect(text(modal())).toContain('Loading video…');
+      await escape();
+      expect(env.bridge.closeMedia).not.toHaveBeenCalled();
+      gate.resolve(ok({ url: 'cbmedia://media/late' }));
+      await settle();
+      expect(env.bridge.closeMedia.mock.calls).toEqual([['cbmedia://media/late']]);
+      expect(modal()).toBeNull();
+      expect($('video')).toBeNull();
+    });
+
+    test('a cloud-only video is downloaded, says so, and has no Open button', async () => {
+      const env = await browse([], [cloudFile('gone.mov')]);
+      const gate = deferred();
+      env.bridge.openMedia.mockReturnValue(gate.promise);
+      await clickName('gone.mov');
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'gone.mov', source: 'cloud' }],
+      ]);
+      expect(text(modal())).toContain('Downloading video (12.1 KB)…');
+      gate.resolve(ok({ url: URL_A }));
+      await settle();
+      expect(player().getAttribute('src')).toBe(URL_A);
+      expect(openButton()).toBeNull();
+      expectNoBytesRead(env);
+    });
+
+    test('a version preview of a video asks for that version from the cloud', async () => {
+      const env = load({});
+      env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.mp4')]));
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.mp4', status: 'done' }]));
+      const version = {
+        id: 11, version: 1, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
+        created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC',
+      };
+      env.routes['GET /backup/api/folders/1/file?path=a.mp4'] = () => http(200, {
+        file: { current: version, missing_since: null }, versions: [version],
+      });
+      await openFiles(env);
+      await click(exactRow('a.mp4').querySelector('.file-info-btn'));
+      await settle();
+      const mark = [...$('#metadata-modal').querySelectorAll('.version-badge')].find((b) => text(b) === 'v1');
+      await click(btnIn(mark.closest('li'), 'Preview'));
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'a.mp4', source: 'cloud', versionId: 11 }],
+      ]);
+      expect(player()).toBeTruthy();
+      expect(openButton()).toBeNull();
+      expectNoBytesRead(env);
+    });
+
+    test.each([
+      ['the size in the error', { code: 'too_large', size: 600 * 1024 * 1024 }, '600.0 MB'],
+      ['the known size', { code: 'too_large' }, '12.1 KB'],
+    ])('too_large shows %s', async (_label, error, size) => {
+      const env = await browse([], [cloudFile('gone.mov')]);
+      env.bridge.openMedia.mockResolvedValue({ ok: false, error });
+      await clickName('gone.mov');
+      expect(text($('#preview-modal .preview-error'))).toBe(`File is too large to preview (${size})`);
+      expect($('#preview-modal video')).toBeNull();
+    });
+
+    test.each([
+      ['a refusal', async () => fail('symlink_target'), 'symlink_target'],
+      ['a throw', async () => { throw new Error('ipc'); }, 'internal_error'],
+    ])('%s shows the error text', async (_label, answer, code) => {
+      const env = await browse([fileEntry('clip.mp4')]);
+      env.bridge.openMedia.mockImplementation(answer);
+      await clickName('clip.mp4');
+      expect(text($('#preview-modal .preview-error'))).toBe(errorText(code));
+      expect($('#preview-modal video')).toBeNull();
+    });
+
+    test('signed_out closes the preview and checks the session', async () => {
+      const env = await browse([fileEntry('clip.mp4')]);
+      env.bridge.openMedia.mockResolvedValue(fail('signed_out'));
+      env.bridge.getAppState.mockClear();
+      await clickName('clip.mp4');
+      expect(modal()).toBeNull();
+      expect(env.bridge.getAppState).toHaveBeenCalled();
+    });
+
+    test.each([
+      ['an error event', (video) => fire(video, 'error')],
+      ['a clip with no picture', (video) => loaded(video, 0)],
+    ])('%s says the video cannot play and keeps the Open button', async (_label, breakIt) => {
+      await browse([fileEntry('clip.mp4')]);
+      await clickName('clip.mp4');
+      const video = player();
+      await breakIt(video);
+      expect($('#preview-modal video')).toBeNull();
+      expect(video.hasAttribute('src')).toBe(false);
+      expect(text($('#preview-modal .preview-error'))).toBe(VIDEO_ERROR);
+      expect(openButton()).toBeTruthy();
+    });
+
+    test('a cloud video that cannot play says to download the file', async () => {
+      await browse([], [cloudFile('gone.mov')]);
+      await clickName('gone.mov');
+      await fire(player(), 'error');
+      expect(text($('#preview-modal .preview-error'))).toBe(SERVER_VIDEO_ERROR);
+    });
+  });
+
+  describe('JPG Live Photo', () => {
+    const TREE = [dirEntry('Live'), fileEntry('IMG_1.JPG'), liveEntry('IMG_1.JPG.MOV')];
+
+    /** Opens the still and lets the image load, which starts the motion. */
+    async function openStill(env) {
+      await clickName('IMG_1.JPG');
+      await fire($('#preview-modal img.preview-image'), 'load');
+    }
+
+    test('the row says it is a Live Photo', async () => {
+      await browse(TREE);
+      expect(exactRow('IMG_1.JPG').querySelector('.file-name').getAttribute('title'))
+        .toBe('IMG_1.JPG — Live Photo, click to preview');
+    });
+
+    test('shows the still, then plays and stops the muted motion', async () => {
+      const env = await browse(TREE);
+      await openStill(env);
+      expect(env.bridge.readFilePreview).toHaveBeenCalledWith(1, 'IMG_1.JPG');
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'Live/IMG_1.JPG.MOV', source: 'local' }],
+      ]);
+      expect($('#preview-modal .preview-stage > .preview-frame > img.preview-image')).toBeTruthy();
+      const video = $('#preview-modal .preview-frame > video.preview-live-video');
+      expect(video.getAttribute('src')).toBe(URL_A);
+      expect(video.muted).toBe(true);
+      expect(video.getAttribute('preload')).toBe('auto');
+      expect(video.getAttribute('aria-hidden')).toBe('true');
+      expect(video.controls).toBe(false);
+
+      // Nothing to press until the clip is known to play.
+      expect(motionButton()).toBeNull();
+      expect(stage().classList.contains('ready')).toBe(false);
+      await click(stage());
+      expect(env.media.play).not.toHaveBeenCalled();
+
+      await loaded(video);
+      expect(stage().classList.contains('ready')).toBe(true);
+      expect(text(motionButton())).toBe('Play motion');
+      expect(motionButton().getAttribute('type')).toBe('button');
+      // The HEIC note belongs to a HEIC photo only.
+      expect(notes()).toEqual([]);
+      expect(env.media.play).not.toHaveBeenCalled();
+
+      await click(motionButton());
+      expect(env.media.play).toHaveBeenCalledTimes(1);
+      await fire(video, 'playing');
+      expect(stage().classList.contains('playing')).toBe(true);
+      expect(text(motionButton())).toBe('Stop');
+
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      env.media.pause.mockClear();
+      await click(motionButton());
+      expect(env.media.pause).toHaveBeenCalledTimes(1);
+      expect(env.media.play).toHaveBeenCalledTimes(1);
+      await fire(video, 'pause');
+      expect(stage().classList.contains('playing')).toBe(false);
+      expect(text(motionButton())).toBe('Play motion');
+
+      await fire(video, 'playing');
+      await fire(video, 'ended');
+      expect(stage().classList.contains('playing')).toBe(false);
+      expect(text(motionButton())).toBe('Play motion');
+
+      await escape();
+      expect(env.bridge.closeMedia.mock.calls).toEqual([[URL_A]]);
+      expect(video.hasAttribute('src')).toBe(false);
+    });
+
+    test('a cloud-only clip of a local still comes from the cloud', async () => {
+      const env = await browse([fileEntry('IMG_1.JPG')], [cloudFile('Live/IMG_1.JPG.MOV')]);
+      await openStill(env);
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'Live/IMG_1.JPG.MOV', source: 'cloud' }],
+      ]);
+      expect(motion()).toBeTruthy();
+    });
+
+    test('motion that cannot play is removed and the still stays', async () => {
+      const env = await browse(TREE);
+      await openStill(env);
+      const video = motion();
+      await loaded(video);
+      await fire(video, 'error');
+      expect(motion()).toBeNull();
+      expect(motionButton()).toBeNull();
+      expect(video.hasAttribute('src')).toBe(false);
+      expect(stage().classList.contains('ready')).toBe(false);
+      expect(stage().classList.contains('playing')).toBe(false);
+      expect(notes()).toEqual([MOTION_ERROR]);
+      expect($('#preview-modal img.preview-image')).toBeTruthy();
+    });
+
+    test('a clip with no picture counts as failed', async () => {
+      const env = await browse(TREE);
+      await openStill(env);
+      await loaded(motion(), 0);
+      expect(motion()).toBeNull();
+      expect(motionButton()).toBeNull();
+      expect(notes()).toEqual([MOTION_ERROR]);
+    });
+
+    test('a refused clip leaves the still with a note', async () => {
+      const env = await browse(TREE);
+      env.bridge.openMedia.mockResolvedValue(fail('symlink_target'));
+      await openStill(env);
+      expect(motion()).toBeNull();
+      expect(notes()).toEqual([errorText('symlink_target')]);
+      expect($('#preview-modal img.preview-image')).toBeTruthy();
+    });
+
+    test('a clip address that arrives after the modal closed is released', async () => {
+      const env = await browse(TREE);
+      const gate = deferred();
+      env.bridge.openMedia.mockReturnValue(gate.promise);
+      await openStill(env);
+      await escape();
+      gate.resolve(ok({ url: 'cbmedia://media/late' }));
+      await settle();
+      expect(env.bridge.closeMedia.mock.calls).toEqual([['cbmedia://media/late']]);
+      expect($('video')).toBeNull();
+    });
+
+    test('a still that loads after the modal closed asks for no clip', async () => {
+      const env = await browse(TREE);
+      await clickName('IMG_1.JPG');
+      const img = $('#preview-modal img.preview-image');
+      await escape();
+      expect(modal()).toBeNull();
+      await fire(img, 'load');
+      expect(env.bridge.openMedia).not.toHaveBeenCalled();
+      expect(env.bridge.closeMedia).not.toHaveBeenCalled();
+    });
+
+    test('a JPG with no clip has no motion', async () => {
+      const env = await browse([fileEntry('IMG_3.JPG')]);
+      await clickName('IMG_3.JPG');
+      const img = $('#preview-modal img.preview-image');
+      await fire(img, 'load');
+      expect(env.bridge.openMedia).not.toHaveBeenCalled();
+      expect(stage()).toBeNull();
+      expect($('#preview-modal video')).toBeNull();
+      expect(motionButton()).toBeNull();
+    });
+  });
+
+  describe('HEIC', () => {
+    const TREE = [dirEntry('Live'), fileEntry('IMG_2.HEIC'), liveEntry('IMG_2.MOV')];
+
+    test('with no clip, a click still opens it on the PC', async () => {
+      const env = await browse([fileEntry('IMG_9.HEIC')]);
+      expect(exactRow('IMG_9.HEIC').querySelector('.file-preview-btn')).toBeNull();
+      await clickName('IMG_9.HEIC');
+      expect(env.bridge.openFile).toHaveBeenCalledWith(1, 'IMG_9.HEIC');
+      expect(modal()).toBeNull();
+      expect(env.bridge.openMedia).not.toHaveBeenCalled();
+    });
+
+    test('with a clip, shows the note and the motion and reads no photo bytes', async () => {
+      const env = await browse(TREE);
+      expect(exactRow('IMG_2.HEIC').querySelector('.file-preview-btn')).toBeTruthy();
+      expect(exactRow('IMG_2.HEIC').querySelector('.file-name').getAttribute('title'))
+        .toBe('IMG_2.HEIC — Live Photo, click to preview');
+      await clickName('IMG_2.HEIC');
+      expectNoBytesRead(env);
+      expect(env.bridge.openFile).not.toHaveBeenCalled();
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: 'Live/IMG_2.MOV', source: 'local' }],
+      ]);
+      expect(notes()).toEqual([HEIC_NOTE]);
+      expect($('#preview-modal .preview-stage.clip-only > .preview-frame > video.preview-live-video'))
+        .toBeTruthy();
+      expect($('#preview-modal img')).toBeNull();
+      await loaded(motion());
+      expect(stage().classList.contains('ready')).toBe(true);
+      expect(text(motionButton())).toBe('Play motion');
+      expect(notes()).toEqual([HEIC_NOTE + " This is the Live Photo's motion."]);
+
+      await click(openButton());
+      expect(env.bridge.openFile).toHaveBeenCalledWith(1, 'IMG_2.HEIC');
+    });
+
+    test('a cloud-only HEIC with a clip has no Open button', async () => {
+      const env = await browse([], [cloudFile('IMG_2.HEIC'), cloudFile('Live/IMG_2.MOV')]);
+      await clickName('IMG_2.HEIC');
+      expect(notes()).toEqual([HEIC_NOTE]);
+      expect(motion()).toBeTruthy();
+      expect(openButton()).toBeNull();
+      expectNoBytesRead(env);
+    });
+
+    test('the file details offer Preview when there is a clip', async () => {
+      await browse(TREE);
+      await click(exactRow('IMG_2.HEIC').querySelector('.file-info-btn'));
+      await click($('#metadata-modal .modal-action-preview'));
+      expect(notes()).toEqual([HEIC_NOTE]);
+    });
+
+    const READY_NOTE = HEIC_NOTE + " This is the Live Photo's motion.";
+    const loading = () => $('#preview-modal .preview-frame > .preview-loading');
+    const anyLoading = () => $('#preview-modal .preview-loading');
+
+    test.each([
+      ['a local clip', () => browse(TREE), 'Loading motion…'],
+      ['a cloud-only clip', () => browse([fileEntry('IMG_2.HEIC')], [cloudFile('Live/IMG_2.MOV')]),
+        'Downloading motion…'],
+    ])('%s: the frame says the motion is on its way until it is ready', async (_label, open, words) => {
+      const env = await open();
+      const gate = deferred();
+      env.bridge.openMedia.mockReturnValue(gate.promise);
+      await clickName('IMG_2.HEIC');
+      expect(text(loading())).toBe(words);
+      expect(motion()).toBeNull();
+      expect(notes()).toEqual([HEIC_NOTE]);
+
+      // The address alone is not a picture.
+      gate.resolve(ok({ url: URL_A }));
+      await settle();
+      expect(text(loading())).toBe(words);
+      expect(notes()).toEqual([HEIC_NOTE]);
+
+      await loaded(motion());
+      expect(anyLoading()).toBeNull();
+      expect(notes()).toEqual([READY_NOTE]);
+    });
+
+    test('a refused clip takes the loading text away and does not promise motion', async () => {
+      const env = await browse(TREE);
+      env.bridge.openMedia.mockResolvedValue(fail('symlink_target'));
+      await clickName('IMG_2.HEIC');
+      expect(anyLoading()).toBeNull();
+      expect(notes()).toEqual([HEIC_NOTE, errorText('symlink_target')]);
+    });
+
+    test.each([
+      ['an error before it is ready', (video) => fire(video, 'error')],
+      ['a clip with no picture', (video) => loaded(video, 0)],
+      ['an error after it is ready', async (video) => { await loaded(video); await fire(video, 'error'); }],
+    ])('%s takes the loading text away and does not promise motion', async (_label, breakIt) => {
+      await browse(TREE);
+      await clickName('IMG_2.HEIC');
+      await breakIt(motion());
+      expect(motion()).toBeNull();
+      expect(anyLoading()).toBeNull();
+      expect(notes()).toEqual([HEIC_NOTE, MOTION_ERROR]);
+    });
+
+    test('a JPG Live Photo shows no loading text over its still', async () => {
+      const env = await browse([fileEntry('IMG_1.JPG'), liveEntry('IMG_1.JPG.MOV')]);
+      env.bridge.openMedia.mockReturnValue(deferred().promise);
+      await clickName('IMG_1.JPG');
+      await fire($('#preview-modal img.preview-image'), 'load');
+      expect(env.bridge.openMedia).toHaveBeenCalled();
+      expect(anyLoading()).toBeNull();
+    });
+  });
+
+  describe('the same photo name in two day folders', () => {
+    const day = (dir) => [
+      dirEntry(dir),
+      fileEntry('IMG_1.HEIC', { relativePath: dir + '/IMG_1.HEIC' }),
+    ];
+    const clipOf = (dir) => [
+      dirEntry('Live', { relativePath: dir + '/Live' }),
+      fileEntry('IMG_1.MOV', { relativePath: dir + '/Live/IMG_1.MOV' }),
+    ];
+    // Every folder is in the page, closed or not.
+    const rowIn = (dir) => exactRow('IMG_1.HEIC', exactRow(dir).nextElementSibling);
+
+    async function expectOwnClip(env, dir) {
+      expect(rowIn(dir).querySelector('.file-name').getAttribute('title'))
+        .toBe('IMG_1.HEIC — Live Photo, click to preview');
+      env.bridge.openMedia.mockClear();
+      await click(rowIn(dir).querySelector('.file-name'));
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: dir + '/Live/IMG_1.MOV', source: 'local' }],
+      ]);
+      await escape();
+
+      env.bridge.openMedia.mockClear();
+      await click(rowIn(dir).querySelector('.file-info-btn'));
+      await click($('#metadata-modal .modal-action-preview'));
+      expect(env.bridge.openMedia.mock.calls).toStrictEqual([
+        [{ folderId: 1, path: dir + '/Live/IMG_1.MOV', source: 'local' }],
+      ]);
+      await escape();
+      await escape();
+    }
+
+    test('each photo gets the clip of its own folder', async () => {
+      const env = await browse([
+        ...day('2026-01-01'), ...clipOf('2026-01-01'), ...day('2026-01-02'), ...clipOf('2026-01-02'),
+      ]);
+      await expectOwnClip(env, '2026-01-01');
+      await expectOwnClip(env, '2026-01-02');
+    });
+
+    test.each([
+      ['2026-01-01', '2026-01-02'],
+      ['2026-01-02', '2026-01-01'],
+    ])('with a clip in %s only, the photo in %s does not borrow it', async (withClip, without) => {
+      const env = await browse([...day('2026-01-01'), ...day('2026-01-02'), ...clipOf(withClip)]);
+      await expectOwnClip(env, withClip);
+      env.bridge.openMedia.mockClear();
+      expect(rowIn(without).querySelector('.file-preview-btn')).toBeNull();
+      await click(rowIn(without).querySelector('.file-name'));
+      expect(modal()).toBeNull();
+      expect(env.bridge.openMedia).not.toHaveBeenCalled();
+      expect(env.bridge.openFile).toHaveBeenCalledWith(1, without + '/IMG_1.HEIC');
+    });
+  });
+});
+
 describe('version compare', () => {
   const VERSION_ID = 10;
   const VERSION_CREATED = 1700000000000;
@@ -2983,7 +3520,7 @@ describe('version compare', () => {
     expect(document.querySelectorAll('embed')).toHaveLength(2);
   });
 
-  test.each(['mp3', 'mp4', 'zip', 'weird'])(
+  test.each(['mp3', 'mp4', 'mov', 'm4v', 'zip', 'weird'])(
     'C5: a .%s compare shows the metadata table with no preview fetch at all',
     async (ext) => {
       const name = 'sample.' + ext;
@@ -2995,7 +3532,8 @@ describe('version compare', () => {
       const modal = await openCompare(env, name);
       expect(modal).toBeTruthy();
       expect(env.bridge.readServerPreview).not.toHaveBeenCalled();
-      expect(modal.querySelectorAll('img, embed, pre')).toHaveLength(0);
+      expect(env.bridge.openMedia).not.toHaveBeenCalled();
+      expect(modal.querySelectorAll('img, embed, pre, video')).toHaveLength(0);
 
       const shown = text(modal);
       expect(shown).toContain('Version');

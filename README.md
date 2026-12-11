@@ -87,6 +87,8 @@ It starts the real app against a local fake server and can be driven and screens
 [frontend/scripts/dev/README.md](frontend/scripts/dev/README.md).
 The folder views work: back up a folder, open it to browse its files and versions, and restore a
 version. In the version list you can also compare a version with the current one.
+The preview plays videos and the motion of a Live Photo; a HEIC still does not show, and some videos
+do not play on some computers. For a file on this PC, **Open on this PC** opens it in another program.
 
 - **Server:** enter the server address in Settings. Use `https://`. `http://` works only for
   `localhost` and `127.0.0.1`. The address has no path, query or fragment.

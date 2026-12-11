@@ -198,34 +198,56 @@ class BackupEngine {
     return this._withFolder(id, () => this._localStatusUnlocked(id));
   }
 
+  // The checks before a preview download. -> {id, target} | {error, size?}
+  async _previewTarget({ folderId, path: relPath, versionId, maxBytes }, defaultMax) {
+    const id = toId(folderId);
+    const hasVersion = versionId !== null && versionId !== undefined;
+    const vid = hasVersion ? toId(versionId) : null;
+    if (id === null || (hasVersion && vid === null)) return { error: 'invalid_argument' };
+    const max = maxBytes === null || maxBytes === undefined ? defaultMax : maxBytes;
+    if (!Number.isSafeInteger(max) || max < 0) return { error: 'invalid_argument' };
+    if (!isUploadablePath(relPath)) return { error: 'unsupported_path' };
+
+    const details = await this._request(id, () => this.transport.json('GET',
+      this._url(id, `file?path=${encodeURIComponent(relPath)}`)), 200, checkDetails, 'file_not_found');
+    const target = pickTarget(details, vid);
+    if (!target) return { error: 'version_not_found' };
+    if (target.size > max) return { error: 'too_large', size: target.size };
+    return { id, target };
+  }
+
   /** Does not lock. Never throws: every outcome is a result. @returns {Promise<{buffer:ArrayBuffer}|{error:string}>} */
   async readServerPreview({ folderId, path: relPath, versionId, maxBytes }) {
     try {
-      const id = toId(folderId);
-      const hasVersion = versionId !== null && versionId !== undefined;
-      const vid = hasVersion ? toId(versionId) : null;
-      if (id === null || (hasVersion && vid === null)) return { error: 'invalid_argument' };
-      const max = maxBytes === null || maxBytes === undefined ? DEFAULT_PREVIEW_BYTES : maxBytes;
-      if (!Number.isSafeInteger(max) || max < 0) return { error: 'invalid_argument' };
-      if (!isUploadablePath(relPath)) return { error: 'unsupported_path' };
-
-      const details = await this._request(id, () => this.transport.json('GET',
-        this._url(id, `file?path=${encodeURIComponent(relPath)}`)), 200, checkDetails, 'file_not_found');
-      const target = pickTarget(details, vid);
-      if (!target) return { error: 'version_not_found' };
-      if (target.size > max) return { error: 'too_large' };
+      const t = await this._previewTarget({ folderId, path: relPath, versionId, maxBytes }, DEFAULT_PREVIEW_BYTES);
+      if (t.error) return { error: t.error };
 
       let dir = null;
       try {
         dir = await this.fs.promises.mkdtemp(path.join(this.tmpdir, 'cb-preview-'));
         const file = path.join(dir, 'preview');
-        await download(this, id, relPath, target, file, 'file_not_found');
+        await download(this, t.id, relPath, t.target, file, 'file_not_found');
         const data = await this.fs.promises.readFile(file);
         return { buffer: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) };
       } finally {
         if (dir !== null) await this.fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
       }
     } catch (err) {
+      if (err instanceof EngineError) return { error: err.code };
+      return { error: 'download_failed' };
+    }
+  }
+
+  /** Streams one version to dest and checks its checksum. Never throws. @returns {Promise<{size:number}|{error:string, size?:number}>} */
+  async saveServerPreview({ folderId, path: relPath, versionId, maxBytes, dest }) {
+    try {
+      const t = await this._previewTarget({ folderId, path: relPath, versionId, maxBytes }, DEFAULT_PREVIEW_BYTES);
+      if (t.error) return t;
+      await download(this, t.id, relPath, t.target, dest, 'file_not_found');
+      return { size: t.target.size };
+    } catch (err) {
+      // A partial or wrong file must not stay.
+      await this.fs.promises.rm(dest, { force: true }).catch(() => {});
       if (err instanceof EngineError) return { error: err.code };
       return { error: 'download_failed' };
     }

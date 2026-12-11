@@ -42,6 +42,11 @@ const CALLS = {
   readDirectory: (files, id) => files.readDirectory(id),
   openFile: (files, id) => files.openFile(id, 'a.txt'),
   readPreview: (files, id) => files.readPreview(id, 'a.txt'),
+  openHandle: async (files, id) => {
+    const h = await files.openHandle(id, 'a.txt');
+    await h.fh.close();
+    return h;
+  },
 };
 
 describe('folder IDs', () => {
@@ -266,9 +271,9 @@ describe('readDirectory', () => {
   });
 });
 
-const READERS = ['openFile', 'readPreview'];
+const READERS = ['openFile', 'readPreview', 'openHandle'];
 
-describe('openFile and readPreview refuse paths', () => {
+describe('openFile, readPreview and openHandle refuse paths', () => {
   function tree(deps) {
     const t = setup(deps);
     write(t.root, 'a.txt', 'a');
@@ -539,6 +544,66 @@ describe('readPreview', () => {
     });
     write(t.root, 'a.txt', 'hello');
     await expect(t.files.readPreview(ID, 'a.txt')).rejects.toMatchObject(appError('read_failed'));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openHandle', () => {
+  test('gives an open handle on the file and its size, and writes nothing through it', async () => {
+    const t = setup();
+    write(t.root, 'sub/a.mov', '0123456789');
+    const { fh, size } = await t.files.openHandle(ID, 'sub/a.mov');
+    try {
+      expect(size).toBe(10);
+      const buf = Buffer.alloc(4);
+      await fh.read(buf, 0, 4, 3);
+      expect(buf.toString()).toBe('3456');
+      await expect(fh.write(Buffer.from('x'), 0, 1, 0)).rejects.toBeTruthy();
+    } finally {
+      await fh.close();
+    }
+    expect(t.shell.openPath).not.toHaveBeenCalled();
+  });
+
+  test('has no size limit', async () => {
+    const t = setup();
+    fs.truncateSync(write(t.root, 'big.mp4', ''), MAX_LOCAL_PREVIEW_BYTES + 1);
+    const { fh, size } = await t.files.openHandle(ID, 'big.mp4');
+    await fh.close();
+    expect(size).toBe(MAX_LOCAL_PREVIEW_BYTES + 1);
+  });
+
+  test('opens with no-follow', async () => {
+    const seen = [];
+    const t = setup({
+      fs: fsWith({
+        open: async (p, flagsArg, ...rest) => {
+          seen.push(flagsArg);
+          return fs.promises.open(p, flagsArg, ...rest);
+        },
+      }),
+    });
+    write(t.root, 'a.txt', 'x');
+    const { fh } = await t.files.openHandle(ID, 'a.txt');
+    await fh.close();
+    expect(seen).toHaveLength(1);
+    if (!onWindows) expect(seen[0] & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+  });
+
+  test('an open error is read_failed', async () => {
+    const t = setup({ fs: fsWith({ open: async () => { throw fsError('EACCES'); } }) });
+    write(t.root, 'a.txt', 'x');
+    await expect(t.files.openHandle(ID, 'a.txt')).rejects.toMatchObject(appError('read_failed'));
+  });
+
+  test.each([
+    ['a stat error', async () => { throw fsError('EIO'); }, 'read_failed'],
+    ['a handle that is not a file', async () => ({ isFile: () => false, size: 0 }), 'local_not_file'],
+  ])('%s closes the handle and rejects', async (_label, stat, code) => {
+    const close = jest.fn(async () => {});
+    const t = setup({ fs: fsWith({ open: async () => ({ stat, close }) }) });
+    write(t.root, 'a.txt', 'x');
+    await expect(t.files.openHandle(ID, 'a.txt')).rejects.toMatchObject(appError(code));
     expect(close).toHaveBeenCalledTimes(1);
   });
 });

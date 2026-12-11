@@ -231,7 +231,27 @@ function createLocalFiles({ getConfig, shell, fs = require('fs'), maxLinkedEntri
     }
   }
 
-  return { readDirectory, openFile, readPreview };
+  // The caller closes fh.
+  async function openHandle(folderId, relPath) {
+    const abs = await localFile(folderId, relPath);
+    let fh;
+    try {
+      fh = await fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    } catch (err) {
+      throw new AppError('read_failed');
+    }
+    try {
+      const st = await fh.stat();
+      if (!st.isFile()) throw new AppError('local_not_file');
+      return { fh, size: st.size };
+    } catch (err) {
+      await fh.close().catch(() => {});
+      if (err instanceof AppError) throw err;
+      throw new AppError('read_failed');
+    }
+  }
+
+  return { readDirectory, openFile, readPreview, openHandle };
 }
 
 module.exports = { createLocalFiles, isOpenableName, MAX_LOCAL_PREVIEW_BYTES, MAX_LINKED_ENTRIES, OPENABLE_EXTENSIONS };

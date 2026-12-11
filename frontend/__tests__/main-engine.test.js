@@ -2351,6 +2351,97 @@ describe('readServerPreview', () => {
 });
 
 // ---------------------------------------------------------------------------
+// saveServerPreview
+// ---------------------------------------------------------------------------
+
+describe('saveServerPreview', () => {
+  function saveHarness() {
+    const h = restoreHarness('local');
+    h.dest = path.join(h.outside, 'clip');
+    h.save = (extra = {}) => h.engine.saveServerPreview({ folderId: ID, path: 'a.txt', dest: h.dest, ...extra });
+    return h;
+  }
+
+  test('writes exactly the bytes of the current version to dest', async () => {
+    const h = saveHarness();
+    await expect(h.save()).resolves.toEqual({ size: 3 });
+    expect(fs.readFileSync(h.dest, 'utf8')).toBe('two');
+    const [get] = h.server.of('content');
+    expect(get.destPath).toBe(h.dest);
+    expect(get.options.maxBytes).toBeDefined();
+    expect(read(h.root, 'a.txt')).toBe('local');
+    expect(listTree(h.tmpdir)).toEqual([]);
+  });
+
+  test('writes the asked version, also for a folder with no link', async () => {
+    const h = saveHarness();
+    h.config.folders = {};
+    await expect(h.save({ versionId: h.v1.id })).resolves.toEqual({ size: 3 });
+    expect(fs.readFileSync(h.dest, 'utf8')).toBe('one');
+  });
+
+  test('a version over maxBytes is too_large with its size and no download', async () => {
+    const h = saveHarness();
+    await expect(h.save({ maxBytes: 2 })).resolves.toEqual({ error: 'too_large', size: 3 });
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(fs.existsSync(h.dest)).toBe(false);
+  });
+
+  test('the default limit applies, and a higher maxBytes lifts it', async () => {
+    const h = saveHarness();
+    h.server.current('a.txt').size = DEFAULT_PREVIEW_BYTES + 1;
+    await expect(h.save()).resolves.toEqual({ error: 'too_large', size: DEFAULT_PREVIEW_BYTES + 1 });
+    expect(h.server.of('content')).toHaveLength(0);
+    await h.save({ maxBytes: DEFAULT_PREVIEW_BYTES + 1 });
+    expect(h.server.of('content').length).toBeGreaterThan(0);
+  });
+
+  test.each([
+    ['a wrong checksum', (call) => {
+      fs.writeFileSync(call.destPath, 'bad', { flag: 'wx' });
+      return { status: 200, body: null, retryAfterMs: null, sha256: sha256('bad'), bytes: 3 };
+    }],
+    ['a broken download', (call) => {
+      fs.writeFileSync(call.destPath, 't', { flag: 'wx' });
+      throw new TransportError('network');
+    }],
+    ['an unexpected error', (call) => {
+      fs.writeFileSync(call.destPath, 't', { flag: 'wx' });
+      throw new Error('boom');
+    }],
+  ])('%s gives download_failed and no file', async (_label, answer) => {
+    const h = saveHarness();
+    h.server.on('content', answer);
+    await expect(h.save()).resolves.toEqual({ error: 'download_failed' });
+    expect(fs.existsSync(h.dest)).toBe(false);
+  });
+
+  test.each([
+    ['401', unauthorized, 'signed_out'],
+    ['410', inBinFolder, 'folder_in_bin'],
+    ['a 404 in a live folder', notFound, 'file_not_found'],
+  ])('file details that give %s return an error code', async (_label, answer, code) => {
+    const h = saveHarness();
+    h.server.on('details', answer);
+    await expect(h.save()).resolves.toEqual({ error: code });
+    expect(fs.existsSync(h.dest)).toBe(false);
+  });
+
+  test.each([
+    ['an unknown version', { versionId: 99999 }, 'version_not_found'],
+    ['a bad path', { path: '../x' }, 'unsupported_path'],
+    ['a bad folder ID', { folderId: 'a' }, 'invalid_argument'],
+    ['a bad version ID', { versionId: -1 }, 'invalid_argument'],
+    ['a bad maxBytes', { maxBytes: 1.5 }, 'invalid_argument'],
+  ])('%s returns its code with no download', async (_label, extra, code) => {
+    const h = saveHarness();
+    await expect(h.save(extra)).resolves.toEqual({ error: code });
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(fs.existsSync(h.dest)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The link is checked before every request, also before a retry and a probe.
 // ---------------------------------------------------------------------------
 

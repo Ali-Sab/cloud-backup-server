@@ -20,6 +20,8 @@ const {
   formatBackupStatusLabel,
   fileTypeIcon,
   previewType,
+  isHeicName,
+  findLiveClip,
   filterTree,
   sortEntries,
 } = require('../src/renderer/files');
@@ -272,19 +274,92 @@ describe('previewType', () => {
     expect(previewType(filename)).toBe(expected);
   });
 
+  test.each(['video.mp4', 'a.MOV', 'a.m4v', 'IMG_1.JPG.MOV'])('%s → video', (filename) => {
+    expect(previewType(filename)).toBe('video');
+  });
+
   test('document.pdf → pdf', () => {
     expect(previewType('document.pdf')).toBe('pdf');
     expect(previewType('REPORT.PDF')).toBe('pdf');
   });
 
   test.each([
-    ['video.mp4'],
+    ['video.webm'],
+    ['video.avi'],
+    ['photo.heic'],
     ['archive.zip'],
     ['spreadsheet.xlsx'],
     ['binary.exe'],
     ['noextension'],
   ])('%s → null', (filename) => {
     expect(previewType(filename)).toBeNull();
+  });
+});
+
+describe('isHeicName', () => {
+  test.each([
+    ['a.heic', true], ['IMG_1.HEIC', true], ['a.Heic', true],
+    ['a.heif', false], ['a.heic.jpg', false], ['heic', false], ['a.jpg', false],
+  ])('%s → %s', (name, expected) => {
+    expect(isHeicName(name)).toBe(expected);
+  });
+});
+
+describe('findLiveClip', () => {
+  const entry = (relativePath, extra) => ({
+    name: relativePath.split('/').pop(), relativePath, isDirectory: false, size: 1, modified: 0, ...extra,
+  });
+  const found = (still, entries) => {
+    const clip = findLiveClip(still, entries);
+    return clip === null ? null : clip.relativePath;
+  };
+
+  test.each([
+    ['IMG_1.JPG', 'Live/IMG_1.JPG.MOV'],
+    ['IMG_1.jpeg', 'Live/IMG_1.jpeg.mov'],
+    ['IMG_1.HEIC', 'Live/IMG_1.HEIC.MOV'],
+    ['IMG_1.JPG', 'Live/IMG_1.MOV'],
+    ['IMG_1.HEIC', 'Live/IMG_1.mov'],
+    ['IMG_1.JPG', 'Live/img_1.jpg.mov'],
+    ['img_1.heic', 'Live/IMG_1.MOV'],
+    ['a.b.JPG', 'Live/a.b.MOV'],
+    ['2026/12/IMG_1.JPG', '2026/12/Live/IMG_1.JPG.MOV'],
+  ])('%s finds %s', (still, clip) => {
+    const target = entry(clip);
+    expect(findLiveClip(still, [entry(still), entry('Live', { isDirectory: true }), target])).toBe(target);
+  });
+
+  test('the full-name clip wins over the stem clip, in either list order', () => {
+    const entries = [entry('Live/IMG_1.MOV'), entry('Live/IMG_1.JPG.MOV')];
+    expect(found('IMG_1.JPG', entries)).toBe('Live/IMG_1.JPG.MOV');
+    expect(found('IMG_1.JPG', entries.slice().reverse())).toBe('Live/IMG_1.JPG.MOV');
+  });
+
+  test.each([
+    ['a nested still and a clip in the root Live folder', '2026/IMG_1.JPG', 'Live/IMG_1.JPG.MOV'],
+    ['a root still and a nested clip', 'IMG_1.JPG', '2026/Live/IMG_1.JPG.MOV'],
+    ['a clip beside the still', 'IMG_1.JPG', 'IMG_1.MOV'],
+    ['a clip one level below Live', 'IMG_1.JPG', 'Live/sub/IMG_1.MOV'],
+    ['a folder that is not named exactly Live', 'IMG_1.JPG', 'live/IMG_1.MOV'],
+    ['a clip with another name', 'IMG_1.JPG', 'Live/IMG_10.MOV'],
+    ['a clip that is not a .mov', 'IMG_1.JPG', 'Live/IMG_1.MP4'],
+    ['a .png still', 'IMG_1.png', 'Live/IMG_1.png.MOV'],
+    ['a .heif still', 'IMG_1.heif', 'Live/IMG_1.MOV'],
+    ['a video as the still', 'IMG_1.MOV', 'Live/IMG_1.MOV'],
+  ])('%s gives null', (_label, still, clip) => {
+    expect(findLiveClip(still, [entry(still), entry(clip)])).toBeNull();
+  });
+
+  test('a link or a folder is not a clip, and the next name is used', () => {
+    expect(found('IMG_1.JPG', [entry('Live/IMG_1.JPG.MOV', { link: true })])).toBeNull();
+    expect(found('IMG_1.JPG', [entry('Live/IMG_1.JPG.MOV', { isDirectory: true })])).toBeNull();
+    expect(found('IMG_1.JPG', [
+      entry('Live/IMG_1.JPG.MOV', { link: true }), entry('Live/IMG_1.MOV'),
+    ])).toBe('Live/IMG_1.MOV');
+  });
+
+  test('a cloud-only clip is found', () => {
+    expect(found('IMG_1.JPG', [entry('Live/IMG_1.MOV', { isCloudOnly: true })])).toBe('Live/IMG_1.MOV');
   });
 });
 

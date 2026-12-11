@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restoreVersion: invoke('engine:restore', 1),
   localStatus: invoke('engine:local-status', 1),
   readServerPreview: invoke('engine:server-preview', 1),
+  openMedia: invoke('media:open', 1),
+  closeMedia: invoke('media:close', 1),
   getSchedulerState: invoke('scheduler:state', 0),
 
   onAuthExpired: on('auth-expired'),

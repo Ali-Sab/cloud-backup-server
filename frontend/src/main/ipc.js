@@ -31,6 +31,8 @@ const CHANNELS = Object.freeze({
   restoreVersion: 'engine:restore',
   localStatus: 'engine:local-status',
   readServerPreview: 'engine:server-preview',
+  openMedia: 'media:open',
+  closeMedia: 'media:close',
   setSettings: 'settings:set',
   getSchedulerState: 'scheduler:state',
 });
@@ -115,13 +117,16 @@ async function apiRequest(transport, arg) {
 }
 
 /** Returns {[channel]: async (...args) => data}. */
-function createHandlers({ appState, localFiles, engine, scheduler, transport, dialog, getWindow }) {
+function createHandlers({ appState, localFiles, engine, scheduler, transport, dialog, getWindow, media }) {
   return {
     [CHANNELS.getAppState]: async () => appState.getState(),
 
     [CHANNELS.setServerUrl]: async (url) => {
       const result = await appState.setServerUrl(url);
-      if (result.changed) scheduler.stop();
+      if (result.changed) {
+        scheduler.stop();
+        await media.releaseAll();
+      }
       return result;
     },
 
@@ -139,7 +144,13 @@ function createHandlers({ appState, localFiles, engine, scheduler, transport, di
     [CHANNELS.signOut]: async () => {
       // The scheduler stops before the wait for the server, so no run starts during sign-out.
       scheduler.stop();
-      await appState.signOut();
+      await media.releaseAll();
+      try {
+        await appState.signOut();
+      } finally {
+        // The renderer can open a new address during the wait for the server.
+        await media.releaseAll();
+      }
       return {};
     },
 
@@ -207,6 +218,16 @@ function createHandlers({ appState, localFiles, engine, scheduler, transport, di
       const result = await engine.readServerPreview({ folderId, path, versionId });
       if (result.error) throw new AppError(result.error);
       return { buffer: result.buffer };
+    },
+
+    [CHANNELS.openMedia]: async (arg) => {
+      const { folderId, path, versionId, source } = plainArgument(arg);
+      return media.open({ folderId, path, versionId, source });
+    },
+
+    [CHANNELS.closeMedia]: async (url) => {
+      await media.close(url);
+      return {};
     },
 
     [CHANNELS.setSettings]: async (arg) => {

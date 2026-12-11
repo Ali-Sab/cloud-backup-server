@@ -207,8 +207,19 @@ content share one blob file.
   move a file. A link in a parent folder inside the root also blocks these operations.
 - The version list offers a preview of each version and a compare-with-current view. Compare shows a
   line diff for text, two side-by-side panes for images and PDFs, and a metadata table for everything
-  else (audio included; there is no audio diff). Each side of a text diff is cut at 2000 lines or
-  512 KiB. Types shown only as metadata are not downloaded.
+  else (audio and video included; there is no audio or video diff). Each side of a text diff is cut
+  at 2000 lines or 512 KiB. Types shown only as metadata are not downloaded.
+- The preview plays MP4, M4V and MOV videos and the motion of a Live Photo (a JPG or HEIC with its
+  clip in the `Live` folder beside it). A HEIC still does not show. Whether an HEVC clip plays
+  depends on the computer.
+- The player reads a `cbmedia:` address that the main process makes. This scheme, not `file:` or a
+  blob, lets the player read a large file in ranges while the renderer gets no file path and does
+  not hold the whole file in memory.
+- Each read of a local file checks the path in the linked folder again. A cloud-only file or an old
+  version is first downloaded to a temporary copy in the app's data folder, up to 500 MiB. The copy
+  is removed when the preview closes, at sign-out, an expired sign-in, a change of server or a
+  closed window, and at the next start after a crash. A download that the user closes runs to its
+  end, and then the copy is removed.
 - One folder backup runs at a time for each folder. A repeated click reuses the run that is already
   in progress. A run scans the folder, hashes the files, sends the entries to the server and uploads
   the changed files. Only a complete run may label files as missing on the server.

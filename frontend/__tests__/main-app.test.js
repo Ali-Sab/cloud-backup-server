@@ -168,6 +168,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       request: jest.fn(() => { throw new Error('no stream request expected'); }),
     },
     shell: { openExternal: jest.fn(async () => {}), openPath: jest.fn(async () => '') },
+    protocol: { handle: jest.fn() },
     dialog: {
       showOpenDialog: jest.fn(async () => ({ canceled: true, filePaths: [] })),
       showMessageBox: jest.fn(async () => ({ response: 0 })),
@@ -608,6 +609,119 @@ describe('wiring', () => {
     expect(fs.existsSync(path.join(fake.userData, 'token.bin'))).toBe(false);
     await expect(fake.invoke('apiRequest', folders))
       .resolves.toStrictEqual({ ok: false, error: { code: 'signed_out' } });
+  });
+
+  describe('media addresses', () => {
+    /** An app with one linked folder that holds a video, and one open address for it. */
+    async function withVideo() {
+      const root = makeTmp();
+      fs.writeFileSync(path.join(root, 'a.mp4'), 'video bytes');
+      const fake = await boot({ config: config({ folders: { 7: { localPath: root } } }), token: 'tok-1' });
+      const opened = await fake.invoke('openMedia', { folderId: 7, path: 'a.mp4', source: 'local' });
+      expect(opened).toMatchObject({ ok: true });
+      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      const get = () => handler(new Request(opened.data.url));
+      const before = await get();
+      expect(before.status).toBe(200);
+      await expect(before.text()).resolves.toBe('video bytes');
+      return { fake, get };
+    }
+
+    test('the app handles the cbmedia scheme once', async () => {
+      const fake = await boot();
+      expect(fake.electron.protocol.handle.mock.calls).toEqual([['cbmedia', expect.any(Function)]]);
+      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      const response = await handler(new Request('cbmedia://media/00000000-0000-0000-0000-000000000000'));
+      expect(response.status).toBe(404);
+    });
+
+    test('closing the window releases the addresses', async () => {
+      const { fake, get } = await withVideo();
+      fake.closeWindow(fake.windows[0]);
+      await delay(5);
+      expect((await get()).status).toBe(404);
+    });
+
+    test('an expired sign-in releases the addresses', async () => {
+      const { fake, get } = await withVideo();
+      fake.netAnswer = async () => new Response('{"error":"authentication required"}', { status: 401 });
+      await fake.invoke('apiRequest', folders);
+      await delay(5);
+      expect((await get()).status).toBe(404);
+    });
+
+    test('copies left in userData by an earlier run are removed at start', async () => {
+      const fake = fakeElectron();
+      const left = path.join(fake.userData, 'media-tmp', 'm-old');
+      fs.mkdirSync(left, { recursive: true });
+      fs.writeFileSync(path.join(left, 'clip'), 'left by a crash');
+      await startApp(fake.electron);
+      expect(fs.existsSync(left)).toBe(false);
+    });
+
+    /** A temporary copy that a cloud preview of this run would hold. */
+    function makeCopy(fake) {
+      const dir = path.join(fake.userData, 'media-tmp');
+      fs.mkdirSync(path.join(dir, 'm-live'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'm-live', 'clip'), 'cloud bytes');
+      return dir;
+    }
+
+    test('will-quit removes the temporary copies before it returns', async () => {
+      const fake = await boot();
+      const dir = makeCopy(fake);
+      fake.electron.app.emit('will-quit');
+      // No wait: the process can exit at once.
+      expect(fs.existsSync(dir)).toBe(false);
+      expect(fs.existsSync(fake.userData)).toBe(true);
+    });
+
+    test('a removal that fails at quit does not throw', async () => {
+      const fake = await boot();
+      makeCopy(fake);
+      const rm = jest.spyOn(fs, 'rmSync').mockImplementation(() => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      });
+      expect(() => fake.electron.app.emit('will-quit')).not.toThrow();
+      expect(rm).toHaveBeenCalled();
+      rm.mockRestore();
+    });
+
+    test('a reload of the main frame releases the addresses', async () => {
+      const { fake, get } = await withVideo();
+      fake.windows[0].webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      await delay(5);
+      expect((await get()).status).toBe(404);
+    });
+
+    test.each([
+      ['a subframe load', { isMainFrame: false, isSameDocument: false }],
+      ['a move within the page', { isMainFrame: true, isSameDocument: true }],
+    ])('%s keeps the addresses', async (_label, details) => {
+      const { fake, get } = await withVideo();
+      fake.windows[0].webContents.emit('did-start-navigation', details);
+      await delay(5);
+      expect((await get()).status).toBe(200);
+    });
+
+    test('an address opened while sign-out waits for the server is released too', async () => {
+      const { fake } = await withVideo();
+      const asked = deferred();
+      const answer = deferred();
+      fake.netAnswer = async () => {
+        asked.resolve();
+        await answer.promise;
+        return new Response(null, { status: 204 });
+      };
+      const signingOut = fake.invoke('signOut');
+      await asked.promise;
+      const late = await fake.invoke('openMedia', { folderId: 7, path: 'a.mp4', source: 'local' });
+      expect(late).toMatchObject({ ok: true });
+      answer.resolve();
+      await expect(signingOut).resolves.toMatchObject({ ok: true });
+      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      expect((await handler(new Request(late.data.url))).status).toBe(404);
+    });
   });
 
   test('before-quit stops the scheduler', async () => {

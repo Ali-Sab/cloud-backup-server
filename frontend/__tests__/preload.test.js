@@ -30,6 +30,8 @@ const INVOKE = [
   ['restoreVersion', 'engine:restore', 1],
   ['localStatus', 'engine:local-status', 1],
   ['readServerPreview', 'engine:server-preview', 1],
+  ['openMedia', 'media:open', 1],
+  ['closeMedia', 'media:close', 1],
   ['getSchedulerState', 'scheduler:state', 0],
 ];
 
@@ -56,12 +58,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 26 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 28 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(26);
+    expect(names).toHaveLength(28);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name]) => name).sort());

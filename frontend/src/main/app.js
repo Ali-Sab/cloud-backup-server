@@ -5,6 +5,7 @@
  * Receives the Electron object as an argument, so it never requires 'electron' itself.
  */
 
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -13,6 +14,7 @@ const { createTokenStore } = require('./token-store');
 const { createTransport, createPostJson } = require('./transport');
 const { createAppState } = require('./app-state');
 const { createLocalFiles } = require('./local-files');
+const { SCHEME, createMediaStore } = require('./media');
 const { BackupEngine } = require('./engine');
 const { scanFolder, hashFile } = require('./scanner');
 const { createScheduler } = require('./scheduler');
@@ -27,7 +29,7 @@ async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
   keepAliveWithoutTray = false,
 } = {}) {
-  const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
+  const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
 
   if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -131,6 +133,7 @@ async function startApp(electron, {
     onAuthExpired: () => {
       send(EVENTS.AUTH_EXPIRED);
       scheduler.stop();
+      media.releaseAll();
     },
     confirmServerChange,
   });
@@ -148,6 +151,9 @@ async function startApp(electron, {
     hashFile,
     emit: (progress) => send(EVENTS.BACKUP_PROGRESS, progress),
   });
+  const mediaDir = path.join(userData, 'media-tmp');
+  const media = createMediaStore({ localFiles, engine, dir: mediaDir });
+  protocol.handle(SCHEME, (request) => media.handle(request));
   const scheduler = createScheduler({
     getConfig: () => appState.getConfig(),
     getToken: () => tokenStore.get(),
@@ -179,7 +185,7 @@ async function startApp(electron, {
   session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
 
   const handlers = createHandlers({
-    appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win,
+    appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
 
@@ -211,8 +217,13 @@ async function startApp(electron, {
     for (const name of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
       contents.on(name, (event) => event.preventDefault());
     }
+    // A reload drops the page that held the addresses.
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) media.releaseAll();
+    });
     w.on('closed', () => {
       if (win === w) win = null;
+      media.releaseAll();
     });
     if (!app.isPackaged && process.env.NODE_ENV === 'development') contents.openDevTools();
     // Limits the network paths that WebRTC can use.
@@ -267,6 +278,14 @@ async function startApp(electron, {
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
   app.on('before-quit', () => scheduler.stop());
+  // Synchronous: the process can exit before an async removal ends.
+  app.on('will-quit', () => {
+    try {
+      fs.rmSync(mediaDir, { recursive: true, force: true });
+    } catch (err) {
+      // Ignored: the next start removes it.
+    }
+  });
 
   return { trayOpen, trayQuit, trayTooltip: () => trayStatus.text() };
 }

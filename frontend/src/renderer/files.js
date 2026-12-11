@@ -4,7 +4,8 @@
  * Depends on:
  *   window.electronAPI  (readDirectory, getAppState, onDirectoryChange, onBackupProgress,
  *                        onSchedulerState, openFile, readFilePreview, readServerPreview,
- *                        restoreVersion, moveToCloudOnly, backupFolder, localStatus, setSkipFile)
+ *                        restoreVersion, moveToCloudOnly, backupFolder, localStatus, setSkipFile,
+ *                        openMedia, closeMedia)
  *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
  *   window.Dashboard    (show)
  *   window.UI           (toast)
@@ -30,6 +31,7 @@
  * @returns {string}
  */
 const PREVIEW_IMAGE_EXTS = new Set(['jpg','jpeg','png','gif','bmp','webp','svg','ico']);
+const PREVIEW_VIDEO_EXTS = new Set(['mp4','m4v','mov']);
 const PREVIEW_PDF_EXTS   = new Set(['pdf']);
 const PREVIEW_TEXT_EXTS  = new Set([
   'txt','md','json','yaml','yml','toml','xml','html','css','js','ts','jsx','tsx',
@@ -39,16 +41,45 @@ const PREVIEW_TEXT_EXTS  = new Set([
 ]);
 
 /**
- * Returns 'image', 'pdf', 'text', or null for the given filename.
+ * Returns 'image', 'video', 'pdf', 'text', or null for the given filename.
  * Pure function — no DOM or IPC dependencies.
  * @param {string} filename
- * @returns {'image'|'pdf'|'text'|null}
+ * @returns {'image'|'video'|'pdf'|'text'|null}
  */
 function previewType(filename) {
   const ext = (filename.split('.').pop() || '').toLowerCase();
   if (PREVIEW_IMAGE_EXTS.has(ext)) return 'image';
+  if (PREVIEW_VIDEO_EXTS.has(ext)) return 'video';
   if (PREVIEW_PDF_EXTS.has(ext))   return 'pdf';
   if (PREVIEW_TEXT_EXTS.has(ext))  return 'text';
+  return null;
+}
+
+/** @param {string} filename @returns {boolean} */
+function isHeicName(filename) {
+  return /\.heic$/i.test(filename);
+}
+
+/**
+ * The motion clip of a Live Photo still, in the Live folder beside it, or null.
+ * The same rule as the web page (clipNames in its app.js).
+ * @param {string} relPath  the still
+ * @param {Object[]} entries  flat file list
+ * @returns {Object|null}
+ */
+function findLiveClip(relPath, entries) {
+  const slash = relPath.lastIndexOf('/');
+  const name = relPath.slice(slash + 1);
+  if (!/\.(jpe?g|heic)$/i.test(name)) return null;
+  const liveDir = relPath.slice(0, slash + 1) + 'Live/';
+  const lower = name.toLowerCase();
+  for (const wanted of [lower + '.mov', lower.replace(/\.[^.]*$/, '') + '.mov']) {
+    const clip = entries.find(function (e) {
+      return !e.isDirectory && e.link !== true && e.relativePath.startsWith(liveDir)
+        && e.relativePath.slice(liveDir.length).toLowerCase() === wanted;
+    });
+    if (clip) return clip;
+  }
   return null;
 }
 
@@ -296,7 +327,8 @@ function sortEntries(keys, children, field, dir) {
 
 if (typeof module !== 'undefined') {
   module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
-    formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, filterTree, sortEntries };
+    formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
+    findLiveClip, filterTree, sortEntries };
 }
 
 // ---- Browser / Electron UI ----------------------------------------------
@@ -309,6 +341,7 @@ if (typeof module !== 'undefined') {
 
   const WATCH_FAILED_TEXT = 'Watching one folder failed and will be retried — other folders keep backing up';
   const INCOMPLETE_TEXT = 'Some items could not be read. The list may be incomplete.';
+  const HEIC_TEXT = 'This app cannot show HEIC photos.';
   const FOLDER_IN_BIN_TEXT =
     'This folder is in the server bin. Restore it on the web page, or stop backing it up here.';
 
@@ -822,10 +855,12 @@ if (typeof module !== 'undefined') {
     el.classList.toggle('hidden', _listingComplete && _statusComplete);
   }
 
-  function _renderViewContent(listEl) {
+  // The local entries plus the cloud-only files.
+  function combinedEntries() {
     const combined = allEntries.slice();
+    const local = new Set(allEntries.map(function (e) { return e.relativePath; }));
     for (const [relPath, f] of cloudOnlyFiles) {
-      if (!combined.some(function (e) { return e.relativePath === relPath; })) {
+      if (!local.has(relPath)) {
         const parts = relPath.split('/');
         combined.push({
           name: parts[parts.length - 1],
@@ -837,7 +872,46 @@ if (typeof module !== 'undefined') {
         });
       }
     }
+    return combined;
+  }
 
+  // The files of the Live folders, by folder path plus lower-cased name.
+  function liveIndexOf(entries) {
+    const index = new Map();
+    for (const e of entries) {
+      const slash = e.relativePath.lastIndexOf('/') + 1;
+      const dir = e.relativePath.slice(0, slash);
+      if (dir !== 'Live/' && !dir.endsWith('/Live/')) continue;
+      const key = dir + e.relativePath.slice(slash).toLowerCase();
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(e);
+    }
+    return index;
+  }
+
+  // Set only during a render: a scan of the full list for each row stalls a large folder.
+  let _liveIndex = null;
+
+  // findLiveClip gets only the entries that have one of its two clip names.
+  function liveClipFor(entry) {
+    if (entry.link) return null;
+    const index = _liveIndex || liveIndexOf(combinedEntries());
+    const relPath = entry.relativePath;
+    const slash = relPath.lastIndexOf('/') + 1;
+    const liveDir = relPath.slice(0, slash) + 'Live/';
+    const lower = relPath.slice(slash).toLowerCase();
+    const candidates = [lower, lower.replace(/\.[^.]*$/, '')]
+      .flatMap(function (name) { return index.get(liveDir + name + '.mov') || []; });
+    return findLiveClip(relPath, candidates);
+  }
+
+  function canPreview(entry) {
+    return Boolean(entry) && !entry.link
+      && (previewType(entry.name) !== null || (isHeicName(entry.name) && liveClipFor(entry) !== null));
+  }
+
+  function _renderViewContent(listEl) {
+    const combined = combinedEntries();
     const tree = buildTree(combined);
     const viewNode = resolveViewNode(tree);
     const filteredChildren = filterTree(viewNode.children, _searchQuery);
@@ -852,7 +926,12 @@ if (typeof module !== 'undefined') {
       }));
       listEl.appendChild(li);
     } else {
-      renderTree(listEl, filteredChildren);
+      _liveIndex = liveIndexOf(combined);
+      try {
+        renderTree(listEl, filteredChildren);
+      } finally {
+        _liveIndex = null;
+      }
     }
   }
 
@@ -1143,15 +1222,16 @@ if (typeof module !== 'undefined') {
     const nameEl = make('span', name, {
       class: 'file-name' + (!isCloudOnly && !isLink ? ' file-link' : ''),
     });
-    const canPreview = Boolean(entry) && !isLink && Boolean(previewType(name));
-    const hint = isCloudOnly
-      ? (canPreview ? name + ' — click to preview' : name + ' — cloud only')
+    const previewable = canPreview(entry);
+    let hint = isCloudOnly
+      ? (previewable ? name + ' — click to preview' : name + ' — cloud only')
       : isLink
         ? name + ' — link'
-        : (canPreview ? name + ' — click to preview' : name + ' — click to open');
+        : (previewable ? name + ' — click to preview' : name + ' — click to open');
+    if (previewable && liveClipFor(entry)) hint = name + ' — Live Photo, click to preview';
     nameEl.setAttribute('title', hint);
 
-    if (entry && canPreview) {
+    if (previewable) {
       nameEl.setAttribute('role', 'button');
       nameEl.setAttribute('tabindex', '0');
       const doOpen = function () { openPreviewModal(entry); };
@@ -1206,7 +1286,7 @@ if (typeof module !== 'undefined') {
 
     actions.appendChild(buildInfoButton(entry));
 
-    if (entry && !isLink && previewType(entry.name)) {
+    if (canPreview(entry)) {
       actions.appendChild(buildPreviewButton(entry));
     }
     li.appendChild(actions);
@@ -1597,7 +1677,7 @@ if (typeof module !== 'undefined') {
     if (!entry.isDirectory) {
       const actions = make('div', undefined, { class: 'modal-actions' });
 
-      if (!entry.link && previewType(entry.name)) {
+      if (canPreview(entry)) {
         const previewBtn = make('button', 'Preview', {
           class: 'modal-action-btn modal-action-preview',
         });
@@ -1839,8 +1919,11 @@ if (typeof module !== 'undefined') {
   // ---- Preview modal ------------------------------------------------------
 
   async function openPreviewModal(entry, opts) {
-    const type = previewType(entry.name);
-    if (!type) return;
+    const type = previewType(entry.name) || (isHeicName(entry.name) ? 'heic' : null);
+    // A version or another folder has no listing here, so no clip and no local file.
+    const inBrowser = !(opts && (opts.versionId != null || opts.folderId != null));
+    const clip = inBrowser && (type === 'image' || type === 'heic') ? liveClipFor(entry) : null;
+    if (!type || (type === 'heic' && !clip)) return;
 
     const overlay = make('div', undefined, { id: 'preview-modal', class: 'modal-overlay preview-overlay' });
     overlay.addEventListener('click', function (e) {
@@ -1864,6 +1947,7 @@ if (typeof module !== 'undefined') {
     card.appendChild(header);
     card.appendChild(body);
     overlay.appendChild(card);
+    overlay._mediaUrls = [];
     document.body.appendChild(overlay);
     requestAnimationFrame(function () { overlay.classList.add('modal-visible'); });
     closeBtn.focus();
@@ -1873,7 +1957,7 @@ if (typeof module !== 'undefined') {
       if (e.key !== 'Tab') return;
       const focusable = Array.from(card.querySelectorAll(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), '
-        + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), video[controls]',
       )).filter(function (el) { return el.offsetParent !== null; });
       if (!focusable.length) { e.preventDefault(); return; }
       const first = focusable[0], last = focusable[focusable.length - 1];
@@ -1893,6 +1977,22 @@ if (typeof module !== 'undefined') {
     // Bind the fetch to the folder the preview was opened for. Never mutate the
     // module's currentFolderId (S8-SEC-5).
     const folderId = opts && opts.folderId != null ? opts.folderId : currentFolderId;
+
+    if (type === 'video') {
+      await showVideoPreview(overlay, body, {
+        folderId, entry, versionId, knownSize, canOpen: inBrowser && !fromServer,
+      });
+      return;
+    }
+    if (type === 'heic') {
+      body.textContent = '';
+      body.appendChild(make('p', HEIC_TEXT, { class: 'preview-note' }));
+      const { stage, frame } = buildStage('preview-stage clip-only');
+      body.appendChild(stage);
+      if (!entry.isCloudOnly) body.appendChild(buildOpenButton(entry));
+      await addMotion(overlay, stage, frame, folderId, clip);
+      return;
+    }
 
     let r;
     try {
@@ -1932,13 +2032,22 @@ if (typeof module !== 'undefined') {
       const blobUrl = createBlobUrl(new Blob([buffer], { type: mime }));
       const img = make('img', undefined, { class: 'preview-image', alt: entry.name });
       if (blobUrl) img.src = blobUrl;
-      img.onload = function () { revokeBlobUrl(blobUrl); };
+      const live = clip ? buildStage('preview-stage') : null;
+      img.onload = function () {
+        revokeBlobUrl(blobUrl);
+        if (live) addMotion(overlay, live.stage, live.frame, folderId, clip);
+      };
       img.onerror = function () {
         body.textContent = '';
         showPreviewError(body, 'Could not render image');
         revokeBlobUrl(blobUrl);
       };
-      body.appendChild(img);
+      if (live) {
+        live.frame.appendChild(img);
+        body.appendChild(live.stage);
+      } else {
+        body.appendChild(img);
+      }
     } else if (type === 'pdf') {
       const blobUrl = pdfBlobUrl(buffer);
       const embed = make('embed', undefined, { class: 'preview-pdf', type: 'application/pdf' });
@@ -1960,6 +2069,165 @@ if (typeof module !== 'undefined') {
         }));
       }
     }
+  }
+
+  // ---- Video and Live Photo motion ----------------------------------------
+
+  function buildStage(className) {
+    const stage = make('div', undefined, { class: className });
+    const frame = make('div', undefined, { class: 'preview-frame' });
+    stage.appendChild(frame);
+    return { stage, frame };
+  }
+
+  function buildOpenButton(entry) {
+    const btn = make('button', 'Open on this PC', {
+      type: 'button', class: 'modal-action-btn modal-action-preview preview-open-btn',
+    });
+    btn.addEventListener('click', function () { openLocalFile(entry); });
+    return btn;
+  }
+
+  // Releases the file, so the main process can remove a temporary copy.
+  function stopVideo(video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+
+  // -> the IPC result, or null when the modal closed during the wait.
+  async function openMedia(overlay, folderId, item, versionId) {
+    const cloud = Boolean(item.isCloudOnly) || versionId != null;
+    const arg = { folderId, path: item.relativePath, source: cloud ? 'cloud' : 'local' };
+    if (versionId != null) arg.versionId = versionId;
+    let r;
+    try {
+      r = await electronAPI.openMedia(arg);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+    const url = r && r.ok && r.data && r.data.url;
+    if (!overlay.isConnected) {
+      if (url) electronAPI.closeMedia(url);
+      return null;
+    }
+    if (url) overlay._mediaUrls.push(url);
+    return r;
+  }
+
+  async function addMotion(overlay, stage, frame, folderId, clip) {
+    if (!overlay.isConnected) return;
+    // A HEIC has no still, so the frame says that the motion is on its way.
+    const clipOnly = stage.classList.contains('clip-only');
+    const loading = clipOnly
+      ? make('div', clip.isCloudOnly ? 'Downloading motion…' : 'Loading motion…', { class: 'preview-loading' })
+      : null;
+    if (loading) frame.appendChild(loading);
+    const note = clipOnly ? stage.previousElementSibling : null;
+    const r = await openMedia(overlay, folderId, clip);
+    if (r === null) return;
+    if (!r.ok) {
+      const code = (r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') {
+        closePreviewModal();
+        window.Auth.checkSession();
+        return;
+      }
+      if (loading) loading.remove();
+      stage.appendChild(make('p', actionErrorText(code), { class: 'preview-note' }));
+      return;
+    }
+
+    const video = make('video', undefined, {
+      class: 'preview-live-video', preload: 'auto', 'aria-hidden': 'true',
+    });
+    video.muted = true;
+    const button = make('button', 'Play motion', {
+      type: 'button', class: 'modal-action-btn modal-action-preview preview-motion-btn',
+    });
+    function fail() {
+      if (!video.isConnected) return;
+      stopVideo(video);
+      video.remove();
+      button.remove();
+      if (loading) loading.remove();
+      if (note) note.textContent = HEIC_TEXT;
+      stage.classList.remove('ready', 'playing');
+      stage.appendChild(make('p', 'The motion could not be played here.', { class: 'preview-note' }));
+    }
+    function stopped() {
+      stage.classList.remove('playing');
+      button.textContent = 'Play motion';
+    }
+    video.addEventListener('error', fail);
+    video.addEventListener('loadedmetadata', function () {
+      if (video.videoWidth === 0) { fail(); return; }
+      stage.classList.add('ready');
+      if (loading) loading.remove();
+      if (note) note.textContent = HEIC_TEXT + ' This is the Live Photo\'s motion.';
+      frame.after(button);
+    });
+    video.addEventListener('playing', function () {
+      stage.classList.add('playing');
+      button.textContent = 'Stop';
+    });
+    video.addEventListener('pause', stopped);
+    video.addEventListener('ended', stopped);
+    // The button is in the stage, so this one handler serves both.
+    stage.addEventListener('click', function () {
+      if (!stage.classList.contains('ready')) return;
+      if (video.paused) {
+        video.currentTime = 0;
+        video.play().catch(function () {});
+      } else {
+        video.pause();
+      }
+    });
+    frame.appendChild(video);
+    video.src = r.data.url;
+  }
+
+  // opts: {folderId, entry, versionId, knownSize, canOpen}
+  async function showVideoPreview(overlay, body, opts) {
+    const { folderId, entry, versionId, knownSize, canOpen } = opts;
+    const fromServer = Boolean(entry.isCloudOnly) || versionId != null;
+    body.textContent = '';
+    body.appendChild(make('div', fromServer
+      ? 'Downloading video' + (knownSize ? ' (' + formatSize(knownSize) + ')' : '') + '…'
+      : 'Loading video…', { class: 'preview-loading' }));
+
+    const r = await openMedia(overlay, folderId, entry, versionId);
+    if (r === null) return;
+    if (!r.ok) {
+      const code = (r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') {
+        closePreviewModal();
+        window.Auth.checkSession();
+        return;
+      }
+      showPreviewError(body, code === 'too_large'
+        ? 'File is too large to preview (' + formatSize(r.error.size || knownSize) + ')'
+        : actionErrorText(code));
+      return;
+    }
+
+    body.textContent = '';
+    const video = make('video', undefined, {
+      class: 'preview-video', controls: '', preload: 'metadata', 'aria-label': entry.name,
+    });
+    function fail() {
+      if (!video.isConnected) return;
+      stopVideo(video);
+      video.replaceWith(make('div', 'This video could not be played here.'
+        + (fromServer ? ' Download the file to play it.' : ''), { class: 'preview-error' }));
+    }
+    video.addEventListener('error', fail);
+    video.addEventListener('loadedmetadata', function () {
+      if (video.videoWidth === 0) fail();
+    });
+    body.appendChild(video);
+    if (canOpen) body.appendChild(buildOpenButton(entry));
+    video.src = r.data.url;
   }
 
   function createBlobUrl(blob) {
@@ -2013,6 +2281,8 @@ if (typeof module !== 'undefined') {
     const modal = document.getElementById('preview-modal');
     if (!modal) return;
     if (modal._keyHandler) document.removeEventListener('keydown', modal._keyHandler);
+    for (const video of modal.querySelectorAll('video')) stopVideo(video);
+    for (const url of modal._mediaUrls || []) electronAPI.closeMedia(url);
     modal.remove();
   }
 
@@ -2098,7 +2368,7 @@ if (typeof module !== 'undefined') {
 
     // Decide the type before any fetch: a metadata-only compare downloads nothing.
     const type = previewType(entry.name);
-    if (type === null) {
+    if (type === null || type === 'video') {
       renderCompareMetadata(state, current, v, null);
       return;
     }

@@ -156,7 +156,12 @@ function makeDeps() {
   const dialog = { showOpenDialog: jest.fn(async () => ({ canceled: false, filePaths: ['/picked'] })) };
   const win = { id: 'main window' };
   const getWindow = () => win;
-  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win };
+  const media = {
+    open: jest.fn(async () => ({ url: 'cbmedia://media/00000000-0000-0000-0000-000000000001' })),
+    close: jest.fn(async () => {}),
+    releaseAll: jest.fn(async () => {}),
+  };
+  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win, media };
 }
 
 /** Handlers, and the same handlers behind registerIpc with a trusted sender. */
@@ -386,6 +391,7 @@ describe('createHandlers', () => {
     await expect(t.call('setServerUrl', 'https://h/')).resolves.toEqual({ serverUrl: 'https://h', changed });
     expect(t.appState.setServerUrl).toHaveBeenCalledWith('https://h/');
     expect(t.scheduler.stop).toHaveBeenCalledTimes(times);
+    expect(t.media.releaseAll).toHaveBeenCalledTimes(times);
   });
 
   test('a declined change keeps the scheduler running', async () => {
@@ -415,6 +421,84 @@ describe('createHandlers', () => {
     expect(done).toBe(false);
     gate.resolve();
     await pending;
+  });
+
+  test('sign out releases the media after the scheduler stops and before the server call', async () => {
+    const t = setup();
+    const gate = deferred();
+    t.media.releaseAll.mockReturnValue(gate.promise);
+    const pending = t.call('signOut');
+    await delay(5);
+    expect(t.media.releaseAll).toHaveBeenCalledTimes(1);
+    expect(t.appState.signOut).not.toHaveBeenCalled();
+    expect(t.scheduler.stop.mock.invocationCallOrder[0])
+      .toBeLessThan(t.media.releaseAll.mock.invocationCallOrder[0]);
+    gate.resolve();
+    await pending;
+    expect(t.appState.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  test('sign out releases the media again after the server call ends', async () => {
+    const t = setup();
+    const server = deferred();
+    t.appState.signOut.mockReturnValue(server.promise);
+    const pending = t.call('signOut');
+    await delay(5);
+    expect(t.media.releaseAll).toHaveBeenCalledTimes(1);
+    const releasing = deferred();
+    t.media.releaseAll.mockReturnValue(releasing.promise);
+    let done = false;
+    const settled = pending.then(() => { done = true; });
+    server.resolve();
+    await delay(5);
+    expect(t.media.releaseAll).toHaveBeenCalledTimes(2);
+    expect(done).toBe(false);
+    releasing.resolve();
+    await settled;
+  });
+
+  test('a sign out that fails still releases the media again', async () => {
+    const t = setup();
+    t.appState.signOut.mockRejectedValue(new AppError('token_store_failed'));
+    await expect(t.call('signOut')).rejects.toMatchObject({ code: 'token_store_failed' });
+    expect(t.media.releaseAll).toHaveBeenCalledTimes(2);
+    expect(t.media.releaseAll.mock.invocationCallOrder[1])
+      .toBeGreaterThan(t.appState.signOut.mock.invocationCallOrder[0]);
+  });
+
+  test('openMedia passes only the four fields and returns the address', async () => {
+    const t = setup();
+    const arg = {
+      folderId: 7, path: 'a.mp4', versionId: 3, source: 'cloud',
+      maxBytes: 1e12, dest: '/etc/passwd', x: 1,
+    };
+    await expect(t.invoke('openMedia', arg)).resolves.toStrictEqual({
+      ok: true, data: { url: 'cbmedia://media/00000000-0000-0000-0000-000000000001' },
+    });
+    expect(t.media.open).toHaveBeenCalledTimes(1);
+    const [[passed]] = t.media.open.mock.calls;
+    expect(Object.keys(passed).sort()).toEqual(['folderId', 'path', 'source', 'versionId']);
+    expect(passed).toEqual({ folderId: 7, path: 'a.mp4', versionId: 3, source: 'cloud' });
+  });
+
+  test.each([undefined, null, 'a.mp4', 5, []])('openMedia with %j is invalid_argument', async (arg) => {
+    const t = setup();
+    await expect(t.call('openMedia', arg)).rejects.toMatchObject(invalidArgument);
+    expect(t.media.open).not.toHaveBeenCalled();
+  });
+
+  test('openMedia passes on too_large with the size', async () => {
+    const t = setup();
+    t.media.open.mockRejectedValue(new AppError('too_large', { size: 600 }));
+    await expect(t.invoke('openMedia', { folderId: 7, path: 'a.mp4', source: 'cloud' }))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'too_large', size: 600 } });
+  });
+
+  test('closeMedia passes the address and returns no data', async () => {
+    const t = setup();
+    const url = 'cbmedia://media/00000000-0000-0000-0000-000000000001';
+    await expect(t.invoke('closeMedia', url, 'extra')).resolves.toStrictEqual({ ok: true, data: {} });
+    expect(t.media.close.mock.calls).toStrictEqual([[url]]);
   });
 
   test('N8: link refreshes the scheduler and unlink removes the folder', async () => {

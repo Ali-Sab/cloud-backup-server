@@ -104,8 +104,55 @@ async function uploadWithPendingMarker(engine, id, index, relPath, target, link)
   return uploadRestored(engine, id, relPath, link);
 }
 
-async function restoreUnlocked(engine, id, relPath, versionId) {
+// A disk that ignores case finds "a.jpg" for "A.jpg". Only a listing shows the stored names.
+async function hasExactName(engine, root, relPath) {
+  let dir = root;
+  for (const seg of relPath.split('/')) {
+    let names;
+    try {
+      names = await engine.fs.promises.readdir(dir);
+    } catch (err) {
+      throw new EngineError('read_failed', { cause: err });
+    }
+    if (!names.includes(seg)) return false;
+    dir = path.join(dir, seg);
+  }
+  return true;
+}
+
+// A disk that ignores case puts "Photos/a" into "photos". An exact folder or a new one is safe.
+async function parentsClash(engine, root, relPath) {
+  const segments = relPath.split('/');
+  for (let i = 1; i < segments.length; i += 1) {
+    const parent = segments.slice(0, i).join('/');
+    if (!(await engine._statLocal(path.join(root, parent)))) return false;
+    if (!(await hasExactName(engine, root, parent))) return true;
+  }
+  return false;
+}
+
+// What link() gives on a file system without hard links. Windows gives EISDIR on FAT and exFAT.
+const NO_HARD_LINK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']);
+
+// Gives the temp file its name only when the name is free. A rename would replace a file
+// that appeared after the last check. Returns false when this disk has no hard links.
+async function linkNew(engine, tmp, abs) {
+  try {
+    await engine.fs.promises.link(tmp, abs);
+    return true;
+  } catch (err) {
+    if (err.code === 'EEXIST') throw new EngineError('local_changed', { cause: err });
+    if (NO_HARD_LINK.has(err.code)) return false;
+    throw renameError(err);
+  }
+}
+
+// onlyMissing: write the file only when nothing is at its path. expectLink: the link the caller began with.
+async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null } = {}) {
   const link = engine._linkOrThrow(id);
+  if (expectLink && (expectLink.serverUrl !== link.serverUrl || expectLink.root !== link.root)) {
+    throw new EngineError('not_linked');
+  }
   if (!isUploadablePath(relPath)) throw new EngineError('invalid_local_name');
   const abs = await engine._confineOrThrow(link.root, relPath);
 
@@ -124,6 +171,9 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
   const local = await engine._statLocal(abs);
   if (local) {
     if (local.kind !== 'file') throw new EngineError('local_not_file');
+    if (onlyMissing) {
+      return { status: (await hasExactName(engine, link.root, relPath)) ? 'exists' : 'name_clash' };
+    }
     before = await engine._hashLocal(abs);
     if (before.sha256 === target.sha256 && isCurrent) {
       // The current version is the restored content, so no upload runs. Clear any stale marker.
@@ -153,6 +203,8 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
     }
   }
 
+  if (onlyMissing && (await parentsClash(engine, link.root, relPath))) return { status: 'name_clash' };
+
   const dir = path.dirname(abs);
   await confineSame(engine, link.root, relPath, abs);
   engine._checkLink(id, link);
@@ -165,7 +217,7 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
 
   const tmp = path.join(dir,
     `.${cutUtf8(path.basename(abs), 200)}${TEMP_MARK}${crypto.randomBytes(4).toString('hex')}`);
-  let renamed = false;
+  let tmpGone = false;
   try {
     await download(engine, id, relPath, target, tmp, 'file_not_found', link, abs);
     const now = await recheckLocal(engine, link.root, relPath, before);
@@ -176,12 +228,18 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
     await confineSame(engine, link.root, relPath, abs);
     await engine._checkLocalStat(abs, now);
     engine._checkLink(id, link);
-    try {
-      await engine.fs.promises.rename(tmp, abs);
-    } catch (err) {
-      throw renameError(err);
+    if (onlyMissing && (await linkNew(engine, tmp, abs))) {
+      tmpGone = await engine.fs.promises.unlink(tmp).then(() => true, () => false);
+    } else {
+      // Without hard links, check again: the failed link call took time.
+      if (onlyMissing) await engine._checkLocalStat(abs, null);
+      try {
+        await engine.fs.promises.rename(tmp, abs);
+      } catch (err) {
+        throw renameError(err);
+      }
+      tmpGone = true;
     }
-    renamed = true;
 
     const index = engine._indexFor(id, link);
     try {
@@ -202,7 +260,7 @@ async function restoreUnlocked(engine, id, relPath, versionId) {
     return { status: 'restored', preserved, uploaded };
   } finally {
     // Always remove our own temp file, also if a parent is now a link, so that no copy stays behind.
-    if (!renamed) await engine.fs.promises.unlink(tmp).catch(() => {});
+    if (!tmpGone) await engine.fs.promises.unlink(tmp).catch(() => {});
   }
 }
 

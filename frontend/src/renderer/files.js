@@ -5,7 +5,8 @@
  *   window.electronAPI  (readDirectory, getAppState, onDirectoryChange, onBackupProgress,
  *                        onSchedulerState, openFile, readFilePreview, readServerPreview,
  *                        restoreVersion, moveToCloudOnly, backupFolder, localStatus, setSkipFile,
- *                        openMedia, closeMedia)
+ *                        openMedia, closeMedia, downloadAll, cancelDownload, getDownload,
+ *                        onDownloadProgress)
  *   window.API          (getFile, deleteFile, deleteVersion, getBackupHistory)
  *   window.Dashboard    (show)
  *   window.UI           (toast)
@@ -259,10 +260,39 @@ function actionErrorText(code) {
       return 'This file is not backed up by this app.';
     case 'skip_limit_reached':
       return 'Too many skipped files in this folder. Include some first.';
+    case 'download_running':
+      return 'A download is already running.';
+    case 'name_clash':
+      return 'A file with the same name, but different capital letters, is already there.';
     case 'signed_out':
       return null;
     default:
       return 'Something went wrong. Try again.';
+  }
+}
+
+/** Text for one file in the list of a download that failed.
+ *  @param {string} code
+ *  @returns {string} */
+function downloadFailureText(code) {
+  switch (code) {
+    case 'name_clash':
+      return actionErrorText(code);
+    case 'file_not_found':
+    case 'version_not_found':
+      return 'This file is no longer on the server.';
+    case 'symlink_target':
+    case 'outside_root':
+    case 'invalid_local_name':
+    case 'unsupported_path':
+    case 'local_not_file':
+      return 'This file cannot be saved here safely.';
+    case 'local_changed':
+      return 'A file appeared here during the download. It was not changed.';
+    case 'file_in_use':
+      return 'Close the file in other programs and try again.';
+    default:
+      return 'Could not download this file.';
   }
 }
 
@@ -373,6 +403,11 @@ if (typeof module !== 'undefined') {
   const DIFF_BLOCK_ROWS = 300;
   const DIFF_CONTEXT_RUN = 3;
 
+  // Stop reasons that have a sentence of their own below "Could not continue".
+  const DOWNLOAD_STOP_REASONS = new Set(
+    ['folder_in_bin', 'folder_deleted', 'not_linked', 'root_unavailable', 'auth_unavailable']);
+  const DOWNLOAD_REFRESH_EVERY = 100;
+
   let currentFolderId = null;
   let currentFolderName = null;
   let currentPath = null;
@@ -408,6 +443,23 @@ if (typeof module !== 'undefined') {
 
   // A backup run is in flight for the open folder.
   let _backupInFlight = false;
+
+  // Whether the statuses and the folder are readable. The download count needs both.
+  let _statusesLoaded = false;
+  let _folderUnavailable = false;
+
+  // The one download job of the app, which can belong to another folder.
+  let _job = null;
+  let _jobUpdates = 0;
+  let _jobStarting = false;
+  // The folder of the start in progress, and the progress count when it began.
+  let _startFolderId = null;
+  let _startUpdates = 0;
+  // A refused start, shown in the bar of its folder: { folderId, text }.
+  let _notice = null;
+  let _jobStopping = false;
+  let _jobDismissed = false;
+  let _jobRefreshStep = 0;
 
   // One save can raise a burst of fs.watch events; coalesce their status reload.
   let _statusReloadTimer = null;
@@ -447,6 +499,8 @@ if (typeof module !== 'undefined') {
   // Register the live-watch listener once at module startup.
   electronAPI.onDirectoryChange(function (data) {
     if (!currentFolderId || !data || data.folderId !== currentFolderId) return;
+    // A list read for each downloaded file is too slow. The job refreshes the list itself.
+    if (jobRunning() && _job.folderId === currentFolderId) return;
     refreshDirectory();
     // A local edit changes the file status too. One save can send many watch
     // events, so coalesce the status reload instead of calling the engine each time.
@@ -463,6 +517,22 @@ if (typeof module !== 'undefined') {
       } else if (event.phase === 'hashing' || event.phase === 'uploading') {
         if (textEl) textEl.textContent = event.done + ' / ' + event.total;
         if (fillEl && event.total > 0) fillEl.style.width = Math.round((event.done / event.total) * 100) + '%';
+      }
+    });
+  }
+
+  if (typeof electronAPI.onDownloadProgress === 'function') {
+    electronAPI.onDownloadProgress(function (state) {
+      if (!state) return;
+      _jobUpdates += 1;
+      setJob(state);
+      if (state.folderId !== currentFolderId) return;
+      const step = Math.floor((state.done + state.failed) / DOWNLOAD_REFRESH_EVERY);
+      if (state.state !== 'running' || step > _jobRefreshStep) {
+        _jobRefreshStep = step;
+        // While the job runs, the status reload reads the list itself.
+        if (state.state !== 'running') refreshDirectory();
+        scheduleStatusReload();
       }
     });
   }
@@ -503,6 +573,9 @@ if (typeof module !== 'undefined') {
     _listingComplete = true;
     _statusComplete = true;
     _backupInFlight = false;
+    _statusesLoaded = false;
+    _folderUnavailable = false;
+    _job = null;
 
     const el = document.getElementById('file-browser');
     el.classList.remove('hidden');
@@ -525,6 +598,7 @@ if (typeof module !== 'undefined') {
     };
     document.addEventListener('keydown', _keyHandler);
 
+    loadDownload();
     const listed = await refreshDirectory();
     if (listed) loadBackupStatuses();
   }
@@ -587,6 +661,11 @@ if (typeof module !== 'undefined') {
       id: 'backup-progress', class: 'backup-progress',
     }));
     actions.lastChild.setAttribute('aria-live', 'polite');
+    const downloadBtn = make('button', undefined, {
+      id: 'download-all-btn', class: 'hidden', type: 'button',
+    });
+    downloadBtn.addEventListener('click', function () { downloadAll(); });
+    actions.appendChild(downloadBtn);
     const backupBtn = make('button', 'Backup Now', {
       id: 'backup-now-btn', title: 'Backup now (B)',
     });
@@ -632,6 +711,8 @@ if (typeof module !== 'undefined') {
       id: 'incomplete-banner', class: 'incomplete-banner hidden',
     });
     card.appendChild(banner);
+
+    card.appendChild(make('div', undefined, { id: 'download-bar', class: 'download-bar hidden' }));
 
     const list = make('ul', undefined, { id: 'file-list', class: 'file-list' });
     list.appendChild(buildSkeletonRows(6));
@@ -702,6 +783,7 @@ if (typeof module !== 'undefined') {
       return false;
     }
 
+    _folderUnavailable = false;
     allEntries = Array.isArray(r.data && r.data.entries) ? r.data.entries : [];
     _listingComplete = !(r.data && r.data.complete === false);
     renderView();
@@ -709,6 +791,8 @@ if (typeof module !== 'undefined') {
   }
 
   function renderFolderUnavailable() {
+    _folderUnavailable = true;
+    updateDownloadButton();
     const listEl = document.getElementById('file-list');
     if (!listEl) return;
     listEl.textContent = '';
@@ -726,6 +810,7 @@ if (typeof module !== 'undefined') {
   async function loadBackupStatuses() {
     const folderId = currentFolderId;
     if (!folderId) return;
+    const duringJob = jobRunning() && _job.folderId === folderId;
     let r;
     try {
       r = await electronAPI.localStatus(folderId);
@@ -752,6 +837,8 @@ if (typeof module !== 'undefined') {
       if (code === 'folder_in_bin') {
         window.UI.toast(actionErrorText('folder_in_bin'), 'info');
         setBackupButtonEnabled(false);
+        _statusesLoaded = false;
+        updateDownloadButton();
         return;
       }
       window.UI.toast('Could not load backup status', 'error');
@@ -765,6 +852,13 @@ if (typeof module !== 'undefined') {
       return;
     }
 
+    // During a job the list is old. New statuses over an old list drop the downloaded files,
+    // and a folder can then read as backed up. Read the list again, after the statuses.
+    if (duringJob || (jobRunning() && _job.folderId === folderId)) {
+      const listed = await refreshDirectory();
+      if (!listed || currentFolderId !== folderId) return;
+    }
+
     uploadStatus.clear();
     for (const s of (data.statuses || [])) uploadStatus.set(s.path, s.status);
     cloudOnlyFiles.clear();
@@ -772,7 +866,237 @@ if (typeof module !== 'undefined') {
     skippedFiles.clear();
     for (const p of (data.skippedPaths || [])) skippedFiles.add(p);
     _statusComplete = !(data.complete === false);
+    _statusesLoaded = true;
+    _folderUnavailable = false;
     renderView();
+  }
+
+  // ---- Download a whole folder --------------------------------------------
+
+  function jobRunning() {
+    return Boolean(_job) && _job.state === 'running';
+  }
+
+  function viewPrefix() {
+    return viewStack.length ? viewStack[viewStack.length - 1].relativePath : '';
+  }
+
+  function cloudOnlyBelow(prefix) {
+    const files = [];
+    for (const [relPath, f] of cloudOnlyFiles) {
+      if (prefix === '' || relPath.startsWith(prefix + '/')) files.push(f);
+    }
+    return files;
+  }
+
+  function fileCount(n) {
+    return n + (n === 1 ? ' file' : ' files');
+  }
+
+  function updateDownloadButton() {
+    const btn = document.getElementById('download-all-btn');
+    if (!btn) return;
+    const n = _statusesLoaded && !_folderUnavailable ? cloudOnlyBelow(viewPrefix()).length : 0;
+    btn.classList.toggle('hidden', n === 0);
+    btn.textContent = 'Download ' + fileCount(n);
+    btn.disabled = _jobStarting || jobRunning();
+  }
+
+  function setJob(state) {
+    _job = state;
+    if (state && state.state === 'running') _jobDismissed = false;
+    else if (!_jobStarting) _jobStopping = false;
+    updateDownloadButton();
+    renderDownloadBar();
+  }
+
+  async function loadDownload() {
+    const folderId = currentFolderId;
+    const updates = _jobUpdates;
+    let r;
+    try {
+      r = await electronAPI.getDownload();
+    } catch {
+      return;
+    }
+    // A progress event that arrived meanwhile is newer than this answer.
+    if (currentFolderId !== folderId || updates !== _jobUpdates || !r || !r.ok) return;
+    const state = r.data || null;
+    _jobRefreshStep = state ? Math.floor((state.done + state.failed) / DOWNLOAD_REFRESH_EVERY) : 0;
+    setJob(state);
+  }
+
+  // The folder as this PC writes it, with one kind of slash.
+  function placeText(root, prefix) {
+    const windows = /^([A-Za-z]:|\\\\)/.test(root);
+    const sep = windows ? '\\' : '/';
+    const base = windows ? root.replace(/\//g, sep) : root;
+    if (!prefix) return base;
+    return (base.endsWith(sep) ? base : base + sep) + prefix.split('/').join(sep);
+  }
+
+  async function downloadAll() {
+    const folderId = currentFolderId;
+    if (!folderId || _jobStarting || jobRunning()) return;
+    const prefix = viewPrefix();
+    const files = cloudOnlyBelow(prefix);
+    if (files.length === 0) return;
+    const bytes = files.reduce(function (sum, f) { return sum + ((f.current && f.current.size) || 0); }, 0);
+    const place = placeText(currentPath, prefix);
+    if (!window.confirm('Download ' + fileCount(files.length) + ' (' + formatSize(bytes) + ') to this PC? '
+      + (files.length === 1 ? 'It goes' : 'They go') + ' into ' + place
+      + '. Files already on this PC are not changed.')) return;
+
+    _jobStarting = true;
+    _startFolderId = folderId;
+    _startUpdates = _jobUpdates;
+    _jobStopping = false;
+    _job = null;
+    _notice = null;
+    updateDownloadButton();
+    renderDownloadBar();
+    const updates = _jobUpdates;
+    let r;
+    try {
+      r = await electronAPI.downloadAll(folderId, prefix);
+    } catch {
+      r = { ok: false, error: { code: 'internal_error' } };
+    }
+    _jobStarting = false;
+    updateDownloadButton();
+    renderDownloadBar();
+
+    if (!r || !r.ok) {
+      const code = (r && r.error && r.error.code) || 'internal_error';
+      if (code === 'signed_out') window.Auth.checkSession();
+      else window.UI.toast(actionErrorText(code), 'error');
+      return;
+    }
+    const data = r.data || {};
+    if (data.started) {
+      _jobDismissed = false;
+      // A fast job can report progress before this answer arrives.
+      if (updates === _jobUpdates) {
+        _jobRefreshStep = 0;
+        setJob(data.state);
+      } else {
+        renderDownloadBar();
+      }
+      return;
+    }
+    if (data.reason === 'not_enough_space') {
+      _notice = {
+        folderId,
+        text: 'Not enough space on this disk: ' + formatSize(data.need) + ' needed, '
+          + formatSize(data.free) + ' free. Nothing was downloaded.',
+      };
+      renderDownloadBar();
+      return;
+    }
+    if (folderId === currentFolderId) loadBackupStatuses();
+  }
+
+  function cancelDownload() {
+    _jobStopping = true;
+    renderDownloadBar();
+    electronAPI.cancelDownload();
+  }
+
+  function downloadEndText(job) {
+    const count = job.done + ' of ' + job.total + ' downloaded.';
+    if (job.state === 'done') {
+      if (job.failed === 0) return 'Downloaded ' + fileCount(job.done) + '.';
+      return 'Downloaded ' + job.done + ' of ' + fileCount(job.total) + '. '
+        + job.failed + ' could not be downloaded.';
+    }
+    if (job.state === 'cancelled') return 'Stopped. ' + count;
+    if (job.state === 'disk_full') return 'The disk is full. ' + count + ' Free some space, then download again.';
+    let why = DOWNLOAD_STOP_REASONS.has(job.reason) ? ' ' + actionErrorText(job.reason) : '';
+    if (job.reason === 'too_many_errors') {
+      why = ' Several files failed in a row. Check your connection, then download again.';
+    }
+    return 'Could not continue. ' + count + why;
+  }
+
+  // What the bar of the open folder shows, or null for no bar.
+  function downloadBarModel() {
+    const starting = _jobStarting && _jobUpdates === _startUpdates;
+    const running = jobRunning();
+    const job = _job;
+    if (starting || running) {
+      const here = (starting ? _startFolderId : job.folderId) === currentFolderId;
+      let text;
+      if (_jobStopping) {
+        text = starting ? 'Cancelling…' : 'Stopping after this file…';
+      } else if (!here) {
+        text = 'A download is running in another folder.';
+      } else if (starting) {
+        text = 'Getting ready…';
+      } else {
+        text = 'Downloading ' + Math.min(job.done + job.failed + 1, job.total) + ' of ' + job.total
+          + ' · ' + formatSize(job.bytesDone) + ' of ' + formatSize(job.bytesTotal);
+      }
+      const phase = _jobStopping ? 'stopping' : (starting ? 'starting' : 'running');
+      return { view: phase + (here ? '' : '-elsewhere'), text, active: true };
+    }
+    if (_notice && _notice.folderId === currentFolderId) return { view: 'notice', text: _notice.text };
+    if (!job || job.folderId !== currentFolderId || _jobDismissed) return null;
+    return { view: 'end', text: downloadEndText(job), job };
+  }
+
+  function renderDownloadBar() {
+    const bar = document.getElementById('download-bar');
+    if (!bar) return;
+    const model = downloadBarModel();
+    if (!model) {
+      bar.classList.add('hidden');
+      bar.textContent = '';
+      delete bar.dataset.view;
+      return;
+    }
+
+    // A screen reader hears each change of state, not each file. Progress keeps the same
+    // elements, so the focus stays on Cancel.
+    const changed = bar.dataset.view !== model.view;
+    bar.setAttribute('aria-live', changed || !model.active ? 'polite' : 'off');
+    bar.classList.remove('hidden');
+    if (!changed && model.active) {
+      bar.querySelector('.download-bar-text').textContent = model.text;
+      return;
+    }
+
+    bar.dataset.view = model.view;
+    bar.textContent = '';
+    bar.appendChild(make('span', model.text, { class: 'download-bar-text' }));
+    const btn = make('button', model.active ? 'Cancel' : 'Dismiss', { type: 'button' });
+    if (model.active) {
+      btn.disabled = _jobStopping;
+      btn.addEventListener('click', cancelDownload);
+    } else {
+      btn.addEventListener('click', function () {
+        if (model.view === 'notice') _notice = null;
+        else _jobDismissed = true;
+        renderDownloadBar();
+      });
+    }
+    bar.appendChild(btn);
+
+    const job = model.job;
+    if (job && job.failed > 0) {
+      const details = make('details', undefined, { class: 'download-bar-failures' });
+      // A finished job gives the count in its headline.
+      details.appendChild(make('summary', job.state === 'done'
+        ? 'Show failed files' : job.failed + ' could not be downloaded.'));
+      const list = make('ul');
+      for (const f of job.failures) {
+        list.appendChild(make('li', f.path + ' — ' + downloadFailureText(f.code)));
+      }
+      if (job.failed > job.failures.length) {
+        list.appendChild(make('li', 'and ' + (job.failed - job.failures.length) + ' more'));
+      }
+      details.appendChild(list);
+      bar.appendChild(details);
+    }
   }
 
   // ---- Backup -------------------------------------------------------------
@@ -872,6 +1196,8 @@ if (typeof module !== 'undefined') {
       li.appendChild(retry);
       listEl.appendChild(li);
     }
+    // After the list, which can move the view up from a folder that went away.
+    updateDownloadButton();
   }
 
   function updateIncompleteBanner() {
@@ -955,7 +1281,7 @@ if (typeof module !== 'undefined') {
     } else {
       _liveIndex = liveIndexOf(combined);
       try {
-        renderTree(listEl, filteredChildren);
+        renderTree(listEl, filteredChildren, viewNode.children);
       } finally {
         _liveIndex = null;
       }
@@ -1081,7 +1407,8 @@ if (typeof module !== 'undefined') {
     return root;
   }
 
-  function renderTree(ul, children) {
+  // `all` is `children` before the search filter: a folder status must count the hidden files.
+  function renderTree(ul, children, all) {
     const keys = sortEntries(Object.keys(children), children, _sortField, _sortDir);
 
     for (const name of keys) {
@@ -1091,7 +1418,7 @@ if (typeof module !== 'undefined') {
       const relPath = entry ? entry.relativePath : name;
 
       if (isDir) {
-        ul.appendChild(buildDirectoryRow(name, entry, node, relPath));
+        ul.appendChild(buildDirectoryRow(name, entry, node, relPath, all[name]));
       } else {
         ul.appendChild(buildFileRow(name, entry, relPath));
       }
@@ -1134,6 +1461,21 @@ if (typeof module !== 'undefined') {
     return make('span', view.text, { class: 'file-status-text ' + view.className });
   }
 
+  // A skipped or unbackable entry is never uploaded, so it cannot make a
+  // folder look unbacked. Statuses already exclude skipped paths.
+  function isCounted(entry) {
+    return !skippedFiles.has(entry.relativePath) && entry.link !== true && entry.neverBackedUp !== true;
+  }
+
+  function holdsFiles(node) {
+    return Object.keys(node.children).some(function (name) {
+      const child = node.children[name];
+      const entry = child.entry;
+      if (entry && (!entry.isDirectory || entry.isCloudOnly) && isCounted(entry)) return true;
+      return holdsFiles(child);
+    });
+  }
+
   // A folder is only as backed up as its worst path: an unbacked path makes it
   // new, a changed one makes it outdated. The walk is over the listed subtree,
   // so a child the scan could not read has no status and still makes it new.
@@ -1156,9 +1498,10 @@ if (typeof module !== 'undefined') {
         const entry = child.entry;
         if (entry) {
           const path = entry.relativePath;
-          // A skipped or unbackable entry is never uploaded, so it cannot make a
-          // folder look unbacked. Statuses already exclude skipped paths.
-          if (!skippedFiles.has(path) && entry.link !== true && entry.neverBackedUp !== true) {
+          // A folder with files is judged by them: the server can hold the files and no folder
+          // row. An incomplete list can hide a file, so the row still counts then.
+          const byContents = entry.isDirectory && _listingComplete && _statusComplete && holdsFiles(child);
+          if (isCounted(entry) && !byContents) {
             if (entry.isCloudOnly) {
               // Its bytes are on the server already.
               hasContent = true;
@@ -1181,7 +1524,7 @@ if (typeof module !== 'undefined') {
     return outdated ? 'outdated' : 'done';
   }
 
-  function buildDirectoryRow(name, entry, node, relPath) {
+  function buildDirectoryRow(name, entry, node, relPath, fullNode) {
     const isOpen = expandedPaths.has(relPath);
     const li = make('li', undefined, { class: 'file-item is-dir list-row' });
 
@@ -1213,18 +1556,18 @@ if (typeof module !== 'undefined') {
         actions.appendChild(make('span', CLOUD_ONLY_STATUS_TEXT, { class: 'file-status-text cloud-only' }));
       } else if (entry.link !== true && entry.neverBackedUp !== true) {
         // An ignored name (such as .git) is never backed up, so it gets no status slot.
-        const status = folderStatus(relPath, node);
+        const status = folderStatus(relPath, fullNode);
         actions.appendChild(buildStatusText(status));
         actions.appendChild(buildStatusSlot(status, { label: FOLDER_STATUS_LABELS[status] }));
       }
-      actions.appendChild(buildInfoButton(entry, node));
+      actions.appendChild(buildInfoButton(entry, fullNode));
       li.appendChild(actions);
     }
 
     const childUl = make('ul', undefined, {
       class: 'tree-children' + (isOpen ? '' : ' hidden'),
     });
-    renderTree(childUl, node.children);
+    renderTree(childUl, node.children, fullNode.children);
 
     toggle.addEventListener('click', function () {
       const open = !childUl.classList.contains('hidden');

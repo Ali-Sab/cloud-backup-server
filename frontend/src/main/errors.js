@@ -33,7 +33,7 @@ class AppError extends Error {
    *   token_store_failed | path_not_selected | root_unavailable | not_linked | unavailable | watch_failed |
    *   unsupported_path | outside_root | invalid_local_name | symlink_target | local_missing | local_not_file |
    *   read_failed | open_failed | too_large | blocked_type | config_unreadable | already_signed_in |
-   *   server_change_pending | skip_limit_reached
+   *   server_change_pending | skip_limit_reached | download_running
    *   (plus any string that readServerPreview returns)
    * extra: { size?: number }
    */

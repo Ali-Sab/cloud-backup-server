@@ -22,6 +22,7 @@ const { createTrayStatus } = require('./tray-status');
 const { createTray } = require('./tray-icon');
 const { createFailureNotifier } = require('./failure-notifier');
 const { createLoginItem } = require('./login-item');
+const { createDownloader } = require('./download-all');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
@@ -139,6 +140,7 @@ async function startApp(electron, {
     hostname,
     onAuthExpired: () => {
       send(EVENTS.AUTH_EXPIRED);
+      downloader.cancel();
       scheduler.stop();
       media.releaseAll();
     },
@@ -171,6 +173,7 @@ async function startApp(electron, {
     hashFile,
     emit: (progress) => send(EVENTS.BACKUP_PROGRESS, progress),
   });
+  const downloader = createDownloader({ engine, getConfig: () => appState.getConfig(), send });
   const mediaDir = path.join(userData, 'media-tmp');
   const media = createMediaStore({ localFiles, engine, dir: mediaDir });
   protocol.handle(SCHEME, (request) => media.handle(request));
@@ -228,6 +231,7 @@ async function startApp(electron, {
     appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
     loginItem: loginItem || createLoginItem({ app }),
     trackRun: scheduler.trackRun,
+    downloader,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
 

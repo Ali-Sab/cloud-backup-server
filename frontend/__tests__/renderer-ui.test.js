@@ -162,6 +162,11 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.getSchedulerState = jest.fn(async () => ok({
     started: true, held: false, enabled: true, running: [], queued: [], linked: [], states: {},
   }));
+  env.downloadListeners = [];
+  bridge.onDownloadProgress = jest.fn((cb) => { env.downloadListeners.push(cb); return () => {}; });
+  bridge.downloadAll = jest.fn(async () => ok({ started: false, reason: 'nothing' }));
+  bridge.cancelDownload = jest.fn(async () => ok());
+  bridge.getDownload = jest.fn(async () => ok(null));
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
@@ -6605,4 +6610,664 @@ describe('folders that are only on the server', () => {
     expect(window.confirm.mock.calls).toEqual([['Move v2 to the server bin? It is kept for 90 days.']]);
     expect(deletes(env)).toEqual([]);
   });
+});
+
+describe('download a whole folder', () => {
+  const ROOT = '/home/u/Docs';
+  const cloudFile = (filePath, size = 20) => ({ path: filePath, current: { size, mtime_ms: 1 } });
+  const CLOUD = [cloudFile('2026-03-1/a.jpg'), cloudFile('2026-03-1/Live/a.mov'), cloudFile('2026-03-15/b.jpg')];
+  const job = (extra) => ({
+    folderId: 1, prefix: '', state: 'running', reason: null, total: 3, done: 0, failed: 0,
+    bytesTotal: 60, bytesDone: 0, failures: [], ...extra,
+  });
+  const END = { done: 3, bytesDone: 60, state: 'done' };
+
+  const dlButton = () => $('#download-all-btn');
+  const shown = (el) => Boolean(el) && !el.hidden && !el.closest('.hidden, [hidden]')
+    && el.style.display !== 'none';
+  const bar = () => $('#download-bar');
+  const barText = () => (shown(bar()) ? text(bar()) : '');
+  const barButton = (label) => (shown(bar()) ? button(bar(), label) : undefined);
+
+  async function emit(env, state) {
+    for (const cb of env.downloadListeners) cb(state);
+    await settle();
+  }
+
+  async function browse(cloudOnly = CLOUD, extra = {}, setup = () => {}) {
+    const env = await signedInHome([folder(1, 'Docs'), folder(2, 'Other')], { 1: ROOT, 2: '/home/u/Other' });
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], cloudOnly, extra));
+    setup(env);
+    await openFiles(env, 1, ROOT);
+    return env;
+  }
+
+  async function openDir(name) {
+    const row = [...document.querySelectorAll('#file-list .file-item.is-dir')]
+      .find((li) => text(li.querySelector('.file-name')) === name);
+    await click(row.querySelector('.file-name'));
+  }
+
+  /** Clicks the header button and starts a job that the bridge accepts. */
+  async function startJob(env, state = job()) {
+    env.bridge.downloadAll.mockResolvedValue(ok({ started: true, state }));
+    await click(dlButton());
+  }
+
+  describe('the header button', () => {
+    test('counts the cloud-only files below the current view', async () => {
+      await browse();
+      expect(shown(dlButton())).toBe(true);
+      expect(text(dlButton())).toBe('Download 3 files');
+      await openDir('2026-03-1');
+      expect(text(dlButton())).toBe('Download 2 files');
+      await openDir('Live');
+      expect(text(dlButton())).toBe('Download 1 file');
+      await click($('.breadcrumb-root'));
+      expect(text(dlButton())).toBe('Download 3 files');
+      await openDir('2026-03-15');
+      expect(text(dlButton())).toBe('Download 1 file');
+    });
+
+    test('is hidden before the statuses load', async () => {
+      const status = deferred();
+      await browse(CLOUD, {}, (env) => env.bridge.localStatus.mockReturnValue(status.promise));
+      expect(shown(dlButton())).toBe(false);
+      status.resolve(statusesResponse([], CLOUD));
+      await settle();
+      expect(shown(dlButton())).toBe(true);
+    });
+
+    /** Shows the button first, then opens the same folder again after `change`. */
+    async function reopened(change) {
+      const env = await browse();
+      expect(shown(dlButton())).toBe(true);
+      window.Files.hide();
+      change(env);
+      await openFiles(env, 1, ROOT);
+      return env;
+    }
+
+    test.each([
+      ['with no cloud-only file', (env) => env.bridge.localStatus.mockResolvedValue(statusesResponse([], []))],
+      ['when the folder is unavailable', (env) => env.bridge.localStatus
+        .mockResolvedValue(statusesResponse([], CLOUD, { rootOk: false }))],
+      ['when the folder cannot be listed',
+        (env) => env.bridge.readDirectory.mockResolvedValue(fail('root_unavailable'))],
+    ])('is hidden %s', async (_label, change) => {
+      await reopened(change);
+      expect(shown(dlButton())).toBe(false);
+    });
+
+    test('does not keep the count of the folder that was open before', async () => {
+      const env = await browse();
+      expect(shown(dlButton())).toBe(true);
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], []));
+      await openFiles(env, 2, '/home/u/Other');
+      expect(shown(dlButton())).toBe(false);
+    });
+  });
+
+  describe('confirm and start', () => {
+    test.each([
+      ['the top', [], '', 3, '60 B', ROOT],
+      ['a folder', ['2026-03-1'], '2026-03-1', 2, '40 B', ROOT + '/2026-03-1'],
+    ])('at %s, asks with the count, size and place', async (_label, dirs, prefix, n, size, place) => {
+      const env = await browse();
+      for (const d of dirs) await openDir(d);
+      await startJob(env, job({ prefix, total: n }));
+      expect(window.confirm.mock.calls).toEqual([[
+        `Download ${n} files (${size}) to this PC? They go into ${place}. Files already on this PC are not changed.`,
+      ]]);
+      expect(env.bridge.downloadAll.mock.calls).toEqual([[1, prefix]]);
+    });
+
+    test('a nested view sends its whole path', async () => {
+      const env = await browse();
+      await openDir('2026-03-1');
+      await openDir('Live');
+      await startJob(env);
+      expect(env.bridge.downloadAll.mock.calls).toEqual([[1, '2026-03-1/Live']]);
+    });
+
+    test('a refused confirm starts nothing', async () => {
+      const env = await browse();
+      window.confirm.mockReturnValue(false);
+      await click(dlButton());
+      expect(window.confirm).toHaveBeenCalledTimes(1);
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+      expect(shown(bar())).toBe(false);
+      expect(dlButton().disabled).toBe(false);
+    });
+
+    const SHORT = { started: false, reason: 'not_enough_space', need: 2 * 1024 * 1024 * 1024, free: 5 * 1024 * 1024 };
+    const SHORT_TEXT = 'Not enough space on this disk: 2.0 GB needed, 5.0 MB free. Nothing was downloaded.';
+
+    test('too little space shows in the bar with both sizes, until Dismiss', async () => {
+      const env = await browse();
+      env.bridge.downloadAll.mockResolvedValue(ok(SHORT));
+      await click(dlButton());
+      expect(barText()).toContain(SHORT_TEXT);
+      expect(barButton('Cancel')).toBeUndefined();
+      expect(toasts(env)).toEqual([]);
+      expect(dlButton().disabled).toBe(false);
+      await openDir('2026-03-1');
+      expect(barText()).toContain(SHORT_TEXT);
+      await click(barButton('Dismiss'));
+      expect(shown(bar())).toBe(false);
+    });
+
+    test('the space message belongs to its folder only', async () => {
+      const env = await browse();
+      env.bridge.downloadAll.mockResolvedValue(ok(SHORT));
+      await click(dlButton());
+      await openFiles(env, 2, '/home/u/Other');
+      expect(barText()).not.toContain('Not enough space');
+    });
+
+    test('a refused start says why', async () => {
+      const env = await browse();
+      env.bridge.downloadAll.mockResolvedValue(fail('root_unavailable'));
+      await click(dlButton());
+      expect(toasts(env)).toContain('Folder is not available.');
+      expect(shown(bar())).toBe(false);
+      expect(dlButton().disabled).toBe(false);
+    });
+
+    test('while a job runs the button is disabled and the bar shows the progress', async () => {
+      const env = await browse();
+      await startJob(env);
+      expect(shown(dlButton()) && !dlButton().disabled).toBe(false);
+      expect(barText()).toMatch(/Downloading [01] of 3 · 0 B of 60 B/);
+      expect(barButton('Cancel')).toBeTruthy();
+      expect(barButton('Dismiss')).toBeUndefined();
+      await emit(env, job({ done: 1, bytesDone: 20 }));
+      expect(barText()).toMatch(/Downloading [12] of 3 · 20 B of 60 B/);
+    });
+
+    test('Cancel asks the main process and says that the current file still ends', async () => {
+      const env = await browse();
+      await startJob(env);
+      await click(barButton('Cancel'));
+      expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
+      expect(barText()).toContain('Stopping after this file…');
+      // The state of the file that was already running arrives after the click.
+      await emit(env, job({ done: 1, bytesDone: 20 }));
+      expect(barText()).toContain('Stopping after this file…');
+      await emit(env, job({ state: 'cancelled', done: 1, bytesDone: 20 }));
+      expect(barText()).toContain('Stopped. 1 of 3 downloaded.');
+      expect(barText()).not.toContain('Stopping');
+    });
+  });
+
+  describe('the end of a job', () => {
+    async function ended(extra) {
+      const env = await browse();
+      await startJob(env);
+      await emit(env, job(extra));
+      return env;
+    }
+
+    test.each([
+      ['done', END, 'Downloaded 3 files.'],
+      ['cancelled', { state: 'cancelled', done: 1 }, 'Stopped. 1 of 3 downloaded.'],
+      ['disk_full', { state: 'disk_full', done: 2 },
+        'The disk is full. 2 of 3 downloaded. Free some space, then download again.'],
+      ['stopped, folder in the bin', { state: 'stopped', reason: 'folder_in_bin', done: 1 },
+        'Could not continue. 1 of 3 downloaded.',
+        'This folder is in the server bin. Restore it on the web page, or stop backing it up here.'],
+      ['stopped, not linked', { state: 'stopped', reason: 'not_linked', done: 0 },
+        'Could not continue. 0 of 3 downloaded.', 'This folder is not linked on this PC.'],
+    ])('%s has its text and can be dismissed', async (_label, extra, expected, why = '') => {
+      await ended(extra);
+      expect(barText()).toContain(expected);
+      expect(barText()).toContain(why);
+      expect(barText()).not.toContain('Downloading');
+      expect(barText()).not.toContain('could not be downloaded');
+      expect(bar().querySelector('details')).toBeNull();
+      expect(barButton('Cancel')).toBeUndefined();
+      await click(barButton('Dismiss'));
+      expect(shown(bar())).toBe(false);
+    });
+
+    test.each(['too_many_errors', 'signed_out'])('the reason %s adds no unknown-error sentence', async (reason) => {
+      await ended({ state: 'stopped', reason, done: 1 });
+      expect(barText()).toContain('Could not continue. 1 of 3 downloaded.');
+      expect(barText()).not.toContain('Something went wrong');
+      expect(barText()).not.toMatch(/null|undefined|too_many_errors|signed_out/);
+    });
+
+    test('failures are counted and listed, with the text for a name clash', async () => {
+      await ended({
+        state: 'done', done: 1, failed: 2,
+        failures: [{ path: 'd/A.jpg', code: 'name_clash' }, { path: 'd/x.jpg', code: 'download_failed' }],
+      });
+      expect(text(bar().querySelector('.download-bar-text')))
+        .toBe('Downloaded 1 of 3 files. 2 could not be downloaded.');
+      // One headline: the count of failures is not said twice.
+      expect(barText().match(/could not be downloaded/g)).toHaveLength(1);
+      expect(text(bar().querySelector('summary'))).toBe('Show failed files');
+      expect(barText()).not.toContain('more');
+      const list = bar().querySelector('details');
+      expect(list).toBeTruthy();
+      expect(text(list)).toContain('d/A.jpg');
+      expect(text(list)).toContain('d/x.jpg');
+      expect(text(list)).toContain('A file with the same name, but different capital letters, is already there.');
+    });
+
+    test('a server file name is shown as text, never as markup', async () => {
+      await ended({ state: 'done', done: 2, failed: 1, failures: [{ path: XSS, code: 'download_failed' }] });
+      expect(text(bar().querySelector('details'))).toContain(XSS);
+      expect(bar().querySelector('img')).toBeNull();
+    });
+
+    test('the list and statuses are read once at the end, and the button follows', async () => {
+      const env = await browse();
+      await startJob(env);
+      const reads = env.bridge.readDirectory.mock.calls.length;
+      const statuses = env.bridge.localStatus.mock.calls.length;
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], [CLOUD[0]]));
+      await emit(env, job({ state: 'cancelled', done: 2 }));
+      await new Promise((r) => setTimeout(r, 250));
+      await settle();
+      expect(env.bridge.readDirectory.mock.calls.length).toBe(reads + 1);
+      expect(env.bridge.localStatus.mock.calls.length).toBe(statuses + 1);
+      expect(text(dlButton())).toBe('Download 1 file');
+      expect(dlButton().disabled).toBe(false);
+    });
+  });
+
+  describe('list refresh during a job', () => {
+    const pause = async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      await settle();
+    };
+    const counts = (env) => [env.bridge.readDirectory.mock.calls.length, env.bridge.localStatus.mock.calls.length];
+
+    test('a folder change is ignored while the job runs, and works again after it', async () => {
+      const env = await browse();
+      await startJob(env);
+      const before = counts(env);
+      env.dirChange({ folderId: 1 });
+      await pause();
+      expect(counts(env)).toEqual(before);
+      await emit(env, job(END));
+      await pause();
+      const after = counts(env);
+      env.dirChange({ folderId: 1 });
+      await pause();
+      expect(counts(env)).toEqual([after[0] + 1, after[1] + 1]);
+    });
+
+    test('a job of another folder does not stop the refresh', async () => {
+      const env = await browse(CLOUD, {}, (e) => e.bridge.getDownload.mockResolvedValue(ok(job({ folderId: 2 }))));
+      expect(env.bridge.getDownload).toHaveBeenCalled();
+      const before = counts(env);
+      env.dirChange({ folderId: 1 });
+      await pause();
+      expect(counts(env)).toEqual([before[0] + 1, before[1] + 1]);
+    });
+
+    test('the list is read again every 100 files', async () => {
+      const env = await browse();
+      const big = (done) => job({ total: 250, done });
+      await startJob(env, big(0));
+      const before = counts(env);
+      await emit(env, big(1));
+      await emit(env, big(99));
+      await pause();
+      expect(counts(env)).toEqual(before);
+      await emit(env, big(100));
+      await pause();
+      expect(counts(env)).toEqual([before[0] + 1, before[1] + 1]);
+      await emit(env, big(101));
+      await emit(env, big(199));
+      await pause();
+      expect(counts(env)).toEqual([before[0] + 1, before[1] + 1]);
+      await emit(env, big(200));
+      await pause();
+      expect(counts(env)).toEqual([before[0] + 2, before[1] + 2]);
+    });
+  });
+
+  describe('which folder the bar belongs to', () => {
+    test.each([
+      ['a running job', job({ done: 1, bytesDone: 20 }), /Downloading [12] of 3 · 20 B of 60 B/],
+      ['a finished job', job({ state: 'disk_full', done: 2 }), /The disk is full\. 2 of 3 downloaded\./],
+    ])('opening the folder again shows %s', async (_label, state, expected) => {
+      const env = await browse();
+      window.Files.hide();
+      env.bridge.getDownload.mockResolvedValue(ok(state));
+      await openFiles(env, 1, ROOT);
+      expect(env.bridge.getDownload).toHaveBeenCalled();
+      expect(barText()).toMatch(expected);
+      if (state.state === 'running') {
+        expect(shown(dlButton()) && !dlButton().disabled).toBe(false);
+        await click(barButton('Cancel'));
+        expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    test('with no job the folder asks for the state and shows no bar', async () => {
+      const env = await browse();
+      expect(env.bridge.getDownload).toHaveBeenCalled();
+      expect(shown(bar())).toBe(false);
+    });
+
+    const ELSEWHERE = 'A download is running in another folder.';
+
+    test('a job of another folder shows one line and Cancel, with none of its counts', async () => {
+      const env = await browse(CLOUD, {}, (e) => e.bridge.getDownload.mockResolvedValue(ok(job({ folderId: 2 }))));
+      expect(text(bar().querySelector('.download-bar-text'))).toBe(ELSEWHERE);
+      await emit(env, job({ folderId: 2, done: 2 }));
+      expect(text(bar().querySelector('.download-bar-text'))).toBe(ELSEWHERE);
+      expect(barText()).not.toContain('Downloading');
+      expect(dlButton().disabled).toBe(true);
+      await click(barButton('Cancel'));
+      expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
+      expect(barText()).toContain('Stopping after this file…');
+      // The end of that job is not the business of this folder.
+      await emit(env, job({ folderId: 2, state: 'cancelled', done: 2 }));
+      expect(shown(bar())).toBe(false);
+      expect(dlButton().disabled).toBe(false);
+      // The same listener does paint a job of the open folder.
+      await emit(env, job({ done: 1 }));
+      expect(barText()).toContain('Downloading');
+    });
+
+    test('progress after the folder view closed changes nothing', async () => {
+      const env = await browse();
+      await startJob(env);
+      window.Files.hide();
+      const reads = env.bridge.readDirectory.mock.calls.length;
+      await emit(env, job(END));
+      expect(shown(bar())).toBe(false);
+      expect(env.bridge.readDirectory.mock.calls.length).toBe(reads);
+    });
+
+    test('the bar stays while the user moves between folders of the job', async () => {
+      const env = await browse();
+      await startJob(env);
+      await openDir('2026-03-1');
+      expect(barText()).toContain('Downloading');
+    });
+  });
+
+  describe('getting ready', () => {
+    /** Clicks the button; the answer of the main process is held. */
+    async function held() {
+      const env = await browse();
+      const answer = deferred();
+      env.bridge.downloadAll.mockReturnValue(answer.promise);
+      await click(dlButton());
+      return { env, answer };
+    }
+
+    test('the bar shows at once with Cancel, and the button is disabled', async () => {
+      const { answer } = await held();
+      expect(text(bar().querySelector('.download-bar-text'))).toBe('Getting ready…');
+      expect(barButton('Cancel')).toBeTruthy();
+      expect(barButton('Dismiss')).toBeUndefined();
+      expect(dlButton().disabled).toBe(true);
+      answer.resolve(ok({ started: true, state: job() }));
+      await settle();
+      expect(barText()).toContain('Downloading');
+      expect(barText()).not.toContain('Getting ready');
+    });
+
+    test('Cancel during the start reaches the main process and stays shown', async () => {
+      const { env, answer } = await held();
+      await click(barButton('Cancel'));
+      expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
+      expect(barText()).toContain('Cancelling…');
+      expect(barButton('Cancel').disabled).toBe(true);
+      answer.resolve(ok({ started: true, state: job({ state: 'cancelled' }) }));
+      await settle();
+      expect(barText()).toContain('Stopped. 0 of 3 downloaded.');
+    });
+
+    test.each([
+      ['nothing to do', ok({ started: false, reason: 'nothing' })],
+      ['a refusal', fail('root_unavailable')],
+    ])('the bar goes away on %s', async (_label, response) => {
+      const { answer } = await held();
+      expect(shown(bar())).toBe(true);
+      answer.resolve(response);
+      await settle();
+      expect(shown(bar())).toBe(false);
+      expect(dlButton().disabled).toBe(false);
+    });
+
+    test('the end of the last job does not stay under a new start', async () => {
+      const env = await browse();
+      await startJob(env);
+      await emit(env, job({ state: 'cancelled', done: 1 }));
+      expect(barText()).toContain('Stopped.');
+      env.bridge.downloadAll.mockReturnValue(deferred().promise);
+      await click(dlButton());
+      expect(barText()).toContain('Getting ready…');
+      expect(barText()).not.toContain('Stopped.');
+    });
+  });
+
+  describe('failure texts', () => {
+    const failed = async (failures, extra) => {
+      const env = await browse();
+      await startJob(env);
+      await emit(env, job({ state: 'done', done: 2, failed: failures.length, failures, ...extra }));
+    };
+    const lines = () => [...bar().querySelectorAll('details li')].map(text);
+    const GONE = 'This file is no longer on the server.';
+    const UNSAFE = 'This file cannot be saved here safely.';
+    const GENERIC = 'Could not download this file.';
+
+    test.each([
+      ['file_not_found', GONE], ['version_not_found', GONE],
+      ['symlink_target', UNSAFE], ['outside_root', UNSAFE], ['invalid_local_name', UNSAFE],
+      ['unsupported_path', UNSAFE], ['local_not_file', UNSAFE],
+      ['local_changed', 'A file appeared here during the download. It was not changed.'],
+      ['file_in_use', 'Close the file in other programs and try again.'],
+      ['download_failed', GENERIC], ['server_unavailable', GENERIC], ['internal_error', GENERIC],
+      ['some_new_code', GENERIC],
+    ])('%s reads in plain words', async (code, words) => {
+      await failed([{ path: 'd/x.jpg', code }]);
+      expect(lines()).toEqual(['d/x.jpg — ' + words]);
+    });
+
+    test('a cut list says how many more', async () => {
+      const failures = Array.from({ length: 20 }, (_, i) => ({ path: 'f' + i, code: 'download_failed' }));
+      await failed(failures, { total: 27, failed: 25 });
+      expect(lines()).toHaveLength(21);
+      expect(lines()[20]).toBe('and 5 more');
+    });
+
+    test('too many errors says what to do', async () => {
+      const env = await browse();
+      await startJob(env);
+      await emit(env, job({ state: 'stopped', reason: 'too_many_errors', done: 1 }));
+      expect(text(bar().querySelector('.download-bar-text'))).toBe('Could not continue. 1 of 3 downloaded. '
+        + 'Several files failed in a row. Check your connection, then download again.');
+    });
+  });
+
+  describe('the place in the confirm', () => {
+    test.each([
+      ['a Windows folder', 'C:\\Users\\u\\Docs', 'C:\\Users\\u\\Docs\\2026-03-1\\Live'],
+      ['a Windows folder with forward slashes', 'C:/Users/u/Docs', 'C:\\Users\\u\\Docs\\2026-03-1\\Live'],
+      ['a Windows drive', 'D:\\', 'D:\\2026-03-1\\Live'],
+      ['a network share', '\\\\nas\\u', '\\\\nas\\u\\2026-03-1\\Live'],
+      ['the Linux root', '/', '/2026-03-1/Live'],
+    ])('for %s uses one kind of slash', async (_label, root, place) => {
+      const env = await signedInHome([folder(1, 'Docs')], { 1: root });
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], CLOUD));
+      await openFiles(env, 1, root);
+      await openDir('2026-03-1');
+      await openDir('Live');
+      window.confirm.mockReturnValue(false);
+      await click(dlButton());
+      expect(window.confirm.mock.calls[0][0]).toContain(' into ' + place + '. Files already');
+    });
+  });
+
+  // A job runs and a status read comes in from elsewhere, such as an automatic backup.
+  describe('statuses that arrive during a job', () => {
+    const pause = async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      await settle();
+    };
+    const before = [dirEntry('d')];
+    const after = [dirEntry('d'), fileEntry('a.jpg', { relativePath: 'd/a.jpg' })];
+    const mark = () => rowFor('d').querySelector('.backup-status').getAttribute('aria-label');
+
+    async function running() {
+      const env = await browse([cloudFile('d/a.jpg'), cloudFile('d/b.jpg')], {},
+        (e) => e.bridge.readDirectory.mockResolvedValue(entriesResponse(before)));
+      await startJob(env, job({ total: 2 }));
+      // d/a.jpg is now on the PC and was changed there.
+      env.bridge.readDirectory.mockResolvedValue(entriesResponse(after));
+      env.bridge.localStatus.mockResolvedValue(
+        statusesResponse([{ path: 'd/a.jpg', status: 'outdated' }], [cloudFile('d/b.jpg')]));
+      return env;
+    }
+
+    test('after an automatic backup the list is read again with them', async () => {
+      const env = await running();
+      const reads = env.bridge.readDirectory.mock.calls.length;
+      env.schedulerState({ folderId: 1, state: 'done' });
+      await pause();
+      expect(env.bridge.readDirectory.mock.calls.length).toBe(reads + 1);
+      expect(rowFor('a.jpg')).toBeTruthy();
+      expect(mark()).toBe('Folder has changes not backed up');
+    });
+
+    test('a read that began during the job and ends after it also reads the list', async () => {
+      const env = await running();
+      env.bridge.readDirectory.mockResolvedValue(entriesResponse(before));
+      const slow = deferred();
+      env.bridge.localStatus.mockReturnValueOnce(slow.promise);
+      env.schedulerState({ folderId: 1, state: 'done' });
+      await pause();
+      await emit(env, job({ state: 'done', total: 2, done: 2 }));
+      await pause();
+      env.bridge.readDirectory.mockResolvedValue(entriesResponse(after));
+      const reads = env.bridge.readDirectory.mock.calls.length;
+      slow.resolve(statusesResponse([{ path: 'd/a.jpg', status: 'outdated' }], [cloudFile('d/b.jpg')]));
+      await settle();
+      expect(env.bridge.readDirectory.mock.calls.length).toBe(reads + 1);
+      expect(mark()).toBe('Folder has changes not backed up');
+    });
+
+    test('when the list cannot be read, the new statuses are not put over the old list', async () => {
+      const env = await running();
+      env.bridge.readDirectory.mockResolvedValue(fail('root_unavailable'));
+      env.schedulerState({ folderId: 1, state: 'done' });
+      await pause();
+      expect(rowFor('d')).toBeUndefined();
+      expect($('#file-list').textContent).toContain('Folder is not available.');
+    });
+  });
+});
+
+describe('the status of a folder with files', () => {
+  const DONE = 'Folder backed up';
+  const OUTDATED = 'Folder has changes not backed up';
+  const NEW = 'Folder not backed up yet';
+  const exact = (name) => [...document.querySelectorAll('#file-list .file-item')]
+    .find((li) => li.querySelector('.file-name') && li.querySelector('.file-name').textContent === name);
+  const markOf = (name) => exact(name).querySelector('.backup-status').getAttribute('aria-label');
+  const wordsOf = (name) => text(exact(name).querySelector('.file-status-text'));
+  const file = (p) => fileEntry(p.split('/').pop(), { relativePath: p });
+  const dir = (p, extra) => dirEntry(p.split('/').pop(), { relativePath: p, ...extra });
+
+  /** statuses: {path: status}. No path has a status unless it is named. */
+  async function show(entries, statuses = {}, { cloud = [], listing, status } = {}) {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse(entries, listing));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      Object.entries(statuses).map(([p, s]) => ({ path: p, status: s })),
+      cloud.map((p) => ({ path: p, current: { size: 1, mtime_ms: 1 } })), status));
+    await openFiles(env);
+    return env;
+  }
+
+  test('with no server folder record, done files make it done at each level', async () => {
+    await show([dir('day'), file('day/a.jpg'), dir('day/Live'), file('day/Live/a.mov')],
+      { 'day/a.jpg': 'done', 'day/Live/a.mov': 'done' });
+    expect(markOf('day')).toBe(DONE);
+    expect(markOf('Live')).toBe(DONE);
+    expect(wordsOf('day')).toBe('Backed up');
+  });
+
+  test('a local folder with a done file and a server-only subfolder is done', async () => {
+    await show([dir('day'), file('day/a.jpg')], { 'day/a.jpg': 'done' }, { cloud: ['day/Live/a.mov'] });
+    expect(markOf('day')).toBe(DONE);
+  });
+
+  // Each folder is one mix of three files, one of them a level down. No folder is "done"
+  // unless each file in it is done or only on the server.
+  test.each([
+    ['no folder record', null],
+    ['done folder records', 'done'],
+  ])('with %s, every mix of file states gives the worst one', async (_label, record) => {
+    const KINDS = ['done', 'cloud', 'outdated', 'new'];
+    const entries = [];
+    const statuses = {};
+    const cloud = [];
+    const want = [];
+    KINDS.forEach((x) => KINDS.forEach((y) => KINDS.forEach((z) => {
+      const name = `m-${x}-${y}-${z}`;
+      entries.push(dir(name), dir(name + '/sub'));
+      if (record) Object.assign(statuses, { [name]: record, [name + '/sub']: record });
+      [[name + '/one', x], [name + '/two', y], [name + '/sub/three', z]].forEach(([p, kind]) => {
+        if (kind === 'cloud') cloud.push(p);
+        else entries.push(file(p));
+        if (kind === 'done' || kind === 'outdated') statuses[p] = kind;
+      });
+      const kinds = [x, y, z];
+      want.push([name, kinds.includes('new') ? NEW : kinds.includes('outdated') ? OUTDATED : DONE]);
+    })));
+    await show(entries, statuses, { cloud });
+    expect(want.map(([name]) => [name, markOf(name)])).toEqual(want);
+  });
+
+  test('an empty folder inside still needs its own record', async () => {
+    await show([dir('p'), file('p/a'), dir('p/empty')], { 'p/a': 'done' });
+    expect(markOf('p')).toBe(NEW);
+    expect(markOf('empty')).toBe(NEW);
+  });
+
+  test('an empty folder inside with a record does not hold the parent back', async () => {
+    await show([dir('p'), file('p/a'), dir('p/empty')], { 'p/a': 'done', 'p/empty': 'done' });
+    expect(markOf('p')).toBe(DONE);
+  });
+
+  test.each([
+    ['skipped', {}, { skippedPaths: ['p/sub/x'] }],
+    ['a link', { link: true }, {}],
+    ['never backed up', { neverBackedUp: true }, {}],
+  ])('a subfolder whose only file is %s still needs its own record', async (_label, extra, status) => {
+    await show([dir('p'), file('p/a'), dir('p/sub'), { ...file('p/sub/x'), ...extra }], { 'p/a': 'done' }, { status });
+    expect(markOf('p')).toBe(NEW);
+  });
+
+  test.each([
+    ['listing', { listing: { complete: false } }],
+    ['status read', { status: { complete: false } }],
+  ])('with an incomplete %s a subfolder with no record is not done', async (_label, options) => {
+    await show([dir('p'), dir('p/sub'), file('p/sub/a')], { 'p/sub/a': 'done' }, options);
+    expect(markOf('p')).toBe(NEW);
+  });
+
+  test.each([['new', undefined, NEW], ['changed', 'outdated', OUTDATED]])(
+    'a search that hides a %s file does not make its folder backed up', async (_label, status, want) => {
+      await show([dir('p'), file('p/good.txt'), file('p/other.txt')],
+        { 'p/good.txt': 'done', ...(status && { 'p/other.txt': status }) });
+      expect(markOf('p')).toBe(want);
+      const input = $('#file-search-input');
+      input.value = 'good';
+      input.dispatchEvent(new Event('input'));
+      await settle();
+      expect(exact('other.txt')).toBeUndefined();
+      expect(markOf('p')).toBe(want);
+    });
 });

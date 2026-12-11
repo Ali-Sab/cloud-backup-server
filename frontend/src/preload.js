@@ -42,9 +42,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openMedia: invoke('media:open', 1),
   closeMedia: invoke('media:close', 1),
   getSchedulerState: invoke('scheduler:state', 0),
+  downloadAll: invoke('download:start', 2),
+  cancelDownload: invoke('download:cancel', 0),
+  getDownload: invoke('download:state', 0),
 
   onAuthExpired: on('auth-expired'),
   onBackupProgress: on('backup-progress'),
   onDirectoryChange: on('directory-changed'),
   onSchedulerState: on('backup-scheduler-state'),
+  onDownloadProgress: on('download-progress'),
 });

@@ -191,6 +191,20 @@ class BackupEngine {
     return this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid));
   }
 
+  /**
+   * Writes the current version of a file that is not on this PC. Never changes a file.
+   * Each file takes its own turn in the folder queue, so other work runs between two files.
+   * @returns {Promise<{status:'restored'|'exists'|'name_clash'}>}
+   */
+  downloadMissing(folderId, relPath, link) {
+    const id = toId(folderId);
+    if (id === null) return Promise.reject(new EngineError('invalid_argument'));
+    return this._withFolder(id, async () => {
+      const { status } = await restoreUnlocked(this, id, relPath, null, { onlyMissing: true, expectLink: link });
+      return { status };
+    });
+  }
+
   /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'>, cloudOnly:object[]}>} */
   localStatus(folderId) {
     const id = toId(folderId);

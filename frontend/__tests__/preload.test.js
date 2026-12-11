@@ -33,6 +33,9 @@ const INVOKE = [
   ['openMedia', 'media:open', 1],
   ['closeMedia', 'media:close', 1],
   ['getSchedulerState', 'scheduler:state', 0],
+  ['downloadAll', 'download:start', 2],
+  ['cancelDownload', 'download:cancel', 0],
+  ['getDownload', 'download:state', 0],
 ];
 
 const ON = [
@@ -40,6 +43,7 @@ const ON = [
   ['onBackupProgress', 'backup-progress', 'BACKUP_PROGRESS'],
   ['onDirectoryChange', 'directory-changed', 'DIRECTORY_CHANGED'],
   ['onSchedulerState', 'backup-scheduler-state', 'BACKUP_SCHEDULER_STATE'],
+  ['onDownloadProgress', 'download-progress', 'DOWNLOAD_PROGRESS'],
 ];
 
 /** Loads the preload on a fresh Electron mock. */
@@ -58,12 +62,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 28 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 32 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(28);
+    expect(names).toHaveLength(32);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name]) => name).sort());

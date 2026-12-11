@@ -99,6 +99,12 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   unlinks folders on this PC.
 - **Folders:** after sign-out, an expired sign-in or an account change, a folder must be picked
   again before it can be linked.
+- **Get files back:** open a folder and choose **Download N files**. N counts the files in the
+  current view that are on the server and not on this PC. They go into the linked folder, with the
+  same paths. A file that is already there is not changed. **Cancel** stops after the current file;
+  download again to get the rest. The download continues when you close the window, and stops when
+  you quit the app, sign out, change the server or stop backing up the folder. To get one file or
+  an earlier version, use the buttons on the file.
 - **Phone photos:** the import folder's card has an **Import phone photos** button. It appears only
   when the server has phone import turned on. The import runs on the server, and the files are not
   copied to this PC.

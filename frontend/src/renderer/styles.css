@@ -477,6 +477,33 @@ input.input-error:focus {
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.file-browser-actions .backup-progress:empty { display: none; }
+
+.download-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 4px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 0.86rem;
+}
+.download-bar-text { flex: 1; min-width: 12em; }
+.download-bar-failures { flex-basis: 100%; min-width: 0; }
+.download-bar-failures summary { cursor: pointer; }
+.download-bar-failures ul {
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
 }
 
 .file-item-empty-wrap {
@@ -491,7 +518,8 @@ input.input-error:focus {
 }
 
 .file-browser-header .breadcrumb-area {
-  flex: 1;
+  /* The basis makes the actions wrap before they cover the folder name. */
+  flex: 1 1 8em;
   min-width: 0;
 }
 
@@ -562,6 +590,12 @@ input.input-error:focus {
   .file-list { grid-template-columns: 20px 20px minmax(0, 1fr); }
   .file-item > .file-meta    { grid-area: 2 / 3; justify-self: end; }
   .file-item > .file-actions { grid-area: 3 / 1 / 4 / 4; justify-self: end; }
+}
+
+/* The fixed slots are wider than a very narrow card, which then cut the status text. */
+@media (max-width: 400px) {
+  .file-browser .card { padding-left: 12px; padding-right: 12px; }
+  .file-actions { grid-template-columns: 96px 32px 32px 24px 24px; gap: 4px; }
 }
 
 /* The worded status beside the mark. The words differ, so colour is never the

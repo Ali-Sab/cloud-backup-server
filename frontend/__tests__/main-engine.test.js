@@ -3511,3 +3511,357 @@ describe('a local change after the last content hash', () => {
     expect(listTree(h.root).filter((p) => p !== 'sub/keep')).toEqual(['sub', REL]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// downloadMissing
+// ---------------------------------------------------------------------------
+
+/** lstat that finds a name in any case, as NTFS and APFS do. */
+function caseBlindFs() {
+  const fold = async (p) => {
+    try {
+      await fs.promises.lstat(p);
+      return p;
+    } catch (err) {
+      if (err.code !== 'ENOENT' || path.dirname(p) === p) throw err;
+      const dir = await fold(path.dirname(p));
+      const name = (await fs.promises.readdir(dir))
+        .find((n) => n.toLowerCase() === path.basename(p).toLowerCase());
+      if (name === undefined) throw err;
+      return path.join(dir, name);
+    }
+  };
+  return fsWith({ lstat: async (p, options) => fs.promises.lstat(await fold(String(p)), options) });
+}
+
+describe('downloadMissing', () => {
+  const linkOf = (h) => ({ serverUrl: SERVER_URL, root: h.root });
+  const get = (h, rel, link = linkOf(h)) => attempt(() => h.engine.downloadMissing(ID, rel, link));
+  /** The server has `rel` with the content "server". */
+  function setup(rel = 'd/a.txt', options) {
+    const h = makeHarness(options);
+    h.server.addVersion(rel, 'server');
+    return h;
+  }
+  const expectNoWrite = (h) => {
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(h.server.of('upload')).toHaveLength(0);
+  };
+
+  test('writes the current version through a temp file in the target folder', async () => {
+    const h = makeHarness();
+    h.server.addVersion('d/e/a.txt', 'old');
+    const v = h.server.addVersion('d/e/a.txt', 'current', { mtime_ms: MTIME });
+    await expect(get(h, 'd/e/a.txt')).resolves.toMatchObject({ status: 'restored' });
+    expect(read(h.root, 'd/e/a.txt')).toBe('current');
+    expect(listTree(h.root)).toEqual(['d', 'd/e', 'd/e/a.txt']);
+    expect(fs.statSync(path.join(h.root, 'd/e/a.txt')).mtimeMs).toBe(MTIME);
+    const [content] = h.server.of('content');
+    expect(content.query.get('version_id')).toBe(String(v.id));
+    expect(content.options.maxBytes).toBe(7);
+    expect(path.dirname(content.destPath)).toBe(path.join(h.root, 'd', 'e'));
+    expect(path.basename(content.destPath)).toMatch(/^\.a\.txt\.cbtmp-[0-9a-f]{8}$/);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.readIndex().entries['d/e/a.txt'].sha256).toBe(sha256('current'));
+    expect(h.readIndex().pendingRestore).toEqual({});
+  });
+
+  test.each([
+    ['different content', 'mine'],
+    ['the same content', 'server'],
+    ['no content', ''],
+  ])('a file with %s is "exists": same bytes and time, no request for content, no upload', async (_l, local) => {
+    const h = setup();
+    setMtime(write(h.root, 'd/a.txt', local));
+    await expect(get(h, 'd/a.txt')).resolves.toEqual({ status: 'exists' });
+    expect(read(h.root, 'd/a.txt')).toBe(local);
+    expect(fs.statSync(path.join(h.root, 'd/a.txt')).mtimeMs).toBe(MTIME);
+    expect(listTree(h.root)).toEqual(['d', 'd/a.txt']);
+    expectNoWrite(h);
+    expect(fs.existsSync(h.indexPath())).toBe(false);
+  });
+
+  test.each(['d/a.txt', 'top.txt'])('the exact name %j is "exists" on a case-blind disk', async (rel) => {
+    const h = setup(rel, { fs: caseBlindFs() });
+    write(h.root, rel, 'mine');
+    await expect(get(h, rel)).resolves.toEqual({ status: 'exists' });
+    expectNoWrite(h);
+  });
+
+  test.each([
+    ['the file name', 'a.jpg', 'A.jpg'],
+    ['a folder name', 'Dir/x.txt', 'dir/x.txt'],
+    ['a file below a folder', 'd/e/photo.JPG', 'd/e/photo.jpg'],
+  ])('another case in %s is "name_clash" and changes nothing', async (_label, onDisk, onServer) => {
+    const h = setup(onServer, { fs: caseBlindFs() });
+    write(h.root, onDisk, 'mine');
+    const tree = listTree(h.root);
+    await expect(get(h, onServer)).resolves.toEqual({ status: 'name_clash' });
+    expect(listTree(h.root)).toEqual(tree);
+    expect(read(h.root, onDisk)).toBe('mine');
+    expectNoWrite(h);
+  });
+
+  test.each(['0', 'x', -1, 1.5, null, '7/..'])('the folder id %j is invalid_argument', async (id) => {
+    const h = setup();
+    await expect(attempt(() => h.engine.downloadMissing(id, 'd/a.txt', linkOf(h))))
+      .rejects.toMatchObject(engineError('invalid_argument'));
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test.each(['../x', 'd/../../x', '/etc/x', 'a\\b', 'a//b', '', '.', 'a/.'])(
+    'the path %j is refused with no request', async (rel) => {
+      const h = setup();
+      const error = await get(h, rel).catch((e) => e);
+      expect(['invalid_local_name', 'unsupported_path']).toContain(error.code);
+      expect(h.server.calls).toEqual([]);
+      expect(listTree(h.root)).toEqual([]);
+    });
+
+  testLinks.each([
+    ['a parent that links outside', 'sub/a.txt', (h) => fs.symlinkSync(h.outside, path.join(h.root, 'sub'))],
+    ['a deeper parent that links outside', 'sub/n/a.txt', (h) => fs.symlinkSync(h.outside, path.join(h.root, 'sub'))],
+    ['a parent that links inside', 'sub/a.txt', (h) => {
+      fs.mkdirSync(path.join(h.root, 'real'));
+      fs.symlinkSync(path.join(h.root, 'real'), path.join(h.root, 'sub'));
+    }],
+    ['a dangling parent link', 'sub/a.txt',
+      (h) => fs.symlinkSync(path.join(h.outside, 'gone'), path.join(h.root, 'sub'))],
+    ['a target that links to a file', 'a.txt', (h) => {
+      write(h.outside, 'o', 'outside');
+      fs.symlinkSync(path.join(h.outside, 'o'), path.join(h.root, 'a.txt'));
+    }],
+    ['a dangling target link', 'a.txt',
+      (h) => fs.symlinkSync(path.join(h.outside, 'a.txt'), path.join(h.root, 'a.txt'))],
+  ])('%s is refused and nothing is written', async (_label, rel, arrange) => {
+    const h = setup(rel);
+    arrange(h);
+    const inside = listTree(h.root);
+    const outside = listTree(h.outside);
+    const error = await get(h, rel).catch((e) => e);
+    expect(['symlink_target', 'outside_root']).toContain(error.code);
+    expectNoWrite(h);
+    expect(listTree(h.root)).toEqual(inside);
+    expect(listTree(h.outside)).toEqual(outside);
+  });
+
+  test.each([
+    ['server address', { serverUrl: 'https://other.example' }],
+    ['root', { root: 'OUTSIDE' }],
+  ])('an expected link with another %s is not_linked', async (_label, change) => {
+    const h = setup();
+    const link = { ...linkOf(h), ...change };
+    if (link.root === 'OUTSIDE') link.root = h.outside;
+    await expect(get(h, 'd/a.txt', link)).rejects.toMatchObject(engineError('not_linked'));
+    expectNoWrite(h);
+    expect(listTree(h.root)).toEqual([]);
+    expect(listTree(h.outside)).toEqual([]);
+  });
+
+  test('a folder linked to another place after the job began is not written', async () => {
+    const h = setup();
+    const link = linkOf(h);
+    h.config.folders[ID] = { localPath: h.outside };
+    await expect(get(h, 'd/a.txt', link)).rejects.toMatchObject(engineError('not_linked'));
+    expect(listTree(h.outside)).toEqual([]);
+    expect(listTree(h.root)).toEqual([]);
+  });
+
+  test('an unlinked folder is not_linked', async () => {
+    const h = setup();
+    h.config.folders = {};
+    await expect(get(h, 'd/a.txt')).rejects.toMatchObject(engineError('not_linked'));
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('a missing root is root_unavailable and is not made again', async () => {
+    const h = setup();
+    fs.rmdirSync(h.root);
+    await expect(get(h, 'd/a.txt')).rejects.toMatchObject(engineError('root_unavailable'));
+    expect(fs.existsSync(h.root)).toBe(false);
+  });
+
+  test.each([
+    ['a wrong checksum', (call) => {
+      fs.writeFileSync(call.destPath, 'wrong!', { flag: 'wx' });
+      return { status: 200, body: null, retryAfterMs: null, sha256: sha256('wrong!'), bytes: 6 };
+    }],
+    ['a broken connection', (call) => {
+      fs.writeFileSync(call.destPath, 'ser', { flag: 'wx' });
+      throw new TransportError('network');
+    }],
+    ['a full disk', (call) => {
+      fs.writeFileSync(call.destPath, 'ser', { flag: 'wx' });
+      throw new TransportError('local_write', { fsCode: 'ENOSPC' });
+    }],
+  ])('%s leaves no file and no temp file', async (_label, answer) => {
+    const h = setup();
+    h.server.on('content', answer);
+    await expect(get(h, 'd/a.txt')).rejects.toMatchObject(engineError('download_failed'));
+    expect(listTree(h.root)).toEqual(['d']);
+  });
+
+  test('a file that appears during the download keeps its bytes', async () => {
+    const h = setup();
+    h.server.on('content', (call, next) => {
+      write(h.root, 'd/a.txt', 'typed meanwhile');
+      return next();
+    });
+    await expect(get(h, 'd/a.txt')).rejects.toMatchObject(engineError('local_changed'));
+    expect(read(h.root, 'd/a.txt')).toBe('typed meanwhile');
+    expect(listTree(h.root)).toEqual(['d', 'd/a.txt']);
+    expect(h.server.of('upload')).toHaveLength(0);
+  });
+
+  testLinks('a parent that becomes a link during the download writes nothing outside', async () => {
+    const h = setup();
+    h.server.on('content', (call, next) => {
+      const result = next();
+      fs.renameSync(path.join(h.root, 'd'), path.join(h.base, 'moved'));
+      fs.symlinkSync(h.outside, path.join(h.root, 'd'));
+      return result;
+    });
+    const error = await get(h, 'd/a.txt').catch((e) => e);
+    expect(['symlink_target', 'outside_root']).toContain(error.code);
+    expect(listTree(h.outside)).toEqual([]);
+  });
+
+  test('a folder at the file path is not replaced', async () => {
+    const h = setup();
+    write(h.root, 'd/a.txt/inner', 'keep');
+    expect(typeof h.engine.downloadMissing).toBe('function');
+    const result = await get(h, 'd/a.txt').catch((e) => ({ status: e.code }));
+    expect(result.status).not.toBe('restored');
+    expect(read(h.root, 'd/a.txt/inner')).toBe('keep');
+    expectNoWrite(h);
+  });
+
+  test('waits for the folder queue, and lets other work run between two files', async () => {
+    const h = setup('a');
+    h.server.addVersion('b', 'server b');
+    const gate = deferred();
+    h.server.on('content', async (call, next) => {
+      if (call.query.get('path') === 'a') await gate.promise;
+      return next();
+    });
+    const first = get(h, 'a');
+    await waitFor(() => h.server.of('content').length === 1);
+    const status = h.engine.localStatus(ID);
+    const second = get(h, 'b');
+    await delay(20);
+    expect(h.server.of('files')).toHaveLength(0);
+    expect(h.server.of('details')).toHaveLength(1);
+    gate.resolve();
+    await Promise.all([first, status, second]);
+    const routes = h.server.routes();
+    expect(routes.indexOf('files')).toBeLessThan(routes.lastIndexOf('details'));
+  });
+
+  describe('the publish step never replaces a file', () => {
+    const REL = 'd/a.txt';
+    /** Writes the user's file at the target immediately before the real call. */
+    const late = (call) => async (from, to) => {
+      if (to.endsWith('a.txt')) fs.writeFileSync(to, 'late file');
+      return fs.promises[call](from, to);
+    };
+    const noLinks = (code) => async () => { throw fsError(code); };
+    const expectOnlyLateFile = (h) => {
+      expect(read(h.root, REL)).toBe('late file');
+      expect(listTree(h.root)).toEqual(['d', REL]);
+      expect(h.server.of('upload')).toHaveLength(0);
+    };
+
+    test('a file that appears after the last check keeps its bytes', async () => {
+      const h = setup(REL, { fs: fsWith({ link: late('link'), rename: late('rename') }) });
+      await expect(get(h, REL)).rejects.toMatchObject(engineError('local_changed'));
+      expectOnlyLateFile(h);
+    });
+
+    test('the published file has one name, and no temp file stays', async () => {
+      const h = setup(REL);
+      await expect(get(h, REL)).resolves.toEqual({ status: 'restored' });
+      expect(listTree(h.root)).toEqual(['d', REL]);
+      expect(fs.statSync(path.join(h.root, REL)).nlink).toBe(1);
+    });
+
+    test('a temp file that cannot be removed at once is removed after', async () => {
+      let failed = 0;
+      const h = setup(REL, {
+        fs: fsWith({
+          unlink: async (p) => {
+            if (String(p).includes('.cbtmp-') && failed++ === 0) throw fsError('EBUSY');
+            return fs.promises.unlink(p);
+          },
+        }),
+      });
+      await expect(get(h, REL)).resolves.toEqual({ status: 'restored' });
+      expect(read(h.root, REL)).toBe('server');
+      expect(listTree(h.root)).toEqual(['d', REL]);
+    });
+
+    test.each(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR'])(
+      'a disk without hard links (%s) still gets the file', async (code) => {
+        const h = setup(REL, { fs: fsWith({ link: noLinks(code) }) });
+        await expect(get(h, REL)).resolves.toEqual({ status: 'restored' });
+        expect(read(h.root, REL)).toBe('server');
+        expect(listTree(h.root)).toEqual(['d', REL]);
+        expect(h.readIndex().entries[REL].sha256).toBe(sha256('server'));
+      });
+
+    test.each(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR'])(
+      'without hard links (%s), a file that appears during the link call keeps its bytes', async (code) => {
+        const h = setup(REL, {
+          fs: fsWith({
+            link: async (_from, to) => {
+              fs.writeFileSync(to, 'late file');
+              throw fsError(code);
+            },
+          }),
+        });
+        await expect(get(h, REL)).rejects.toMatchObject(engineError('local_changed'));
+        expectOnlyLateFile(h);
+      });
+
+    test.each([
+      ['EACCES', 'file_in_use'], ['EIO', 'download_failed'], ['EMLINK', 'download_failed'],
+      ['ENOSPC', 'download_failed'],
+    ])('a link that fails with %s is %s, with no rename, file or temp file', async (code, expected) => {
+      const rename = jest.fn((...args) => fs.promises.rename(...args));
+      const h = setup(REL, { fs: fsWith({ link: noLinks(code), rename }) });
+      await expect(get(h, REL)).rejects.toMatchObject(engineError(expected));
+      expect(listTree(h.root)).toEqual(['d']);
+      expect(rename.mock.calls.filter(([, to]) => to.endsWith('a.txt'))).toEqual([]);
+    });
+  });
+
+  describe('parent folders on a case-blind disk', () => {
+    test.each([
+      ['the top folder', 'photos', 'Photos/new.jpg'],
+      ['a deeper folder', 'a/photos', 'a/Photos/new.jpg'],
+      ['a folder above a new one', 'photos', 'Photos/2026/new.jpg'],
+    ])('another case in %s is "name_clash" and writes nothing', async (_label, onDisk, onServer) => {
+      const h = setup(onServer, { fs: caseBlindFs() });
+      fs.mkdirSync(path.join(h.root, onDisk), { recursive: true });
+      const tree = listTree(h.root);
+      await expect(get(h, onServer)).resolves.toEqual({ status: 'name_clash' });
+      expect(listTree(h.root)).toEqual(tree);
+      expectNoWrite(h);
+    });
+
+    test('exact parent folders take the file', async () => {
+      const h = setup('Photos/2026/new.jpg', { fs: caseBlindFs() });
+      fs.mkdirSync(path.join(h.root, 'Photos'));
+      await expect(get(h, 'Photos/2026/new.jpg')).resolves.toEqual({ status: 'restored' });
+      expect(listTree(h.root)).toEqual(['Photos', 'Photos/2026', 'Photos/2026/new.jpg']);
+    });
+
+    test('on a disk that sees case, a folder of another case is a different folder', async () => {
+      const h = setup('Photos/new.jpg');
+      write(h.root, 'photos/mine', 'keep');
+      // This test needs a case-sensitive temp directory.
+      if (fs.existsSync(path.join(h.root, 'PHOTOS'))) return;
+      await expect(get(h, 'Photos/new.jpg')).resolves.toEqual({ status: 'restored' });
+      expect(listTree(h.root)).toEqual(['Photos', 'Photos/new.jpg', 'photos', 'photos/mine']);
+    });
+  });
+});

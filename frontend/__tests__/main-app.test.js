@@ -8,7 +8,8 @@ const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
 const { startApp, isSamePage } = require('../src/main/app');
 const { CHANNELS } = require('../src/main/ipc');
-const { makeTmp, cleanupTmp, delay, deferred, waitFor } = require('./helpers/tmp');
+const { makeTmp, cleanupTmp, delay, deferred, waitFor, listTree, sha256 } = require('./helpers/tmp');
+const { fakeNet } = require('./helpers/fake-net');
 
 // The real scheduler, wrapped, so a test can see the instance app.js created
 // without changing how the app builds it.
@@ -1181,5 +1182,187 @@ describe('main.js', () => {
 
   test('a start at sign-in passes --hidden on as startHidden', () => {
     expect(source()).toMatch(/startHidden:\s*process\.argv\.includes\(\s*'--hidden'\s*\)/);
+  });
+});
+
+describe('download of a whole folder', () => {
+  const FILES = { 'd/a': 'first file', 'd/b': 'second file', 'top': 'top file' };
+  const folders = { method: 'GET', path: '/backup/api/folders' };
+
+  /** The app with folder 7 linked and three server-only files. Each content request waits. */
+  async function cloud({ netLogout } = {}) {
+    const root = makeTmp();
+    const other = makeTmp();
+    const fake = await boot({
+      config: config({
+        autoBackup: false, folders: { 7: { localPath: root }, 8: { localPath: other } },
+      }),
+      token: 'tok-1',
+    });
+    const version = (rel, i) => ({
+      id: 100 + i, version: 1, sha256: sha256(FILES[rel]), size: Buffer.byteLength(FILES[rel]),
+      mtime_ms: 1600000000000, created_at: 1600000000000, restored_from_version_id: null, device_name: 'pc',
+    });
+    const names = Object.keys(FILES);
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const answers = { unauthorized: false };
+    fake.netAnswer = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/auth/logout')) {
+        if (netLogout) await netLogout.promise;
+        return new Response(null, { status: 204 });
+      }
+      if (answers.unauthorized) return json({ error: 'authentication required' }, 401);
+      if (u.pathname.endsWith('/files')) {
+        return json({
+          files: names.map((p, i) => ({ path: p, missing_since: null, current: version(p, i) })),
+          next_after: '',
+        });
+      }
+      if (u.pathname.endsWith('/dirs')) return json({ dirs: [], next_after: '' });
+      const rel = u.searchParams.get('path');
+      if (u.pathname.endsWith('/file') && names.includes(rel)) {
+        const current = version(rel, names.indexOf(rel));
+        return json({ file: { path: rel, missing_since: null, current }, versions: [current] });
+      }
+      return json({ folders: [] });
+    };
+    const requests = [];
+    const net = fakeNet({ onEnd: (req) => requests.push(req) });
+    fake.electron.net.request = net.request;
+    const release = (i) => {
+      const rel = new URL(requests[i].options.url).searchParams.get('path');
+      requests[i].respond(200, Buffer.from(FILES[rel]));
+    };
+    const state = async () => (await fake.invoke('getDownload')).data;
+    const ended = async () => {
+      let now = await state();
+      const end = Date.now() + 2000;
+      while (!now || now.state === 'running') {
+        if (Date.now() > end) throw new Error('the download did not end');
+        await delay(5);
+        now = await state();
+      }
+      return now;
+    };
+    const start = async (prefix = 'd') => {
+      await expect(fake.invoke('downloadAll', 7, prefix))
+        .resolves.toMatchObject({ ok: true, data: { started: true, state: { folderId: 7, prefix } } });
+      await waitFor(() => requests.length === 1);
+    };
+    return { fake, root, other, requests, release, state, ended, start, answers };
+  }
+
+  /** No later file is asked for after the held one ends. */
+  async function expectNoSecondFile(t) {
+    await t.ended();
+    await delay(30);
+    expect(t.requests).toHaveLength(1);
+    expect(fs.existsSync(path.join(t.root, 'd', 'b'))).toBe(false);
+  }
+
+  test('with no job, the state is null and cancel is accepted', async () => {
+    const { fake } = await cloud();
+    await expect(fake.invoke('getDownload')).resolves.toStrictEqual({ ok: true, data: null });
+    await expect(fake.invoke('cancelDownload')).resolves.toMatchObject({ ok: true });
+  });
+
+  test('downloads the files below the prefix and sends the progress to the window', async () => {
+    const t = await cloud();
+    await t.start('d');
+    await expect(t.fake.invoke('downloadAll', 7, ''))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'download_running' } });
+    t.release(0);
+    await waitFor(() => t.requests.length === 2);
+    t.release(1);
+    await expect(t.ended()).resolves.toMatchObject({ state: 'done', done: 2, total: 2 });
+    expect(fs.readFileSync(path.join(t.root, 'd', 'a'), 'utf8')).toBe(FILES['d/a']);
+    expect(fs.readFileSync(path.join(t.root, 'd', 'b'), 'utf8')).toBe(FILES['d/b']);
+    expect(fs.existsSync(path.join(t.root, 'top'))).toBe(false);
+    const progress = sent(t.fake.windows[0]).filter(([channel]) => channel === 'download-progress');
+    expect(progress.length).toBeGreaterThanOrEqual(2);
+    expect(progress[progress.length - 1][1]).toMatchObject({ folderId: 7, state: 'done', done: 2 });
+  });
+
+  test('a bad prefix is refused', async () => {
+    const t = await cloud();
+    const result = await t.fake.invoke('downloadAll', 7, '../x');
+    expect(result.ok).toBe(false);
+    expect(['invalid_argument', 'unsupported_path']).toContain(result.error.code);
+    expect(t.requests).toHaveLength(0);
+  });
+
+  test('cancel stops after the current file', async () => {
+    const t = await cloud();
+    await t.start();
+    await expect(t.fake.invoke('cancelDownload')).resolves.toMatchObject({ ok: true });
+    t.release(0);
+    await expectNoSecondFile(t);
+    await expect(t.state()).resolves.toMatchObject({ state: 'cancelled', done: 1 });
+  });
+
+  test('sign-out cancels before it waits for the server', async () => {
+    const logout = deferred();
+    const t = await cloud({ netLogout: logout });
+    await t.start();
+    const signingOut = t.fake.invoke('signOut');
+    await delay(10);
+    t.release(0);
+    await expectNoSecondFile(t);
+    await expect(t.state()).resolves.toMatchObject({ state: 'cancelled' });
+    logout.resolve();
+    await expect(signingOut).resolves.toMatchObject({ ok: true });
+  });
+
+  test('an expired sign-in cancels', async () => {
+    const t = await cloud();
+    await t.start();
+    t.answers.unauthorized = true;
+    await t.fake.invoke('apiRequest', folders);
+    t.release(0);
+    await expectNoSecondFile(t);
+    await expect(t.state()).resolves.toMatchObject({ state: 'cancelled' });
+  });
+
+  test('a server change cancels and writes nothing', async () => {
+    const t = await cloud();
+    t.fake.electron.dialog.showMessageBox.mockResolvedValue({ response: 1 });
+    await t.start();
+    await expect(t.fake.invoke('setServerUrl', 'https://other.example')).resolves.toMatchObject({ ok: true });
+    t.release(0);
+    await expectNoSecondFile(t);
+    expect((await t.state()).state).not.toBe('done');
+    expect(listTree(t.root).filter((p) => p !== 'd')).toEqual([]);
+  });
+
+  test('unlinking the folder cancels', async () => {
+    const t = await cloud();
+    await t.start();
+    await expect(t.fake.invoke('unlinkFolder', 7)).resolves.toMatchObject({ ok: true });
+    t.release(0);
+    await expectNoSecondFile(t);
+    expect((await t.state()).state).not.toBe('done');
+    expect(listTree(t.root).filter((p) => p !== 'd')).toEqual([]);
+  });
+
+  test('unlinking another folder does not cancel', async () => {
+    const t = await cloud();
+    await t.start();
+    await t.fake.invoke('unlinkFolder', 8);
+    t.release(0);
+    await waitFor(() => t.requests.length === 2);
+    t.release(1);
+    await expect(t.ended()).resolves.toMatchObject({ state: 'done', done: 2 });
+  });
+
+  test('a closed window does not stop the job', async () => {
+    const t = await cloud();
+    await t.start();
+    t.fake.closeWindow(t.fake.windows[0]);
+    t.release(0);
+    await waitFor(() => t.requests.length === 2);
+    t.release(1);
+    await waitFor(() => fs.existsSync(path.join(t.root, 'd', 'b')));
+    expect(fs.readFileSync(path.join(t.root, 'd', 'b'), 'utf8')).toBe(FILES['d/b']);
   });
 });

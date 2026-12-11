@@ -35,6 +35,9 @@ const CHANNELS = Object.freeze({
   closeMedia: 'media:close',
   setSettings: 'settings:set',
   getSchedulerState: 'scheduler:state',
+  downloadAll: 'download:start',
+  cancelDownload: 'download:cancel',
+  getDownload: 'download:state',
 });
 
 const EVENTS = Object.freeze({
@@ -42,6 +45,7 @@ const EVENTS = Object.freeze({
   BACKUP_PROGRESS: 'backup-progress',
   DIRECTORY_CHANGED: 'directory-changed',
   BACKUP_SCHEDULER_STATE: 'backup-scheduler-state',
+  DOWNLOAD_PROGRESS: 'download-progress',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -118,10 +122,18 @@ async function apiRequest(transport, arg) {
 
 const NO_LOGIN_ITEM = Object.freeze({ supported: false, isEnabled: () => false, set() {} });
 
+const NO_DOWNLOADER = Object.freeze({
+  start: async () => ({ started: false, reason: 'nothing' }),
+  cancel() {},
+  cancelFolder() {},
+  forget() {},
+  state: () => null,
+});
+
 /** Returns {[channel]: async (...args) => data}. */
 function createHandlers({
   appState, localFiles, engine, scheduler, transport, dialog, getWindow, media,
-  loginItem = NO_LOGIN_ITEM, trackRun = () => () => {},
+  loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
 }) {
   return {
     [CHANNELS.getAppState]: async () => ({
@@ -133,6 +145,8 @@ function createHandlers({
     [CHANNELS.setServerUrl]: async (url) => {
       const result = await appState.setServerUrl(url);
       if (result.changed) {
+        downloader.cancel();
+        downloader.forget({ keepRunning: true });
         scheduler.stop();
         await media.releaseAll();
       }
@@ -141,6 +155,8 @@ function createHandlers({
 
     [CHANNELS.signIn]: async () => {
       const result = await appState.signIn();
+      // The new account must not see the file names of an earlier download.
+      downloader.forget();
       scheduler.start();
       return result;
     },
@@ -152,11 +168,13 @@ function createHandlers({
 
     [CHANNELS.signOut]: async () => {
       // The scheduler stops before the wait for the server, so no run starts during sign-out.
+      downloader.cancel();
       scheduler.stop();
       await media.releaseAll();
       try {
         await appState.signOut();
       } finally {
+        downloader.forget();
         // The renderer can open a new address during the wait for the server.
         await media.releaseAll();
       }
@@ -183,6 +201,7 @@ function createHandlers({
 
     [CHANNELS.unlinkFolder]: async (folderId) => {
       appState.unlinkFolder(folderId);
+      downloader.cancelFolder(folderId);
       scheduler.removeFolder(folderId);
       return {};
     },
@@ -267,6 +286,15 @@ function createHandlers({
     },
 
     [CHANNELS.getSchedulerState]: async () => scheduler.snapshot(),
+
+    [CHANNELS.downloadAll]: async (folderId, prefix) => downloader.start(folderId, prefix),
+
+    [CHANNELS.cancelDownload]: async () => {
+      downloader.cancel();
+      return {};
+    },
+
+    [CHANNELS.getDownload]: async () => downloader.state(),
   };
 }
 

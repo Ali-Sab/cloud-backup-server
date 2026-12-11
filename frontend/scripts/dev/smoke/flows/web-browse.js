@@ -11,10 +11,8 @@ const SORT_OPTIONS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['
 const TYPES = ['By day', 'Photos', 'Live Photos', 'Videos'];
 const FOLDER_ACTIONS = ['Rename', 'Delete from server'];
 
-const BY_DAY_NEWEST = ['Extras', '2026-03-15', '2026-02-10', '2026-01-05', 'old.png'];
-const BY_DAY_OLDEST = ['Extras', '2026-01-05', '2026-02-10', '2026-03-15', 'old.png'];
-const DAY_NEWEST = ['Live', 'IMG_0004.JPG', 'IMG_0005.JPG', 'VID_0002.MP4'];
-const DAY_OLDEST = ['Live', 'VID_0002.MP4', 'IMG_0005.JPG', 'IMG_0004.JPG'];
+const DAY_NEWEST = ['IMG_0004.JPG', 'IMG_0005.JPG', 'VID_0002.MP4'];
+const DAY_OLDEST = ['VID_0002.MP4', 'IMG_0005.JPG', 'IMG_0004.JPG'];
 const LIVE_PHOTOS = ['IMG_0004.JPG', 'IMG_0003.JPG', 'IMG_0001.JPG'];
 const PHOTOS_NEWEST = [
   'IMG_0004.JPG', 'IMG_0005.JPG', 'IMG_0003.JPG', 'BURST_10.JPG', 'BURST_2.JPG',
@@ -146,7 +144,10 @@ async function typeIs(t, current) {
   if (js(state) !== js(wanted)) t.fail('type buttons are ' + js(state) + ', expected ' + js(wanted));
 }
 
-/** The top of a folder page: path, folder name, type buttons. Gives the place of the buttons. */
+/**
+ * The top of a folder page: folder name, type buttons, and no path line (it would only
+ * link to the page itself). Gives the place of the buttons.
+ */
 async function topIs(t, name) {
   await t.wait("document.querySelector('#view .types')");
   const top = await t.eval(`(() => {
@@ -154,22 +155,22 @@ async function topIs(t, name) {
     const types = document.querySelector('#view .types');
     return {
       headings: Array.from(document.querySelectorAll('#view h2')).map((h) => h.textContent),
-      path: (document.querySelector('#view .breadcrumb') || {}).textContent || null,
+      paths: document.querySelectorAll('#view .breadcrumb').length,
       adjacent: heading !== null && heading.nextElementSibling === types,
       y: Math.round(types.getBoundingClientRect().top + window.scrollY),
     };
   })()`);
   if (js(top.headings) !== js([name])) t.fail('the headings are ' + js(top.headings) + ', expected ' + js([name]));
-  if (top.path === null) t.fail('the folder page of ' + name + ' has no path line');
+  if (top.paths !== 0) t.fail('the folder page of ' + name + ' has a path line');
   if (!top.adjacent) t.fail('the type buttons are not directly under the folder name');
-  return [top.path, top.y];
+  return top.y;
 }
 
 /** Sort comes before the rows, and the folder buttons in `expected` come after them. */
 async function actionsBelowList(t, what, expected) {
   const state = await t.eval(`(() => {
     const box = (e) => e.getBoundingClientRect();
-    const sort = document.querySelector('#view label.sort');
+    const sort = document.querySelector('#view select#sort').closest('label');
     const rows = Array.from(document.querySelectorAll('#view .row'));
     const buttons = Array.from(document.querySelectorAll('#view button'))
       .filter((b) => b.textContent === 'Rename' || b.textContent === 'Delete from server');
@@ -205,6 +206,29 @@ async function countIs(t, text) {
 
 async function headingIs(t, text) {
   await t.wait(`(document.querySelector('#view h2') || {}).textContent === ${js(text)}`);
+}
+
+/**
+ * The heading of a file page. A file in a day folder shows its name, then its day: in
+ * the step row when the page browses by day, else on a line of its own.
+ */
+async function fileIs(t, path) {
+  const parts = path.split('/');
+  const dated = /^(\d{4})-(\d{2})-(\d{2})$/.exec(parts[0]);
+  if (!dated) {
+    await headingIs(t, path);
+    return;
+  }
+  const day = await dayLabel(t, Number(dated[1]), Number(dated[2]), Number(dated[3]));
+  await t.wait(`(() => {
+    const line = document.querySelector('#view h2 + p.day');
+    if (!line || line.textContent !== ${js(day)}) return false;
+    if (document.querySelector('#view h2').textContent !== ${js(parts[parts.length - 1])}) return false;
+    const step = document.querySelector('.photo-nav .step-day span');
+    return location.hash.endsWith('&type=day')
+      ? line.getClientRects().length === 0 && step !== null && step.textContent === ${js(day)}
+      : line.getClientRects().length > 0;
+  })()`);
 }
 
 async function hashIs(t, hash) {
@@ -281,8 +305,11 @@ module.exports = {
     const listHash = (kind) => '#/f/' + folderId + '/type?kind=' + kind;
     const fileHash = (path, kind) => '#/f/' + folderId + '/file?path=' + encodeURIComponent(path)
       + (kind ? '&type=' + kind : '');
+    const march = await dayLabel(t, 2026, 3, 15);
+    const byDayNewest = ['Extras', march, await dayLabel(t, 2026, 2, 10), await dayLabel(t, 2026, 1, 5), 'old.png'];
+    const byDayOldest = ['Extras', ...byDayNewest.slice(1, 4).reverse(), 'old.png'];
 
-    await rows(t, BY_DAY_NEWEST);
+    await rows(t, byDayNewest);
     await sortIs(t, 'newest');
     const options = await t.eval(`Array.from(document.querySelectorAll('select#sort option'))
       .map((o) => [o.value, o.textContent])`);
@@ -298,7 +325,7 @@ module.exports = {
     // --- Oldest first. The control keeps the focus.
     await t.eval("document.querySelector('select#sort').focus(); true");
     await setSort(t, 'oldest');
-    await rows(t, BY_DAY_OLDEST);
+    await rows(t, byDayOldest);
     await actionsBelowList(t, 'the folder page after a change of the order', FOLDER_ACTIONS);
     if (!(await t.eval("document.activeElement !== null && document.activeElement.id === 'sort'"))) {
       t.fail('a change of the sort order lost the focus of the control');
@@ -306,8 +333,8 @@ module.exports = {
 
     // --- A day folder sorts its files by time, and has no type buttons.
     await setSort(t, 'newest');
-    await rows(t, BY_DAY_NEWEST);
-    await open(t, '2026-03-15');
+    await rows(t, byDayNewest);
+    await open(t, march);
     await rows(t, DAY_NEWEST);
     if (await t.eval("document.querySelectorAll('.types').length") !== 0) {
       t.fail('a day folder shows the type buttons');
@@ -316,13 +343,14 @@ module.exports = {
     await setSort(t, 'oldest');
     await rows(t, DAY_OLDEST);
 
-    // --- Previous and Next follow the order of the list. They stay photos only.
+    // --- Previous and Next follow the order of the list, photos and videos together.
+    // This is the newest day, so in this order its last file is the last of all.
     await open(t, 'IMG_0005.JPG');
-    await headingIs(t, '2026-03-15/IMG_0005.JPG');
-    await navIs(t, 'Photo 1 of 2', true, false);
+    await fileIs(t, '2026-03-15/IMG_0005.JPG');
+    await navIs(t, march + '2 of 3', false, false);
     await step(t, 'photo-next');
-    await headingIs(t, '2026-03-15/IMG_0004.JPG');
-    await navIs(t, 'Photo 2 of 2', false, true);
+    await fileIs(t, '2026-03-15/IMG_0004.JPG');
+    await navIs(t, march + '3 of 3', false, true);
 
     // --- The browser keeps the sort choice.
     await open(t, 'Back');
@@ -334,8 +362,8 @@ module.exports = {
     await rows(t, DAY_NEWEST);
 
     // --- Live Photos of the whole folder, from a list that has more than one page.
-    await open(t, 'root');
-    await rows(t, BY_DAY_NEWEST);
+    await open(t, 'Camera');
+    await rows(t, byDayNewest);
     await countLists(t, 2);
     await open(t, 'Live Photos');
     await rows(t, LIVE_PHOTOS);
@@ -382,24 +410,24 @@ module.exports = {
 
     // --- Previous and Next stay in the Live list, across day folders.
     await open(t, 'IMG_0003.JPG');
-    await headingIs(t, '2026-02-10/IMG_0003.JPG');
+    await fileIs(t, '2026-02-10/IMG_0003.JPG');
     await navIs(t, 'Live Photo 2 of 3', false, false);
     await t.wait(`${BUTTON} && ${BUTTON}.textContent === 'Play motion'`);
     await step(t, 'photo-next');
-    await headingIs(t, '2026-01-05/IMG_0001.JPG');
+    await fileIs(t, '2026-01-05/IMG_0001.JPG');
     await navIs(t, 'Live Photo 3 of 3', false, true);
     await hashIs(t, fileHash('2026-01-05/IMG_0001.JPG', 'live'));
     await step(t, 'photo-prev');
     await navIs(t, 'Live Photo 2 of 3', false, false);
     await step(t, 'photo-prev');
-    await headingIs(t, '2026-03-15/IMG_0004.JPG');
+    await fileIs(t, '2026-03-15/IMG_0004.JPG');
     await navIs(t, 'Live Photo 1 of 3', true, false);
     await open(t, 'Back');
     await hashIs(t, listHash('live'));
     await rows(t, LIVE_PHOTOS);
     await listsIs(t, 8, 'steps and Back');
     await open(t, 'IMG_0001.JPG');
-    await headingIs(t, '2026-01-05/IMG_0001.JPG');
+    await fileIs(t, '2026-01-05/IMG_0001.JPG');
     await t.eval('history.back(); true');
     await hashIs(t, listHash('live'));
     await rows(t, LIVE_PHOTOS);
@@ -451,7 +479,7 @@ module.exports = {
     await open(t, 'BURST_2.JPG');
     await navIs(t, 'Photo 1 of 8', true, false);
     await step(t, 'photo-next');
-    await headingIs(t, '2026-02-10/BURST_10.JPG');
+    await fileIs(t, '2026-02-10/BURST_10.JPG');
     await navIs(t, 'Photo 2 of 8', false, false);
     await open(t, 'Back');
     await rows(t, PHOTOS_NAME);
@@ -459,15 +487,16 @@ module.exports = {
     await rows(t, PHOTOS_NEWEST);
 
     // --- A new order on a type list also applies to the steps of a folder that the page
-    // listed before.
-    await t.eval(`location.hash = ${js(folderHash + '2026-03-15')}; true`);
-    await rows(t, DAY_NEWEST);
+    // listed before. A file link with no type lists the folder of the file.
+    await t.eval(`location.hash = ${js(fileHash('2026-03-15/IMG_0005.JPG'))}; true`);
+    await fileIs(t, '2026-03-15/IMG_0005.JPG');
+    await navIs(t, 'Photo 2 of 2', false, true);
     await t.eval(`location.hash = ${js(listHash('photos'))}; true`);
     await rows(t, PHOTOS_NEWEST);
     await setSort(t, 'oldest');
     await rows(t, [...PHOTOS_NEWEST].reverse());
     await t.eval(`location.hash = ${js(fileHash('2026-03-15/IMG_0005.JPG'))}; true`);
-    await headingIs(t, '2026-03-15/IMG_0005.JPG');
+    await fileIs(t, '2026-03-15/IMG_0005.JPG');
     await navIs(t, 'Photo 1 of 2', true, false);
     await t.eval(`location.hash = ${js(listHash('photos'))}; true`);
     await setSort(t, 'newest');
@@ -482,11 +511,11 @@ module.exports = {
     // --- A video from the list has step buttons. A step keeps them on screen.
     await viewport(t, 390, 420, 2, true);
     await open(t, 'VID_0002.MP4');
-    await headingIs(t, '2026-03-15/VID_0002.MP4');
+    await fileIs(t, '2026-03-15/VID_0002.MP4');
     await navIs(t, 'Video 1 of 2', true, false);
     await t.wait(PLAYER);
     await step(t, 'photo-next');
-    await headingIs(t, '2026-02-10/Video/VID_0001.MOV');
+    await fileIs(t, '2026-02-10/Video/VID_0001.MOV');
     await navIs(t, 'Video 2 of 2', false, true);
     await t.wait("document.activeElement !== null && document.activeElement.id === 'photo-prev'");
     await t.wait('window.scrollY > 0');
@@ -494,10 +523,10 @@ module.exports = {
 
     // --- A reload of a video page reads the list again.
     await step(t, 'photo-prev');
-    await headingIs(t, '2026-03-15/VID_0002.MP4');
+    await fileIs(t, '2026-03-15/VID_0002.MP4');
     await navIs(t, 'Video 1 of 2', true, false);
     await reload(t);
-    await headingIs(t, '2026-03-15/VID_0002.MP4');
+    await fileIs(t, '2026-03-15/VID_0002.MP4');
     await navIs(t, 'Video 1 of 2', true, false);
     await open(t, 'Back');
     await hashIs(t, listHash('videos'));
@@ -506,7 +535,7 @@ module.exports = {
     // --- A version delete that takes the whole file returns to the list. The server
     // does not get this request.
     await open(t, 'VID_0001.MOV');
-    await headingIs(t, '2026-02-10/Video/VID_0001.MOV');
+    await fileIs(t, '2026-02-10/Video/VID_0001.MOV');
     await patchFetch(t, `(url, opts) => (opts && opts.method === 'DELETE'
       ? Promise.resolve(new Response('{"kind":"file"}', { status: 200 }))
       : undefined)`);
@@ -520,7 +549,7 @@ module.exports = {
     await open(t, 'Live Photos');
     await rows(t, LIVE_PHOTOS);
     await open(t, 'IMG_0003.JPG');
-    await headingIs(t, '2026-02-10/IMG_0003.JPG');
+    await fileIs(t, '2026-02-10/IMG_0003.JPG');
     await confirmDelete(t, 'Delete file from server');
     await hashIs(t, listHash('live'));
     await t.wait(noticeJs);
@@ -559,7 +588,7 @@ module.exports = {
     // --- A delete with a lost reply can have changed the server: the next list reads again.
     await countLists(t, 1000);
     await open(t, 'VID_0002.MP4');
-    await headingIs(t, '2026-03-15/VID_0002.MP4');
+    await fileIs(t, '2026-03-15/VID_0002.MP4');
     await patchFetch(t, `(url, opts) => (opts && opts.method === 'DELETE'
       ? Promise.reject(new TypeError('lost'))
       : undefined)`);
@@ -575,10 +604,10 @@ module.exports = {
     for (const kind of ['nope', 'toString']) {
       await t.eval(`location.hash = ${js(listHash(kind))}; true`);
       await hashIs(t, folderHash);
-      await rows(t, BY_DAY_NEWEST);
+      await rows(t, byDayNewest);
     }
     await t.eval(`location.hash = ${js(fileHash('2026-03-15/IMG_0004.JPG', 'toString'))}; true`);
-    await headingIs(t, '2026-03-15/IMG_0004.JPG');
+    await fileIs(t, '2026-03-15/IMG_0004.JPG');
     await navIs(t, 'Photo 1 of 2', true, false);
     const back = await t.eval(`(${linkJs('Back')}).getAttribute('href')`);
     if (back !== folderHash + '2026-03-15') t.fail('Back of a page with an unknown kind goes to ' + js(back));

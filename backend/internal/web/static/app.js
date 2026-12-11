@@ -9,8 +9,9 @@
   var searchTimer = null;
   var siblings = null;   // {id, dir, paths}: photo paths of one listed folder
   var lastFile = null;   // {id, path}: the list scrolls back to this row
+  var lastDay = null;    // {id, dir}: the folder top scrolls back to this day
   var steppedBy = null;  // id of the step button that opens the next photo
-  var media = null;      // {id, files: Promise}: every file of one folder, for the type lists
+  var media = null;      // {id, files: Promise}: every file of one folder, for the type lists and day pages
   var filtered = new WeakMap();  // a file list of media -> its type lists, dropped with it
   var sortKey = 'cb-sort';
   var sortChoice = readSort();   // 'newest' | 'oldest' | 'name'
@@ -197,6 +198,26 @@
       .toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
   }
 
+  function isDayDir(dir) {
+    return /^\d{4}-\d{2}-\d{2}(?!\d)[^\/]*$/.test(dir);
+  }
+
+  // The day folder that holds the path, or ''.
+  function dayDirOf(path) {
+    var first = path.slice(0, Math.max(path.indexOf('/'), 0));
+    return isDayDir(first) ? first : '';
+  }
+
+  function monthLabel(month) {
+    var parts = month.split('-');
+    return new Date(Number(parts[0]), Number(parts[1]) - 1, 1)
+      .toLocaleDateString(undefined, {month: 'long', year: 'numeric'});
+  }
+
+  function dayTitle(name) {
+    return dayLabel(name.slice(0, 10)) + name.slice(10);
+  }
+
   // a and b also carry day, from dayOf.
   function compareFiles(a, b) {
     if (a.day !== b.day) {
@@ -286,6 +307,41 @@
     return entry.files;
   }
 
+  // The files of day folders that a day shows. A clip shows only when it has no photo.
+  function dayFiles(files) {
+    var clips = new Set();
+    files.forEach(function (f) {
+      var day = dayDirOf(f.path);
+      if (parentDir(f.path) === day && isLiveStillName(f.path)) {
+        clipNames(baseName(f.path)).forEach(function (name) {
+          clips.add(day + '/' + name);
+        });
+      }
+    });
+    return files.filter(function (f) {
+      var day = dayDirOf(f.path);
+      if (day === '') {
+        return false;
+      }
+      var parent = parentDir(f.path);
+      if (parent === day || parent === day + '/Video') {
+        return true;
+      }
+      return parent === day + '/Live' && !clips.has(day + '/' + baseName(f.path).toLowerCase());
+    });
+  }
+
+  function sortDayFiles(files) {
+    var sign = sortChoice === 'newest' ? -1 : 1;
+    return files.slice().sort(function (a, b) {
+      if (sortChoice === 'name') {
+        return collator.compare(dayDirOf(a.path), dayDirOf(b.path)) ||
+          collator.compare(baseName(a.path), baseName(b.path)) || collator.compare(a.path, b.path);
+      }
+      return sign * compareFiles(a, b);
+    });
+  }
+
   // Keeps each result, so that a step does not sort the whole list again.
   function filterMedia(files, kind) {
     var lists = filtered.get(files);
@@ -295,6 +351,12 @@
     }
     var key = kind + ' ' + sortChoice;
     if (lists[key] !== undefined) {
+      return lists[key];
+    }
+    if (kind === 'day') {
+      lists[key] = sortDayFiles(dayFiles(files).filter(function (f) {
+        return isPhotoName(f.path) || isVideoName(f.path);
+      }));
       return lists[key];
     }
     var clips = new Set();
@@ -592,7 +654,23 @@
       return;
     }
     row.appendChild(stepButton('photo-prev', 'Previous', id, paths[i - 1], kind));
-    addText(row, (kind ? kinds[kind].one : 'Photo') + ' ' + (i + 1).toLocaleString() + ' of ' + paths.length.toLocaleString(), 'span', 'meta');
+    var count;
+    if (kind === 'day') {
+      // The count is for one day. The buttons cross days.
+      var day = dayDirOf(filePath);
+      var inDay = paths.filter(function (p) {
+        return dayDirOf(p) === day;
+      });
+      count = (inDay.indexOf(filePath) + 1).toLocaleString() + ' of ' + inDay.length.toLocaleString();
+    } else {
+      count = (kind ? kinds[kind].one : 'Photo') + ' ' + (i + 1).toLocaleString() + ' of ' + paths.length.toLocaleString();
+    }
+    var counter = addText(row, kind === 'day' ? '' : count, 'span', 'meta');
+    if (kind === 'day') {
+      counter.classList.add('step-day');
+      addText(counter, dayTitle(day));
+      addText(counter, count);
+    }
     row.appendChild(stepButton('photo-next', 'Next', id, paths[i + 1], kind));
     if (focusID !== null) {
       var target = row.querySelector('#' + focusID);
@@ -604,19 +682,43 @@
     }
   }
 
+  // The date line is hidden while the step row has the day.
+  function showDayLine() {
+    var line = view.querySelector('p.day');
+    if (line !== null) {
+      line.hidden = false;
+    }
+  }
+
   function loadPhotoNav(token, row, id, filePath, focusID, kind) {
     if (kind) {
-      loadMedia(id).then(function (files) {
-        if (token !== routeToken) {
-          return;
-        }
-        var paths = filterMedia(files, kind).map(function (f) {
-          return f.path;
+      var read = function () {
+        var cached = media !== null && media.id === id;
+        loadMedia(id).then(function (files) {
+          if (token !== routeToken) {
+            return;
+          }
+          var paths = filterMedia(files, kind).map(function (f) {
+            return f.path;
+          });
+          // A backup can add the file after the list was read.
+          if (cached && paths.indexOf(filePath) < 0) {
+            media = null;
+            read();
+            return;
+          }
+          renderPhotoNav(row, id, filePath, paths, focusID, kind);
+          if (row.firstChild === null) {
+            showDayLine();
+          }
+        }).catch(function () {
+          // The file still shows without the step buttons.
+          if (token === routeToken) {
+            showDayLine();
+          }
         });
-        renderPhotoNav(row, id, filePath, paths, focusID, kind);
-      }).catch(function () {
-        // The file still shows without the step buttons.
-      });
+      };
+      read();
       return;
     }
     var dir = parentDir(filePath);
@@ -633,6 +735,48 @@
     }).catch(function () {
       // The photo still shows without the step buttons.
     });
+  }
+
+  // The step buttons stay as the path for a keyboard and a screen reader.
+  function addSwipe(box, row) {
+    var start = null;
+    box.addEventListener('touchstart', function (event) {
+      start = null;
+      if (event.touches.length !== 1) {
+        return;
+      }
+      var touch = event.touches[0];
+      // Safari uses a swipe from a screen edge for Back.
+      if (touch.clientX < 24 || touch.clientX > window.innerWidth - 24) {
+        return;
+      }
+      // A move on a zoomed page pans it.
+      if (window.visualViewport && window.visualViewport.scale > 1) {
+        return;
+      }
+      // The lowest part of a video holds the player controls.
+      if (box.classList.contains('video-box') && box.querySelector('video') !== null &&
+          touch.clientY > box.getBoundingClientRect().bottom - 80) {
+        return;
+      }
+      start = {x: touch.clientX, y: touch.clientY, time: event.timeStamp};
+    }, {passive: true});
+    box.addEventListener('touchend', function (event) {
+      if (start === null) {
+        return;
+      }
+      var dx = event.changedTouches[0].clientX - start.x;
+      var dy = event.changedTouches[0].clientY - start.y;
+      var time = event.timeStamp - start.time;
+      start = null;
+      if (Math.abs(dx) < 60 || Math.abs(dx) <= 2 * Math.abs(dy) || time >= 800) {
+        return;
+      }
+      var button = row.querySelector(dx < 0 ? '#photo-next' : '#photo-prev');
+      if (button !== null && !button.disabled) {
+        button.click();
+      }
+    }, {passive: true});
   }
 
   var stillOnComputerWarning = 'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
@@ -673,7 +817,7 @@
   }
 
   function api(method, path, body) {
-    // A change on the server makes the type lists stale. Drop them before the request,
+    // A change on the server makes the file list stale. Drop them before the request,
     // after a lost reply and after the answer: a read can start in between.
     function dropMedia() {
       if (method !== 'GET') {
@@ -740,6 +884,7 @@
     setSignedIn(false);
     siblings = null;
     lastFile = null;
+    lastDay = null;
     media = null;
     stopMedia();
     view.textContent = '';
@@ -887,8 +1032,9 @@
     var path = qIndex === -1 ? hash : hash.slice(0, qIndex);
     var query = new URLSearchParams(qIndex === -1 ? '' : hash.slice(qIndex + 1));
 
-    // Only the type lists and their files share the file list. Any other page drops it.
-    if (!/^#\/f\/\d+\/type$/.test(path) && !(/^#\/f\/\d+\/file$/.test(path) && query.has('type'))) {
+    // Only the type lists, the day pages and their files share the file list. Any other page drops it.
+    if (!/^#\/f\/\d+\/type$/.test(path) && !(/^#\/f\/\d+\/file$/.test(path) && query.has('type')) &&
+        !(/^#\/f\/\d+$/.test(path) && isDayDir(query.get('dir') || ''))) {
       media = null;
     }
 
@@ -935,7 +1081,8 @@
         return;
       }
       var type = query.get('type');
-      viewFile(token, m[1], filePath, Object.prototype.hasOwnProperty.call(kinds, type) ? type : null);
+      var known = Object.prototype.hasOwnProperty.call(kinds, type) || (type === 'day' && dayDirOf(filePath) !== '');
+      viewFile(token, m[1], filePath, known ? type : null);
       return;
     }
     location.hash = '#/';
@@ -965,7 +1112,7 @@
       }
       folders.forEach(function (f) {
         var row = el('div');
-        row.className = 'row';
+        row.className = 'row tap';
         var name = link('#/f/' + f.id + '?dir=', f.name);
         name.className = 'name';
         row.appendChild(name);
@@ -985,10 +1132,10 @@
     });
   }
 
-  function breadcrumb(id, dir) {
+  function breadcrumb(id, dir, name) {
     var nav = el('div');
     nav.className = 'breadcrumb';
-    nav.appendChild(link('#/f/' + id + '?dir=', 'root'));
+    nav.appendChild(link('#/f/' + id + '?dir=', name));
     if (dir !== '') {
       var segments = dir.split('/');
       var prefix = '';
@@ -1004,7 +1151,10 @@
   }
 
   function folderTop(id, dir, folder) {
-    view.appendChild(breadcrumb(id, dir));
+    // The top has no breadcrumb: it would only link to itself.
+    if (dir !== '') {
+      view.appendChild(breadcrumb(id, dir, folder.name));
+    }
     addText(view, folder.name, 'h2');
   }
 
@@ -1020,19 +1170,71 @@
     } else {
       view.appendChild(sortControl(renderRows));
     }
+
+    function isDayEntry(entry) {
+      return dir === '' && entry.type === 'dir' && isDayDir(entry.name);
+    }
+
+    var jump = null;
+    var months = new Set(entries.filter(isDayEntry).map(function (entry) {
+      return entry.name.slice(0, 7);
+    }));
+    if (months.size >= 2) {
+      var jumpLabel = el('label');
+      jumpLabel.className = 'sort';
+      addText(jumpLabel, 'Jump to month');
+      jump = el('select');
+      jump.id = 'month-jump';
+      jump.addEventListener('change', function () {
+        var heading = list.querySelector('h3.month[data-month="' + jump.value + '"]');
+        if (heading !== null) {
+          heading.scrollIntoView({block: 'start'});
+        }
+        jump.value = '';
+      });
+      jumpLabel.appendChild(jump);
+      view.appendChild(jumpLabel);
+    }
     var list = el('div');
     view.appendChild(list);
 
+    function addOption(value, text) {
+      var option = el('option');
+      option.value = value;
+      option.textContent = text;
+      jump.appendChild(option);
+    }
+
     function renderRows() {
       list.textContent = '';
+      if (jump !== null) {
+        jump.textContent = '';
+        addOption('', 'Choose');
+      }
       var lastRow = null;
+      var dayRow = null;
+      var month = null;
       var sorted = sortEntries(dir, entries);
       sorted.forEach(function (entry) {
         var full = dir === '' ? entry.name : dir + '/' + entry.name;
         var row = el('div');
-        row.className = 'row';
+        row.className = 'row tap';
         if (entry.type === 'dir') {
-          row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), entry.name));
+          var text = entry.name;
+          if (isDayEntry(entry)) {
+            text = dayTitle(entry.name);
+            if (entry.name.slice(0, 7) !== month) {
+              month = entry.name.slice(0, 7);
+              addText(list, monthLabel(month), 'h3', 'month').dataset.month = month;
+              if (jump !== null) {
+                addOption(month, monthLabel(month));
+              }
+            }
+            if (lastDay !== null && lastDay.id === id && lastDay.dir === entry.name) {
+              dayRow = row;
+            }
+          }
+          row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(full), text));
           if (entry.missing_since !== null && entry.missing_since !== undefined) {
             addText(row, 'missing', 'span', 'badge');
           }
@@ -1052,8 +1254,12 @@
       });
       siblings = {id: id, dir: dir, paths: photoPaths(dir, sorted)};
       lastFile = null;
-      if (lastRow !== null) {
-        lastRow.scrollIntoView({block: 'center'});
+      if (dir === '') {
+        lastDay = null;
+      }
+      var target = lastRow || dayRow;
+      if (target !== null) {
+        target.scrollIntoView({block: 'center'});
       }
     }
 
@@ -1064,6 +1270,63 @@
     if (dir === '') {
       addFolderActions(token, id, folder);
     }
+    renderRows();
+  }
+
+  function renderDay(token, id, dir, folder, files, subdirs) {
+    view.appendChild(breadcrumb(id, '', folder.name));
+    addText(view, dayTitle(dir), 'h2');
+    lastDay = {id: id, dir: dir};
+    siblings = null;  // a delete can have made it stale
+
+    var others = subdirs.filter(function (e) {
+      return e.name !== 'Live' && e.name !== 'Video';
+    });
+    others.forEach(function (e) {
+      var row = el('div');
+      row.className = 'row tap';
+      row.appendChild(link('#/f/' + id + '?dir=' + encodeURIComponent(dir + '/' + e.name), e.name));
+      if (e.missing_since !== null && e.missing_since !== undefined) {
+        addText(row, 'missing', 'span', 'badge');
+      }
+      view.appendChild(row);
+    });
+
+    var shown = dayFiles(files);
+    if (shown.length === 0) {
+      if (others.length === 0) {
+        addText(view, 'This folder is empty.', 'p', 'meta');
+      }
+      lastFile = null;
+      return;
+    }
+    view.appendChild(sortControl(renderRows));
+    var list = el('div');
+    view.appendChild(list);
+
+    function renderRows() {
+      list.textContent = '';
+      var lastRow = null;
+      sortDayFiles(shown).forEach(function (item) {
+        var row = el('div');
+        row.className = 'row tap';
+        var type = isPhotoName(item.path) || isVideoName(item.path) ? 'day' : null;
+        row.appendChild(link(fileHash(id, item.path, type), baseName(item.path)));
+        addText(row, fmtBytes(item.size), 'span', 'meta');
+        if (item.missing) {
+          addText(row, 'missing', 'span', 'badge');
+        }
+        if (lastFile !== null && lastFile.id === id && lastFile.path === item.path) {
+          lastRow = row;
+        }
+        list.appendChild(row);
+      });
+      lastFile = null;
+      if (lastRow !== null) {
+        lastRow.scrollIntoView({block: 'center'});
+      }
+    }
+
     renderRows();
   }
 
@@ -1147,15 +1410,66 @@
     });
   }
 
+  function readTree(id, dir) {
+    return api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(dir));
+  }
+
+  // A day also shows the files of its Video and Live folders.
+  function loadDay(token, id, dir, folder, tree) {
+    var entries = tree.entries || [];
+    var subdirs = entries.filter(function (e) {
+      return e.type === 'dir';
+    });
+    var inner = subdirs.filter(function (e) {
+      return e.name === 'Live' || e.name === 'Video';
+    }).map(function (e) {
+      return dir + '/' + e.name;
+    });
+    return Promise.all(inner.map(function (d) {
+      return readTree(id, d);
+    })).then(function (trees) {
+      if (token !== routeToken) {
+        return;
+      }
+      var files = [];
+      var truncated = false;
+      [tree].concat(trees).forEach(function (t, i) {
+        var parent = i === 0 ? dir : inner[i - 1];
+        truncated = truncated || Boolean(t.truncated);
+        (t.entries || []).forEach(function (e) {
+          if (e.type !== 'file') {
+            return;
+          }
+          var path = parent + '/' + e.name;
+          var mtime = e.file ? e.file.current.mtime_ms : 0;
+          files.push({
+            path: path,
+            size: e.file ? e.file.current.size : 0,
+            mtime: mtime,
+            missing: Boolean(e.file) && e.file.missing_since !== null && e.file.missing_since !== undefined,
+            day: dayOf(path, mtime)
+          });
+        });
+      });
+      renderDay(token, id, dir, folder, files, subdirs);
+      if (truncated) {
+        addText(view, 'The list is truncated.', 'p', 'meta');
+      }
+    });
+  }
+
   function viewTree(token, id, dir) {
     clearView();
     getFolder(id).then(function (folder) {
       if (token !== routeToken) {
         return;
       }
-      return api('GET', '/folders/' + id + '/tree?dir=' + encodeURIComponent(dir)).then(function (tree) {
+      return readTree(id, dir).then(function (tree) {
         if (token !== routeToken) {
           return;
+        }
+        if (isDayDir(dir)) {
+          return loadDay(token, id, dir, folder, tree);
         }
         renderTree(token, id, dir, folder, tree);
       });
@@ -1201,7 +1515,7 @@
           var lastRow = null;
           rows.forEach(function (item) {
             var row = el('div');
-            row.className = 'row';
+            row.className = 'row tap';
             row.appendChild(link(fileHash(id, item.path, kind), baseName(item.path)));
             var label = dayLabel(item.day);
             if (label !== '') {
@@ -1242,6 +1556,19 @@
     });
   }
 
+  function backHash(id, path, kind) {
+    if (kind === 'day') {
+      return '#/f/' + id + '?dir=' + encodeURIComponent(dayDirOf(path));
+    }
+    return kind ? typeHash(id, kind) : '#/f/' + id + '?dir=' + encodeURIComponent(parentDir(path));
+  }
+
+  function backTo(hash) {
+    var a = link(hash, 'Back');
+    a.className = 'back';
+    return a;
+  }
+
   function viewFile(token, id, filePath, kind) {
     var stepped = steppedBy;
     steppedBy = null;
@@ -1252,20 +1579,22 @@
       }
       var file = data.file;
       var versions = data.versions || [];
-      var parent = parentDir(file.path);
 
-      var back = kind ? typeHash(id, kind) : '#/f/' + id + '?dir=' + encodeURIComponent(parent);
+      var day = dayDirOf(file.path);
+      var back = backHash(id, file.path, kind);
+      view.appendChild(backTo(back));
 
-      view.appendChild(link(back, 'Back'));
-
-      var heading = el('h2');
-      heading.textContent = file.path;
-      view.appendChild(heading);
+      addText(view, day === '' ? file.path : baseName(file.path), 'h2');
+      if (day !== '') {
+        // In day browsing, the step row shows the day.
+        addText(view, dayTitle(day), 'p', 'day').hidden =
+          kind === 'day' && (isPhotoName(file.path) || isVideoName(file.path));
+      }
 
       var current = file.current;
       addText(
         view,
-        'Version ' + current.version + ' \u2014 ' + fmtDate(current.created_at) + ' \u2014 ' + fmtBytes(current.size) + ' \u2014 ' + current.device_name,
+        'Version ' + current.version + ' \u2014 backed up ' + fmtDate(current.created_at) + ' \u2014 ' + fmtBytes(current.size) + ' \u2014 ' + current.device_name,
         'p',
         'meta'
       );
@@ -1283,6 +1612,7 @@
         var photoBox = el('div');
         photoBox.className = 'photo-box';
         view.appendChild(photoBox);
+        addSwipe(photoBox, photoNav);
         var shown = new Promise(function (resolve) {
           showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function (unsupported) {
             if (!unsupported && stepped !== null) {
@@ -1315,6 +1645,9 @@
         var videoBox = el('div');
         videoBox.className = 'video-box';
         view.appendChild(videoBox);
+        if (videoNav !== null) {
+          addSwipe(videoBox, videoNav);
+        }
         showVideo(videoBox, previewURL(id, file.path, current.id), file.path);
       }
 
@@ -1406,6 +1739,12 @@
         return;
       }
       showError(view, err);
+      if (err && err.status === 404) {
+        // The file is gone, so the lists that hold it are stale.
+        media = null;
+        siblings = null;
+        view.appendChild(backTo(backHash(id, filePath, kind)));
+      }
     });
   }
 
@@ -1455,7 +1794,7 @@
     }
     files.forEach(function (f) {
       var row = el('div');
-      row.className = 'row';
+      row.className = 'row tap';
       row.appendChild(link(fileHash(id, f.path), f.path));
       addText(row, fmtBytes(f.current.size), 'span', 'meta');
       container.appendChild(row);

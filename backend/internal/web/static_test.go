@@ -425,10 +425,17 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 
 	for _, banned := range []string{
 		"autoplay", "contextmenu", "pointerdown", "pointermove", "pointerup", "pointercancel",
-		"pointerleave", "touchstart", "touchend",
+		"pointerleave",
 	} {
 		require.NotContains(t, src, banned)
 	}
+
+	// The swipe only watches touches. It must not take scroll, zoom or the long press away.
+	require.NotContains(t, src, "preventDefault")
+	swipe := appSection(t, src, "function addSwipe(", "\n  }\n")
+	require.Contains(t, swipe, "'touchstart'")
+	require.Contains(t, swipe, "'touchend'")
+	require.Regexp(t, `passive:\s*true`, swipe)
 
 	// A detached video still downloads, so both paths that empty the view stop it first.
 	clearing := appSection(t, src, "function clearView(", "function setNotice(")

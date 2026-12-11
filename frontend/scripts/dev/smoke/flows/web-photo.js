@@ -394,7 +394,7 @@ module.exports = {
 
     // --- A folder with one photo has nothing to step to.
     await open(t, 'Back');
-    await open(t, 'root');
+    await open(t, 'Phone photos');
     await open(t, '2026-10');
     await open(t, 'IMG_0900.JPG');
     await photoIs(t, 'IMG_0900.JPG', 64, '2026-10');

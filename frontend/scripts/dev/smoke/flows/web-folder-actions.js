@@ -84,7 +84,9 @@ module.exports = {
 
     // --- A day folder has no buttons that act on the whole folder.
     await open(t, 'Camera');
-    await open(t, '2026-03-15');
+    const day = await t.eval(`new Date(2026, 2, 15)
+      .toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})`);
+    await open(t, day);
     await t.wait(`${ROW_NAMES}.includes('IMG_0004.JPG')`);
     const inDay = await t.eval(`Array.from(document.querySelectorAll('#view button'))
       .map((b) => b.textContent).filter((x) => x === 'Rename' || x === 'Delete from server')`);
@@ -92,7 +94,7 @@ module.exports = {
     await t.shot('web-folder-actions-day');
 
     // --- The top has them. OK waits for the exact folder name.
-    await open(t, 'root');
+    await open(t, 'Camera');
     await t.wait(`location.hash === ${js('#/f/' + folderId + '?dir=')}`);
     const wanted = {
       message: 'Move all of "Camera" (15 files) to the bin?',

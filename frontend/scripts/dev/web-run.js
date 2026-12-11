@@ -111,6 +111,20 @@ function seed(fake, mp4) {
   addAt('2026-03-15/VID_0002.MP4', mp4, at(2026, 3, 15, 10));
   addAt('Extras/notes.txt', Buffer.from('x\n'), at(2026, 1, 1));
   addAt('old.png', bitmap(64, 48, [90, 90, 90]).toPNG(), at(2025, 6, 1));
+  // For web-day-browse: a second day in January with a name after the date, a text file
+  // and a subfolder inside a day, a folder with one month, and an undated folder whose
+  // time order is not its name order.
+  if (process.env.HARNESS_DAY_EXTRAS === '1') {
+    addAt('2026-01-20 Snow walk/IMG_0300.JPG', still, at(2026, 1, 20, 10));
+    addAt('2026-01-20 Snow walk/IMG_0301.JPG', still, at(2026, 1, 20, 11));
+    addAt('2026-03-15/notes.txt', Buffer.from('x\n'), at(2026, 3, 15, 13));
+    addAt('2026-03-15/Edits/crop.jpg', still, at(2026, 3, 15, 14));
+    const trip = fake.addFolder('Trip');
+    const addTrip = (name, mtime) => fake.addVersion(trip.id, name, still, { mtime_ms: mtime });
+    addTrip('2026-05-01/a.jpg', at(2026, 5, 1));
+    addTrip('Scans/a.jpg', at(2024, 1, 1));
+    addTrip('Scans/b.jpg', at(2024, 1, 2));
+  }
   const papers = fake.addFolder('Papers');
   fake.addVersion(papers.id, 'a.txt', Buffer.from('x\n'));
   // Names with quotes, for the typed confirm: one straight, one curly.

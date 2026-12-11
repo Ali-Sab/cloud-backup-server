@@ -100,6 +100,27 @@ h2 {
   font-weight: 600;
 }
 
+/* The link covers its row, so a tap at any point opens it. */
+.row.tap {
+  position: relative;
+}
+
+.row.tap > a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+h3.month {
+  margin: 20px 0 0;
+  font-size: 1rem;
+}
+
+p.day {
+  margin: -8px 0 12px;
+  color: var(--muted);
+}
+
 .meta {
   color: var(--muted);
   font-size: 0.9rem;
@@ -136,6 +157,13 @@ h2 {
   flex-wrap: wrap;
   gap: 4px 8px;
   color: var(--muted);
+}
+
+.breadcrumb a,
+a.back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 
 .actions {
@@ -181,6 +209,17 @@ input:focus-visible,
 select:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+
+.row.tap > a:focus-visible {
+  outline: none;
+}
+
+.row.tap > a:focus-visible::after {
+  left: -8px;
+  right: -8px;
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
 }
 
 input,
@@ -244,6 +283,16 @@ a.button[aria-current] {
   gap: 8px;
   min-height: 44px;
   margin: 8px 0;
+}
+
+.step-day {
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.step-day span {
+  display: block;
 }
 
 /* A fixed height, so that the page does not move while photos load. */
@@ -330,6 +379,12 @@ a.button[aria-current] {
 .clip-note {
   align-self: stretch;
   margin-top: 0;
+}
+
+/* A sideways move is a step. The browser keeps scroll and zoom. */
+.photo-box,
+.video-box {
+  touch-action: pan-y pinch-zoom;
 }
 
 .video {

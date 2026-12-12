@@ -3,7 +3,7 @@
 'use strict';
 
 const {
-  CHANNELS, isAllowedApiRequest, toIpcError, createHandlers, registerIpc,
+  CHANNELS, EVENTS, isAllowedApiRequest, toIpcError, createHandlers, registerIpc,
 } = require('../src/main/ipc');
 const { AppError, EngineError, TransportError } = require('../src/main/errors');
 const { SignInError } = require('../src/main/signin');
@@ -168,7 +168,17 @@ function makeDeps() {
     isEnabled: jest.fn(() => os.enabled),
     set: jest.fn((open) => { os.enabled = open; }),
   };
-  return { appState, localFiles, engine, scheduler, transport, dialog, getWindow, win, media, loginItem };
+  const changeScan = {
+    refresh: jest.fn(async () => {}),
+    refreshAll: jest.fn(async () => {}),
+    snapshot: jest.fn(() => ({ 7: { ok: true, changed: 2 } })),
+    reset: jest.fn(),
+    get: jest.fn(),
+  };
+  return {
+    appState, localFiles, engine, scheduler, transport, dialog, getWindow, win, media, loginItem,
+    changeScan,
+  };
 }
 
 /** Handlers, and the same handlers behind registerIpc with a trusted sender. */
@@ -740,5 +750,228 @@ describe('toIpcError', () => {
     ['undefined', undefined, { code: 'internal_error' }],
   ])('N4: %s maps to its error object', (_label, error, expected) => {
     expect(toIpcError(error)).toStrictEqual(expected);
+  });
+});
+
+describe('the change scan channels', () => {
+  test('CS1: the channel and event names are pinned', () => {
+    expect(CHANNELS.changesGet).toBe('changes:get');
+    expect(CHANNELS.changesRefresh).toBe('changes:refresh');
+    expect(EVENTS.FOLDER_CHANGES).toBe('folder-changes');
+  });
+
+  test('CS1: changes:get returns the snapshot of the scan', async () => {
+    const t = setup();
+    await expect(t.call('changesGet')).resolves.toStrictEqual({ 7: { ok: true, changed: 2 } });
+    await expect(t.invoke('changesGet'))
+      .resolves.toStrictEqual({ ok: true, data: { 7: { ok: true, changed: 2 } } });
+  });
+
+  test('CS2: changes:refresh with a folder id refreshes that folder only', async () => {
+    const t = setup();
+    await expect(t.invoke('changesRefresh', 7)).resolves.toMatchObject({ ok: true });
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+    expect(t.changeScan.refreshAll).not.toHaveBeenCalled();
+  });
+
+  test('CS2: changes:refresh with null refreshes every folder', async () => {
+    const t = setup();
+    await expect(t.invoke('changesRefresh', null)).resolves.toMatchObject({ ok: true });
+    expect(t.changeScan.refreshAll).toHaveBeenCalledTimes(1);
+    expect(t.changeScan.refresh).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a padded string', '07'], ['a spaced string', ' 7'], ['a signed string', '+7'], ['an empty string', ''],
+    ['a float', 1.5], ['zero', 0], ['a negative', -1], ['NaN', NaN],
+    ['an object', { id: 7 }], ['an array', [7]], ['undefined', undefined], ['a path', '../x'],
+    ['a huge number', 2 ** 60], ['true', true],
+  ])('CS3: changes:refresh with %s is invalid_argument and scans nothing', async (_label, arg) => {
+    const t = setup();
+    await expect(t.call('changesRefresh', arg)).rejects.toMatchObject(invalidArgument);
+    await expect(t.invoke('changesRefresh', arg))
+      .resolves.toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(t.changeScan.refresh).not.toHaveBeenCalled();
+    expect(t.changeScan.refreshAll).not.toHaveBeenCalled();
+  });
+
+  test('CS4: a handler without a change scan dep still answers', async () => {
+    const deps = makeDeps();
+    delete deps.changeScan;
+    const handlers = createHandlers(deps);
+    await expect(handlers[CHANNELS.changesGet]()).resolves.toBeDefined();
+    await expect(handlers[CHANNELS.changesRefresh](null)).resolves.toBeDefined();
+    await expect(handlers[CHANNELS.changesRefresh](7)).resolves.toBeDefined();
+  });
+
+  test('CS5: sign-out, sign-in and a server change reset the scan', async () => {
+    const t = setup();
+    await t.call('signOut');
+    expect(t.changeScan.reset).toHaveBeenCalledTimes(1);
+    await t.call('signIn');
+    expect(t.changeScan.reset).toHaveBeenCalledTimes(2);
+    t.appState.setServerUrl.mockReturnValue({ serverUrl: 'https://o', changed: true });
+    await t.call('setServerUrl', 'https://o');
+    expect(t.changeScan.reset).toHaveBeenCalledTimes(3);
+  });
+
+  test('CS5: an unchanged server address does not reset the scan', async () => {
+    const t = setup();
+    t.appState.setServerUrl.mockReturnValue({ serverUrl: 'https://h', changed: false });
+    await t.call('setServerUrl', 'https://h');
+    expect(t.changeScan.reset).not.toHaveBeenCalled();
+  });
+
+  test('CS5: sign-out resets the scan even when the server call fails', async () => {
+    const t = setup();
+    t.appState.signOut.mockRejectedValue(new Error('down'));
+    await expect(t.call('signOut')).rejects.toThrow();
+    expect(t.changeScan.reset).toHaveBeenCalled();
+  });
+
+  test('CS6: a manual backup that ends refreshes the scan of that folder', async () => {
+    const t = setup();
+    await t.call('backupFolder', 7);
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+  });
+
+  test('CS6: a manual backup that throws refreshes the scan too', async () => {
+    const t = setup();
+    t.engine.backupFolder.mockRejectedValue(new EngineError('not_linked'));
+    await expect(t.call('backupFolder', 7)).rejects.toBeDefined();
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+  });
+
+  test('CS6: the refresh after a run does not wait for the scan and survives its rejection', async () => {
+    const t = setup();
+    t.changeScan.refresh.mockImplementation(() => new Promise(() => {}));
+    await expect(t.call('backupFolder', 7)).resolves.toMatchObject({ state: 'done' });
+    t.changeScan.refresh.mockImplementation(() => Promise.reject(new Error('scan failed')));
+    await expect(t.call('backupFolder', 7)).resolves.toMatchObject({ state: 'done' });
+    await delay(5);
+    expect(t.changeScan.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  // LOGIC-6: the same id rule as the other handlers.
+  test.each([['7', 7], [7, 7], ['12', 12]])('CS3: changes:refresh with %j scans folder %j', async (arg, id) => {
+    const t = setup();
+    await expect(t.invoke('changesRefresh', arg)).resolves.toMatchObject({ ok: true });
+    expect(t.changeScan.refresh).toHaveBeenCalledTimes(1);
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(id);
+    expect(t.changeScan.refreshAll).not.toHaveBeenCalled();
+  });
+
+  // LOGIC-5: null may reuse a result younger than 20 s; a folder id always rescans.
+  test('CS2: changes:refresh with null passes a 20 second maximum age', async () => {
+    const t = setup();
+    await t.call('changesRefresh', null);
+    expect(t.changeScan.refreshAll).toHaveBeenCalledWith({ maxAgeMs: 20000 });
+  });
+
+  test('CS2: changes:refresh with a folder id asks for no age limit', async () => {
+    const t = setup();
+    await t.call('changesRefresh', 7);
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+    expect(t.changeScan.refresh.mock.calls[0]).toHaveLength(1);
+  });
+
+  // LOGIC-2: every action that changes what the server holds ends with a scan of that folder.
+  const ACTIONS = [
+    ['backupFile', [7, 'a'], (t) => t.engine.backupFile],
+    ['setSkipFile', [7, 'a', true], (t) => t.appState.setSkipped],
+    ['moveToCloudOnly', [7, 'a'], (t) => t.engine.moveToCloudOnly],
+    ['restoreVersion', [{ folderId: 7, path: 'a', versionId: 3 }], (t) => t.engine.restore],
+    ['backupFolder', [7], (t) => t.engine.backupFolder],
+  ];
+
+  test.each(ACTIONS)('CS7: %s refreshes the scan of that folder after it succeeds', async (name, args) => {
+    const t = setup();
+    await t.call(name, ...args);
+    expect(t.changeScan.refresh).toHaveBeenCalledTimes(1);
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+    expect(t.changeScan.refreshAll).not.toHaveBeenCalled();
+  });
+
+  test.each(ACTIONS)('CS7: %s refreshes the scan of that folder after it fails, and still throws', async (name, args, fn) => {
+    const t = setup();
+    fn(t).mockImplementation(() => { throw new EngineError('not_linked'); });
+    await expect(t.call(name, ...args)).rejects.toBeDefined();
+    expect(t.changeScan.refresh).toHaveBeenCalledTimes(1);
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+  });
+
+  test.each(ACTIONS)('CS7: %s starts the scan only after the action has ended', async (name, args, fn) => {
+    const t = setup();
+    let finish;
+    fn(t).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = t.call(name, ...args);
+    await delay(5);
+    expect(t.changeScan.refresh).not.toHaveBeenCalled();
+    finish({});
+    await pending;
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+  });
+
+  test.each(ACTIONS)('CS7: %s does not wait for the scan and survives its failure', async (name, args) => {
+    const t = setup();
+    t.changeScan.refresh.mockImplementation(() => new Promise(() => {}));
+    await t.call(name, ...args);
+    t.changeScan.refresh.mockImplementation(() => Promise.reject(new Error('scan failed')));
+    await t.call(name, ...args);
+    t.changeScan.refresh.mockImplementation(() => { throw new Error('scan threw'); });
+    await t.call(name, ...args);
+    await delay(5);
+    expect(t.changeScan.refresh).toHaveBeenCalledTimes(3);
+  });
+
+  test.each(ACTIONS.slice(0, 3))('CS7: %s with a numeric string id refreshes the number', async (name, args) => {
+    const t = setup();
+    await t.call(name, '7', ...args.slice(1));
+    expect(t.changeScan.refresh).toHaveBeenCalledWith(7);
+  });
+
+  test.each([
+    ['backupFile', [{ evil: 1 }, 'a']],
+    ['moveToCloudOnly', [null, 'a']],
+    ['setSkipFile', [-3, 'a', true]],
+  ])('CS7: %s with an invalid id refreshes nothing', async (name, args) => {
+    const t = setup();
+    await t.call(name, ...args).catch(() => {});
+    expect(t.changeScan.refresh).not.toHaveBeenCalled();
+  });
+
+  describe('download of the missing files', () => {
+    const withDownloader = (start) => {
+      const deps = makeDeps();
+      const downloader = {
+        start: jest.fn(start), cancel: jest.fn(), forget: jest.fn(), state: jest.fn(() => null),
+      };
+      const handlers = createHandlers({ ...deps, downloader });
+      return { deps, downloader, handlers };
+    };
+
+    test('CS7: downloadAll refreshes the scan of that folder after it succeeds', async () => {
+      const { deps, handlers } = withDownloader(async () => ({ started: true }));
+      await handlers[CHANNELS.downloadAll](7, '');
+      expect(deps.changeScan.refresh).toHaveBeenCalledTimes(1);
+      expect(deps.changeScan.refresh).toHaveBeenCalledWith(7);
+    });
+
+    test('CS7: downloadAll refreshes after it fails and still throws', async () => {
+      const { deps, handlers } = withDownloader(async () => { throw new EngineError('not_linked'); });
+      await expect(handlers[CHANNELS.downloadAll](7, '')).rejects.toBeDefined();
+      expect(deps.changeScan.refresh).toHaveBeenCalledWith(7);
+    });
+
+    test('CS7: downloadAll refreshes only once the download call has ended', async () => {
+      let finish;
+      const { deps, handlers } = withDownloader(() => new Promise((resolve) => { finish = resolve; }));
+      const pending = handlers[CHANNELS.downloadAll](7, '');
+      await delay(5);
+      expect(deps.changeScan.refresh).not.toHaveBeenCalled();
+      finish({ started: true });
+      await pending;
+      expect(deps.changeScan.refresh).toHaveBeenCalledWith(7);
+    });
   });
 });

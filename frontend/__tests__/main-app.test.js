@@ -7,6 +7,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
 const { startApp, isSamePage } = require('../src/main/app');
+const { BackupEngine } = require('../src/main/engine');
 const { CHANNELS } = require('../src/main/ipc');
 const { makeTmp, cleanupTmp, delay, deferred, waitFor, listTree, sha256 } = require('./helpers/tmp');
 const { fakeNet } = require('./helpers/fake-net');
@@ -1364,5 +1365,212 @@ describe('download of a whole folder', () => {
     t.release(1);
     await waitFor(() => fs.existsSync(path.join(t.root, 'd', 'b')));
     expect(fs.readFileSync(path.join(t.root, 'd', 'b'), 'utf8')).toBe(FILES['d/b']);
+  });
+});
+
+describe('the change scan in the main process', () => {
+  const doneSnapshot = (enabled) => ({
+    started: true, held: false, enabled, running: [], queued: [], linked: [7],
+    states: { 7: { folderId: 7, state: 'done', at: 1 } },
+  });
+  const realCount = BackupEngine.prototype.countChanges;
+  let answer;
+
+  beforeEach(() => {
+    answer = { ok: true, changed: 2, outdated: 2, fresh: 0 };
+    // A fake scan: no disk, no server. The real method is put back after each test.
+    BackupEngine.prototype.countChanges = jest.fn(async () => answer);
+  });
+
+  afterEach(() => {
+    if (realCount) BackupEngine.prototype.countChanges = realCount;
+    else delete BackupEngine.prototype.countChanges;
+  });
+
+  async function appWithFolder(enabled = true) {
+    const fake = await boot({
+      config: config({ folders: { 7: { localPath: '/root/Documents' } }, autoBackup: enabled }),
+      token: 'tok-1',
+    }, { keepAlive: true });
+    const scheduler = lastScheduler();
+    // No automatic run takes part; the snapshot is the one a finished folder has.
+    scheduler.stop();
+    scheduler.snapshot = () => doneSnapshot(enabled);
+    return fake;
+  }
+
+  test('CA1: a window focus scans, and the tooltip then says how many files are to back up', async () => {
+    const fake = await appWithFolder(true);
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === '2 files to back up');
+    expect(BackupEngine.prototype.countChanges).toHaveBeenCalledWith(7);
+    expect(fake.started.trayTooltip()).toBe('2 files to back up');
+  });
+
+  test('CA1: with automatic backup off the tooltip says both', async () => {
+    const fake = await appWithFolder(false);
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === 'Automatic backup is off \u00b7 2 files to back up');
+  });
+
+  test('CA1: one file says 1 file to back up', async () => {
+    const fake = await appWithFolder(true);
+    answer = { ok: true, changed: 1, outdated: 1, fresh: 0 };
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === '1 file to back up');
+  });
+
+  test('CA1: a clean scan gives the up-to-date tooltip, a failed one the app name', async () => {
+    const fake = await appWithFolder(true);
+    answer = { ok: true, changed: 0, outdated: 0, fresh: 3 };
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === 'All folders up to date');
+    answer = { ok: false, changed: 0, outdated: 0, fresh: 0, code: 'server_unavailable' };
+    await fake.invoke('changesRefresh', 7);
+    await waitFor(() => fake.trays[0].tooltip === 'Cloud Backup');
+  });
+
+  test('CA1: without any scan the tooltip never says all folders are up to date', async () => {
+    const fake = await appWithFolder(true);
+    // The record says done, but no scan has an answer yet.
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'done', at: 1 });
+    expect(fake.started.trayTooltip()).toBe('Cloud Backup');
+  });
+
+  test('CA2: a second focus inside 20 seconds does not scan again', async () => {
+    const fake = await appWithFolder(true);
+    fake.windows[0].emit('focus');
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1);
+    await delay(30);
+    fake.windows[0].emit('focus');
+    await delay(50);
+    expect(BackupEngine.prototype.countChanges).toHaveBeenCalledTimes(1);
+  });
+
+  test('CA2: a window opened later from the tray scans on focus too', async () => {
+    const fake = await appWithFolder(true);
+    fake.closeWindow(fake.windows[0]);
+    fake.started.trayOpen();
+    expect(fake.windows).toHaveLength(2);
+    fake.windows[1].emit('focus');
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1);
+  });
+
+  test('CA3: the result reaches the window as a folder-changes event with counts only', async () => {
+    const fake = await appWithFolder(true);
+    fake.windows[0].emit('focus');
+    await waitFor(() => sent(fake.windows[0]).some(([channel]) => channel === 'folder-changes'));
+    const [, payload] = sent(fake.windows[0]).find(([channel]) => channel === 'folder-changes');
+    expect(payload).toEqual({ folderId: 7, ok: true, changed: 2, at: expect.any(Number) });
+  });
+
+  test('CA4: changes:get returns the results and changes:refresh scans one folder', async () => {
+    const fake = await appWithFolder(true);
+    await expect(fake.invoke('changesGet')).resolves.toStrictEqual({ ok: true, data: {} });
+    await expect(fake.invoke('changesRefresh', 7)).resolves.toMatchObject({ ok: true });
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1);
+    let got;
+    for (let i = 0; i < 200; i += 1) {
+      got = await fake.invoke('changesGet');
+      if (got.data && got.data[7]) break;
+      await delay(5);
+    }
+    expect(got).toMatchObject({ ok: true, data: { 7: { ok: true, changed: 2 } } });
+  });
+
+  test('CA4: changes:refresh takes a numeric string as the folder id', async () => {
+    const fake = await appWithFolder(true);
+    await expect(fake.invoke('changesRefresh', '7')).resolves.toMatchObject({ ok: true });
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1);
+    expect(BackupEngine.prototype.countChanges).toHaveBeenCalledWith(7);
+  });
+
+  test('CA4: changes:refresh refuses a folder id that is not an integer', async () => {
+    const fake = await appWithFolder(true);
+    await expect(fake.invoke('changesRefresh', '7x')).resolves.toMatchObject({ ok: false });
+    await expect(fake.invoke('changesRefresh', 1.5)).resolves.toMatchObject({ ok: false });
+    await delay(30);
+    expect(BackupEngine.prototype.countChanges).not.toHaveBeenCalled();
+  });
+
+  test('CA5: sign-out clears the results and the tooltip stops saying out of date', async () => {
+    const fake = await appWithFolder(true);
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === '2 files to back up');
+    await expect(fake.invoke('signOut')).resolves.toMatchObject({ ok: true });
+    await expect(fake.invoke('changesGet')).resolves.toStrictEqual({ ok: true, data: {} });
+    expect(fake.started.trayTooltip()).not.toMatch(/to back up/);
+    expect(fake.trays[0].tooltip).not.toMatch(/to back up/);
+  });
+
+  // SEC-1: a 401 clears the scan, and the tray shows it at once.
+  test('CA5: an expired sign-in clears the results and the tray tooltip', async () => {
+    const fake = await appWithFolder(true);
+    fake.windows[0].emit('focus');
+    await waitFor(() => fake.trays[0].tooltip === '2 files to back up');
+    fake.netAnswer = async () => new Response('{"error":"authentication required"}', { status: 401 });
+    await fake.invoke('apiRequest', { method: 'GET', path: '/backup/api/folders' });
+    expect(sent(fake.windows[0]).some(([channel]) => channel === 'auth-expired')).toBe(true);
+    await expect(fake.invoke('changesGet')).resolves.toMatchObject({ data: {} });
+    expect(fake.trays[0].tooltip).toBe('Cloud Backup');
+    expect(fake.started.trayTooltip()).toBe('Cloud Backup');
+  });
+
+  // LOGIC-1: the scan skips a folder that the engine queue holds, and does not stall behind it.
+  test('CA8: a folder the engine holds is not scanned, the others are', async () => {
+    const fake = await appWithFolder(true);
+    const snapshot = { ...doneSnapshot(true), linked: [7, 8], states: {} };
+    lastScheduler().snapshot = () => snapshot;
+    const spy = jest.spyOn(BackupEngine.prototype, 'isBusy').mockImplementation((id) => id === 7);
+    try {
+      fake.windows[0].emit('focus');
+      await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length >= 1);
+      await delay(40);
+      expect(BackupEngine.prototype.countChanges.mock.calls.map((c) => c[0])).toEqual([8]);
+      spy.mockImplementation(() => false);
+      await fake.invoke('changesRefresh', 7);
+      await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.some((c) => c[0] === 7));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('CA8: a folder the engine holds is not scanned even with the scheduler idle', async () => {
+    const fake = await appWithFolder(false);
+    const spy = jest.spyOn(BackupEngine.prototype, 'isBusy').mockReturnValue(true);
+    try {
+      fake.windows[0].emit('focus');
+      await fake.invoke('changesRefresh', 7);
+      await delay(60);
+      expect(BackupEngine.prototype.countChanges).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('CA8: a folder the scheduler runs is not scanned', async () => {
+    const fake = await appWithFolder(true);
+    lastScheduler().snapshot = () => ({ ...doneSnapshot(true), running: [7] });
+    fake.windows[0].emit('focus');
+    await delay(60);
+    expect(BackupEngine.prototype.countChanges).not.toHaveBeenCalled();
+  });
+
+  test('CA6: a scheduler record that ends a run rescans the folder', async () => {
+    const fake = await appWithFolder(true);
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'done', at: 5 });
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1);
+    answer = { ok: true, changed: 0, outdated: 0, fresh: 1 };
+    lastSchedulerDeps().opts.onState({ folderId: 7, state: 'error', at: 6 });
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 2);
+    expect(fake.windows).toHaveLength(1);
+  });
+
+  test('CA7: a watcher event on the folder scans it with automatic backup off, 2 seconds later', async () => {
+    const fake = await appWithFolder(false);
+    lastSchedulerDeps().onFolderChange(7);
+    expect(BackupEngine.prototype.countChanges).not.toHaveBeenCalled();
+    await waitFor(() => BackupEngine.prototype.countChanges.mock.calls.length === 1, 4000);
+    await waitFor(() => fake.trays[0].tooltip === 'Automatic backup is off \u00b7 2 files to back up');
   });
 });

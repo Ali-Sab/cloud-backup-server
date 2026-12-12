@@ -3865,3 +3865,312 @@ describe('downloadMissing', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// countChanges: the cheap scan behind the folder card
+// ---------------------------------------------------------------------------
+
+describe('countChanges', () => {
+  const indexText = (h) => (fs.existsSync(h.indexPath()) ? fs.readFileSync(h.indexPath(), 'utf8') : null);
+
+  test('C1: 50 files that are fresh in the index and on the server give 0 and no hash', async () => {
+    const files = {};
+    for (let i = 0; i < 50; i += 1) files['f' + i + '.txt'] = 'content ' + i;
+    const h = harnessWith(files);
+    for (const [rel, content] of Object.entries(files)) h.server.addVersion(rel, content);
+    await h.engine.localStatus(ID);
+    h.hashFile.mockClear();
+    h.server.calls.length = 0;
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 0, outdated: 0, fresh: 50 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(h.server.of('files').length).toBeGreaterThanOrEqual(1);
+    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs')).toEqual([]);
+  });
+
+  test('C2: an edited file with a different size is outdated, with no hash and the index untouched', async () => {
+    const h = harnessWith({ 'a.txt': 'v1', 'b.txt': 'same' });
+    h.server.addVersion('a.txt', 'v1');
+    h.server.addVersion('b.txt', 'same');
+    await h.engine.localStatus(ID);
+    write(h.root, 'a.txt', 'a much longer second version');
+    const before = indexText(h);
+    h.hashFile.mockClear();
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1, fresh: 1 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(indexText(h)).toBe(before);
+  });
+
+  test('C2: an index that already holds the edited hash does not hide the change', async () => {
+    // localStatus writes the hash of an edited file into the index, so the index is not "backed up".
+    const h = harnessWith({ 'a.txt': 'aaaa' });
+    h.server.addVersion('a.txt', 'aaaa');
+    write(h.root, 'a.txt', 'bbbb');
+    setMtime(path.join(h.root, 'a.txt'), MTIME + 5000);
+    await h.engine.localStatus(ID);
+    expect(h.readIndex().entries['a.txt'].sha256).toBe(sha256('bbbb'));
+    h.hashFile.mockClear();
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('C3: a new file is counted with no hash and no index entry', async () => {
+    const h = harnessWith({ 'old.txt': 'o' });
+    h.server.addVersion('old.txt', 'o');
+    await h.engine.localStatus(ID);
+    write(h.root, 'sub/new.txt', 'brand new');
+    const before = indexText(h);
+    h.hashFile.mockClear();
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 0, fresh: 1 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(indexText(h)).toBe(before);
+  });
+
+  test('C4: a new mtime with the same size and content hashes once and counts 0', async () => {
+    const h = harnessWith({ 'a.txt': 'same bytes' });
+    h.server.addVersion('a.txt', 'same bytes');
+    setMtime(path.join(h.root, 'a.txt'), MTIME + 9000);
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 0, outdated: 0, fresh: 1 });
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+    // The hash is saved, so the next scan only compares stats.
+    expect(h.indexKeys()).toEqual(['a.txt']);
+    h.hashFile.mockClear();
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: true, changed: 0 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('C4: same size but different content is outdated after one hash', async () => {
+    const h = harnessWith({ 'a.txt': 'bbbb' });
+    h.server.addVersion('a.txt', 'aaaa');
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1 });
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+  });
+
+  test('C5: a skipped path is not counted and not hashed', async () => {
+    const h = harnessWith({ 'skip.txt': 'local', 'keep.txt': 'k' });
+    h.config.folders[ID] = { localPath: h.root, skipped: ['skip.txt'] };
+    h.server.addVersion('keep.txt', 'k');
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result.ok).toBe(true);
+    expect(result.changed).toBe(0);
+    expect(h.hashedPaths()).not.toContain('skip.txt');
+  });
+
+  test('C5: a new directory is not a changed file', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    h.server.addVersion('a.txt', 'a');
+    fs.mkdirSync(path.join(h.root, 'emptydir'));
+
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: true, changed: 0 });
+  });
+
+  test('C6: an unavailable root gives ok:false with no server call', async () => {
+    const h = makeHarness();
+    fs.rmdirSync(h.root);
+    const result = await h.engine.countChanges(ID);
+    expect(result.ok).toBe(false);
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('C6: an incomplete scan gives ok:false', async () => {
+    const h = harnessWith({ 'a.txt': 'aaaa', 'b.txt': 'b' });
+    h.server.addVersion('a.txt', 'aaaa');
+    h.hashFile.mockImplementation(async () => { throw fsError('EIO'); });
+    const result = await h.engine.countChanges(ID);
+    expect(result.ok).toBe(false);
+  });
+
+  test('C6: a server error gives ok:false with its code', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    h.server.on('files', throwTransport('network'));
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: false, code: 'server_unavailable' });
+  });
+
+  test('C6: a 401 gives ok:false with signed_out', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    h.server.on('files', unauthorized);
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: false, code: 'signed_out' });
+  });
+
+  test('C6: an unlinked folder gives ok:false with not_linked', async () => {
+    const h = makeHarness();
+    h.config.folders = {};
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: false, code: 'not_linked' });
+    expect(h.server.calls).toEqual([]);
+  });
+
+  test('C7: countChanges queues behind a running backup of the same folder', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    const gate = deferred();
+    h.server.on('upload', async (call, next) => { await gate.promise; return next(); });
+    const run = h.engine.backupFolder(ID);
+    await waitFor(() => h.server.of('upload').length > 0);
+    let settled = false;
+    const counted = h.engine.countChanges(ID).then((r) => { settled = true; return r; });
+    await delay(30);
+    expect(settled).toBe(false);
+    gate.resolve();
+    await run;
+    await expect(counted).resolves.toMatchObject({ ok: true, changed: 0 });
+  });
+
+  test('C8: localStatus still hashes a new file and saves it in the index', async () => {
+    const h = harnessWith({ 'new.txt': 'n' });
+    const result = await h.engine.localStatus(ID);
+    expect(result.statuses['new.txt']).toBe('new');
+    expect(h.hashedPaths()).toEqual(['new.txt']);
+    expect(h.indexKeys()).toEqual(['new.txt']);
+  });
+
+  test('C8: localStatus still hashes an edited file of another size', async () => {
+    const h = harnessWith({ 'a.txt': 'v1' });
+    h.server.addVersion('a.txt', 'v1');
+    await h.engine.localStatus(ID);
+    write(h.root, 'a.txt', 'a much longer second version');
+    h.hashFile.mockClear();
+    const result = await h.engine.localStatus(ID);
+    expect(result.statuses['a.txt']).toBe('outdated');
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+    expect(h.readIndex().entries['a.txt'].sha256).toBe(sha256('a much longer second version'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The hash cap of the cheap scan, and engine.isBusy
+// ---------------------------------------------------------------------------
+
+describe('countChanges hash cap', () => {
+  // Every file has the server's size but a new mtime, so each one needs a hash to be told apart.
+  function manyStale(n) {
+    const files = {};
+    for (let i = 0; i < n; i += 1) files['f' + String(i).padStart(4, '0') + '.txt'] = 'same ' + String(i).padStart(4, '0');
+    const h = harnessWith(files);
+    for (const [rel, content] of Object.entries(files)) {
+      h.server.addVersion(rel, content);
+      setMtime(path.join(h.root, rel), MTIME + 9000);
+    }
+    return h;
+  }
+
+  test('H1: exactly 200 files that need a hash are all counted', async () => {
+    const h = manyStale(200);
+    const result = await h.engine.countChanges(ID);
+    expect(result).toMatchObject({ ok: true, changed: 0, fresh: 200 });
+    expect(h.hashedPaths()).toHaveLength(200);
+  });
+
+  test('H1: 201 files that need a hash give ok:false, never a clean count', async () => {
+    const h = manyStale(201);
+    const result = await h.engine.countChanges(ID);
+    expect(result.ok).toBe(false);
+    expect(result.changed).toBe(0);
+    expect(h.hashedPaths().length).toBeLessThanOrEqual(200);
+  });
+
+  test('H1: a capped scan keeps its hashes, so the next scan finishes', async () => {
+    const h = manyStale(201);
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: false });
+    h.hashFile.mockClear();
+    const second = await h.engine.countChanges(ID);
+    expect(second).toMatchObject({ ok: true, changed: 0, fresh: 201 });
+    expect(h.hashedPaths().length).toBeLessThanOrEqual(1);
+  });
+
+  test('H1: files that need no hash do not count towards the cap', async () => {
+    const files = {};
+    for (let i = 0; i < 300; i += 1) files['n' + String(i).padStart(4, '0') + '.txt'] = 'x';
+    const h = harnessWith(files);
+    // 300 new files: no server row, so no hash is needed for any of them.
+    const result = await h.engine.countChanges(ID);
+    expect(result).toMatchObject({ ok: true, changed: 300 });
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('H1: localStatus has no cap', async () => {
+    const h = manyStale(201);
+    const result = await h.engine.localStatus(ID);
+    expect(result.complete).toBe(true);
+    expect(h.hashedPaths()).toHaveLength(201);
+  });
+});
+
+describe('isBusy', () => {
+  test('B1: an idle folder is not busy', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    expect(h.engine.isBusy(ID)).toBe(false);
+  });
+
+  test.each([[null], [undefined], ['x'], [0], [-1], [1.5], [{}], [[]], [NaN]])(
+    'B1: %p is not busy and does not throw', (value) => {
+      const h = harnessWith({ 'a.txt': 'a' });
+      expect(h.engine.isBusy(value)).toBe(false);
+    });
+
+  test('B2: a running backup makes the folder busy until it ends', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    const gate = deferred();
+    h.server.on('upload', async (call, next) => { await gate.promise; return next(); });
+    const run = h.engine.backupFolder(ID);
+    await waitFor(() => h.server.of('upload').length > 0);
+    expect(h.engine.isBusy(ID)).toBe(true);
+    expect(h.engine.isBusy(String(ID))).toBe(true);
+    expect(h.engine.isBusy(ID + 1)).toBe(false);
+    gate.resolve();
+    await run;
+    await waitFor(() => !h.engine.isBusy(ID));
+    expect(h.engine.isBusy(ID)).toBe(false);
+  });
+
+  test('B2: a single-file backup makes the folder busy', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    const gate = deferred();
+    h.server.on('upload', async (call, next) => { await gate.promise; return next(); });
+    const run = h.engine.backupFile(ID, 'a.txt');
+    await waitFor(() => h.server.of('upload').length > 0);
+    expect(h.engine.isBusy(ID)).toBe(true);
+    gate.resolve();
+    await run;
+    await waitFor(() => !h.engine.isBusy(ID));
+    expect(h.engine.isBusy(ID)).toBe(false);
+  });
+
+  // The post-action scan starts in the continuation of the awaited call. If the folder still reads
+  // busy there, that scan is skipped and the card stays out of date until the next timer.
+  test.each([
+    ['backupFolder', (h) => h.engine.backupFolder(ID)],
+    ['backupFile', (h) => h.engine.backupFile(ID, 'a.txt')],
+    ['localStatus', (h) => h.engine.localStatus(ID)],
+    ['countChanges', (h) => h.engine.countChanges(ID)],
+  ])('B3: the folder is not busy when the awaited %s call returns', async (_name, call) => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    await call(h);
+    expect(h.engine.isBusy(ID)).toBe(false);
+  });
+
+  test('B2: a failed run does not leave the folder busy', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    h.server.on('upload', throwTransport('network'));
+    await h.engine.backupFolder(ID).catch(() => {});
+    await waitFor(() => !h.engine.isBusy(ID));
+    expect(h.engine.isBusy(ID)).toBe(false);
+  });
+});

@@ -730,6 +730,27 @@ describe('scenario injection', () => {
     expect(flipped.body.toString()).not.toBe('one');
   });
 
+  test('a list-files rule fails the paginated file list and no other route', async () => {
+    await scenarioUpload('listed.txt', 'body');
+    writeScenario([{
+      match: { route: 'list-files' },
+      count: 2,
+      action: { type: 'respond', status: 500, error: 'list down' },
+    }]);
+    const list = () => fetch(scenarioUrl('folders/' + scenarioFolder.id + '/files'), {
+      headers: { authorization: 'Bearer ' + TOKEN },
+    });
+    const first = await list();
+    expect(first.status).toBe(500);
+    expect(await first.json()).toEqual({ error: 'list down' });
+    // Other reads still work while the rule is armed.
+    expect((await scenarioGetFile('listed.txt')).status).toBe(200);
+    expect((await list()).status).toBe(500);
+    const after = await list();
+    expect(after.status).toBe(200);
+    expect((await after.json()).files.map((f) => f.path)).toEqual(['listed.txt']);
+  });
+
   test('a rule is consumed after its count', async () => {
     writeScenario([{
       match: { route: 'put-file-content', path: 'once.txt' },

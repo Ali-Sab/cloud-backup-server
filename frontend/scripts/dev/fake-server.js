@@ -61,6 +61,10 @@ function scenarioInfo(req, url) {
   if (p === 'folders' && req.method === 'GET') {
     return { route: 'get-folders', path: '', version_id: null };
   }
+  // The paginated file list of one folder: what the card scan reads.
+  if (/^folders\/(\d+)\/files$/.test(p) && req.method === 'GET') {
+    return { route: 'list-files', path: '', version_id: null };
+  }
   return null;
 }
 

@@ -9,6 +9,7 @@
 const { EngineError, TransportError, AppError } = require('./errors');
 const { SignInError } = require('./signin');
 const { isPlainObject } = require('./file-util');
+const { toId } = require('./engine-common');
 
 const CHANNELS = Object.freeze({
   getAppState: 'app:get-state',
@@ -38,6 +39,8 @@ const CHANNELS = Object.freeze({
   downloadAll: 'download:start',
   cancelDownload: 'download:cancel',
   getDownload: 'download:state',
+  changesGet: 'changes:get',
+  changesRefresh: 'changes:refresh',
 });
 
 const EVENTS = Object.freeze({
@@ -46,6 +49,7 @@ const EVENTS = Object.freeze({
   DIRECTORY_CHANGED: 'directory-changed',
   BACKUP_SCHEDULER_STATE: 'backup-scheduler-state',
   DOWNLOAD_PROGRESS: 'download-progress',
+  FOLDER_CHANGES: 'folder-changes',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -130,10 +134,38 @@ const NO_DOWNLOADER = Object.freeze({
   state: () => null,
 });
 
+const NO_CHANGE_SCAN = Object.freeze({
+  refresh() {},
+  refreshAll() {},
+  reset() {},
+  snapshot: () => ({}),
+});
+
+/** Starts a scan of one folder without waiting for it; its failure is ignored. */
+function refreshChanges(changeScan, folderId) {
+  if (folderId === null) return;
+  try {
+    const pending = changeScan.refresh(folderId);
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch (err) {
+    // Ignored: the card only loses its count.
+  }
+}
+
+function refreshAllChanges(changeScan, maxAgeMs) {
+  try {
+    const pending = changeScan.refreshAll({ maxAgeMs });
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch (err) {
+    // Ignored: the card only loses its count.
+  }
+}
+
 /** Returns {[channel]: async (...args) => data}. */
 function createHandlers({
   appState, localFiles, engine, scheduler, transport, dialog, getWindow, media,
   loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
+  changeScan = NO_CHANGE_SCAN,
 }) {
   return {
     [CHANNELS.getAppState]: async () => ({
@@ -147,6 +179,7 @@ function createHandlers({
       if (result.changed) {
         downloader.cancel();
         downloader.forget({ keepRunning: true });
+        changeScan.reset();
         scheduler.stop();
         await media.releaseAll();
       }
@@ -157,6 +190,7 @@ function createHandlers({
       const result = await appState.signIn();
       // The new account must not see the file names of an earlier download.
       downloader.forget();
+      changeScan.reset();
       scheduler.start();
       return result;
     },
@@ -175,6 +209,7 @@ function createHandlers({
         await appState.signOut();
       } finally {
         downloader.forget();
+        changeScan.reset();
         // The renderer can open a new address during the wait for the server.
         await media.releaseAll();
       }
@@ -208,8 +243,13 @@ function createHandlers({
 
     [CHANNELS.getFolderLinks]: async () => ({ links: appState.getFolderLinks() }),
 
-    [CHANNELS.setSkipFile]: async (folderId, relPath, skipped) =>
-      appState.setSkipped(folderId, relPath, skipped),
+    [CHANNELS.setSkipFile]: async (folderId, relPath, skipped) => {
+      try {
+        return await appState.setSkipped(folderId, relPath, skipped);
+      } finally {
+        refreshChanges(changeScan, toId(folderId));
+      }
+    },
 
     [CHANNELS.readDirectory]: async (folderId) => localFiles.readDirectory(folderId),
 
@@ -230,19 +270,37 @@ function createHandlers({
         summary = await engine.backupFolder(folderId);
       } catch (err) {
         done({ state: err && err.code });
+        refreshChanges(changeScan, toId(folderId));
         throw err;
       }
       done(summary);
+      refreshChanges(changeScan, toId(folderId));
       return summary;
     },
 
-    [CHANNELS.backupFile]: async (folderId, relPath) => engine.backupFile(folderId, relPath),
+    [CHANNELS.backupFile]: async (folderId, relPath) => {
+      try {
+        return await engine.backupFile(folderId, relPath);
+      } finally {
+        refreshChanges(changeScan, toId(folderId));
+      }
+    },
 
-    [CHANNELS.moveToCloudOnly]: async (folderId, relPath) => engine.moveToCloudOnly(folderId, relPath),
+    [CHANNELS.moveToCloudOnly]: async (folderId, relPath) => {
+      try {
+        return await engine.moveToCloudOnly(folderId, relPath);
+      } finally {
+        refreshChanges(changeScan, toId(folderId));
+      }
+    },
 
     [CHANNELS.restoreVersion]: async (arg) => {
       const { folderId, path, versionId } = plainArgument(arg);
-      return engine.restore({ folderId, path, versionId });
+      try {
+        return await engine.restore({ folderId, path, versionId });
+      } finally {
+        refreshChanges(changeScan, toId(folderId));
+      }
     },
 
     [CHANNELS.localStatus]: async (folderId) => {
@@ -287,7 +345,13 @@ function createHandlers({
 
     [CHANNELS.getSchedulerState]: async () => scheduler.snapshot(),
 
-    [CHANNELS.downloadAll]: async (folderId, prefix) => downloader.start(folderId, prefix),
+    [CHANNELS.downloadAll]: async (folderId, prefix) => {
+      try {
+        return await downloader.start(folderId, prefix);
+      } finally {
+        refreshChanges(changeScan, toId(folderId));
+      }
+    },
 
     [CHANNELS.cancelDownload]: async () => {
       downloader.cancel();
@@ -295,6 +359,20 @@ function createHandlers({
     },
 
     [CHANNELS.getDownload]: async () => downloader.state(),
+
+    [CHANNELS.changesGet]: async () => changeScan.snapshot(),
+
+    // null scans every folder; the scan runs in the background.
+    [CHANNELS.changesRefresh]: async (folderId) => {
+      if (folderId === null) {
+        refreshAllChanges(changeScan, 20000);
+        return {};
+      }
+      const id = toId(folderId);
+      if (id === null) throw invalidArgument();
+      refreshChanges(changeScan, id);
+      return {};
+    },
   };
 }
 

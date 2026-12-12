@@ -5,7 +5,7 @@
  * through a concurrency gate, independent of which folder the renderer shows.
  *
  * deps: { getConfig, getToken, backupFolder, send, fs = require('fs'),
- *         now = () => Date.now(), opts = {} }
+ *         now = () => Date.now(), onFolderChange = () => {}, opts = {} }
  * opts overrides the timings in DEFAULTS and may hold `onState`.
  */
 
@@ -27,7 +27,7 @@ const UNAVAILABLE_RETRY_MS = 300000;
 function createScheduler(deps) {
   const {
     getConfig, getToken, backupFolder, send = () => {}, cancelAll = () => {},
-    fs = require('fs'), now = () => Date.now(), opts = {},
+    fs = require('fs'), now = () => Date.now(), opts = {}, onFolderChange = () => {},
   } = deps;
   const settings = {
     ...DEFAULTS,
@@ -187,6 +187,12 @@ function createScheduler(deps) {
       send(DIRECTORY_CHANGED, { folderId: id });
     } catch (err) {
       // Ignored: the renderer may be gone.
+    }
+    // Before the checks below: the change scan also runs with automatic backup off.
+    try {
+      onFolderChange(id);
+    } catch (err) {
+      // Ignored: a failing hook must not stop the backup.
     }
     if (!started || held || !enabled || !isLinked(id)) return;
     // A new change wins over a pending backoff.

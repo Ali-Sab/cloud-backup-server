@@ -23,6 +23,7 @@ const { createTray } = require('./tray-icon');
 const { createFailureNotifier } = require('./failure-notifier');
 const { createLoginItem } = require('./login-item');
 const { createDownloader } = require('./download-all');
+const { createChangeScan } = require('./change-scan');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 
 const PERMITTED = 'clipboard-sanitized-write';
@@ -141,6 +142,7 @@ async function startApp(electron, {
     onAuthExpired: () => {
       send(EVENTS.AUTH_EXPIRED);
       downloader.cancel();
+      changeScanForIpc.reset();
       scheduler.stop();
       media.releaseAll();
     },
@@ -183,11 +185,15 @@ async function startApp(electron, {
     backupFolder: (folderId) => engine.backupFolder(folderId),
     cancelAll: () => engine.cancelAll(),
     send,
+    onFolderChange: (id) => changeScan.noteChange(id),
     opts: {
       ...schedulerOpts,
       onState: (record) => {
         trayStatus.update();
         notifier.onRecord(record);
+        // A run just ended: count what is still not backed up.
+        if (record && (record.state === 'done' || record.state === 'error')
+          && Number.isInteger(record.folderId)) changeScan.refresh(record.folderId);
       },
     },
   });
@@ -203,10 +209,43 @@ async function startApp(electron, {
     return seg || ('folder ' + id);
   }
   const trayStatus = createTrayStatus({
-    getSnapshot: () => scheduler.snapshot(),
+    getSnapshot: () => ({ ...scheduler.snapshot(), changes: changeScan.snapshot() }),
     nameOf: folderDisplayName,
     applyTooltip: (text) => { if (tray) tray.setToolTip(text); },
   });
+  // Counts files that differ from the server, also with the window closed.
+  const changeScan = createChangeScan({
+    engine,
+    // A stopped scheduler means signed out: nothing is scanned then.
+    getLinked: () => {
+      const snap = scheduler.snapshot();
+      return snap.started ? snap.linked : [];
+    },
+    getRoot: (id) => {
+      const link = ((appState.getConfig() || {}).folders || {})[String(id)];
+      return link && typeof link.localPath === 'string' ? link.localPath : null;
+    },
+    isBusy: (id) => {
+      const snap = scheduler.snapshot();
+      // The engine queue also holds file actions and manual runs.
+      if (engine.isBusy(id)) return true;
+      // With automatic backup off the queue only parks folders, so it is not a run.
+      return snap.running.includes(id)
+        || (snap.enabled && !snap.held && snap.queued.includes(id));
+    },
+    send: (channel, payload) => send(channel, payload),
+    onResult: () => trayStatus.update(),
+  });
+  // The tooltip must forget the old counts when the account changes.
+  const changeScanForIpc = {
+    refresh: (id) => changeScan.refresh(id),
+    refreshAll: (opts) => changeScan.refreshAll(opts),
+    snapshot: () => changeScan.snapshot(),
+    reset: () => {
+      changeScan.reset();
+      trayStatus.update();
+    },
+  };
   // Held here, so the notice is not collected before the user clicks it.
   let lastNotice = null;
   function showSystemNotice({ title, body }) {
@@ -232,6 +271,7 @@ async function startApp(electron, {
     loginItem: loginItem || createLoginItem({ app }),
     trackRun: scheduler.trackRun,
     downloader,
+    changeScan: changeScanForIpc,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
 
@@ -241,6 +281,7 @@ async function startApp(electron, {
     tokenStore.set(seedToken);
   }
   scheduler.start();
+  changeScan.start();
 
   function createWindow() {
     const w = new BrowserWindow({
@@ -267,6 +308,8 @@ async function startApp(electron, {
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument) media.releaseAll();
     });
+    // Back at the window: scans older than 20 seconds are redone.
+    w.on('focus', () => changeScan.refreshAll({ maxAgeMs: 20000 }));
     w.on('closed', () => {
       if (win === w) win = null;
       media.releaseAll();
@@ -326,7 +369,10 @@ async function startApp(electron, {
     if (!win || win.isDestroyed()) createWindow();
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
-  app.on('before-quit', () => scheduler.stop());
+  app.on('before-quit', () => {
+    scheduler.stop();
+    changeScan.stop();
+  });
   // Synchronous: the process can exit before an async removal ends.
   app.on('will-quit', () => {
     try {

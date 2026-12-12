@@ -81,16 +81,24 @@ function liveDetail(text, statusText) {
  *  Only a recent check says 'Up to date': an upload alone does not show that
  *  every file got through. A folder that is not linked here (path null), or that
  *  no automatic backup watches, can change unseen, so it only says when it was checked.
+ *  A scan that found changed files says 'Out of date'; a missing or failed scan never says 'Up to date'.
  *  @returns {{text:string, tone:'ok'|'info'|'warn'|'bad'|'busy'}} */
-function folderCardStatus(folder, record, now, autoBackup) {
+function folderCardStatus(folder, record, now, autoBackup, change) {
   const state = record ? record.state : null;
   if (state === 'error' || state === 'watch_failed') return { text: 'Backup failed', tone: 'bad' };
   if (state === 'paused') return { text: 'Backup paused', tone: 'warn' };
   if (state === 'running') return { text: 'Backing up', tone: 'busy' };
   if (state === 'queued') return { text: 'Waiting to back up', tone: 'busy' };
+  const scanned = Boolean(change && change.ok);
+  if (scanned && change.changed > 0) {
+    // With automatic backup on, a run will start by itself.
+    const tail = autoBackup === false ? ' to back up' : ' waiting to back up';
+    return { text: 'Out of date · ' + plural(change.changed, 'file') + tail, tone: 'warn' };
+  }
   const checked = folder.last_checked_at;
   if (checked && now - checked <= STALE_MS) {
-    return folder.path === null || autoBackup === false
+    // A scan that could not run never gives 'Up to date'.
+    return folder.path === null || autoBackup === false || !scanned
       ? { text: 'Checked ' + timeAgo(now - checked), tone: 'info' }
       : { text: 'Up to date', tone: 'ok' };
   }
@@ -110,7 +118,8 @@ function overallStatus(statuses, autoBackup) {
   const attention = statuses.filter((s) => s.tone === 'warn' || s.tone === 'bad');
   if (attention.length > 0) {
     return {
-      text: plural(attention.length, 'folder') + (attention.length === 1 ? ' needs' : ' need') + ' attention',
+      text: plural(attention.length, 'folder') + (attention.length === 1 ? ' needs' : ' need') + ' attention'
+        + (autoBackup === false ? ' · automatic backup is off' : ''),
       tone: attention.some((s) => s.tone === 'bad') ? 'bad' : 'warn',
     };
   }
@@ -129,11 +138,21 @@ function trayTooltipText(snapshot, nameOf) {
   if (!snapshot || typeof snapshot !== 'object') return 'Cloud Backup';
   const running = Array.isArray(snapshot.running) ? snapshot.running.length : 0;
   if (running > 0) return 'Backing up ' + running + (running === 1 ? ' folder' : ' folders');
-  if (snapshot.started === true && snapshot.enabled === false) return 'Auto-backup off';
+  const linked = Array.isArray(snapshot.linked) ? snapshot.linked : [];
+  const scans = snapshot.changes && typeof snapshot.changes === 'object' ? snapshot.changes : {};
+  const scanOf = (id) => scans[id];
+  let outOfDate = 0;
+  for (const id of linked) {
+    const scan = scanOf(id);
+    if (scan && scan.ok && scan.changed > 0) outOfDate += scan.changed;
+  }
+  const outText = outOfDate + (outOfDate === 1 ? ' file' : ' files') + ' to back up';
+  if (snapshot.started === true && snapshot.enabled === false) {
+    return outOfDate > 0 ? 'Automatic backup is off · ' + outText : 'Auto-backup off';
+  }
   const queued = Array.isArray(snapshot.queued) ? snapshot.queued.length : 0;
   if (queued > 0) return 'Waiting to back up ' + queued + (queued === 1 ? ' folder' : ' folders');
   const states = snapshot.states || {};
-  const linked = Array.isArray(snapshot.linked) ? snapshot.linked : [];
   let errorRecord = null;
   let pausedReason = null;
   let watchRecord = null;
@@ -164,8 +183,10 @@ function trayTooltipText(snapshot, nameOf) {
     const name = typeof nameOf === 'function' ? nameOf(watchRecord.folderId) : '';
     return 'Watching ' + (name || 'a folder') + ' failed · retrying';
   }
+  if (outOfDate > 0) return outText;
   if (linked.length > 0
-    && linked.every((id) => states[id] && states[id].state === 'done' && !unclean[id])) {
+    && linked.every((id) => states[id] && states[id].state === 'done' && !unclean[id]
+      && scanOf(id) && scanOf(id).ok && scanOf(id).changed === 0)) {
     return 'All folders up to date';
   }
   return 'Cloud Backup';

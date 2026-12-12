@@ -103,6 +103,9 @@ function isDirItem(d) {
     && (d.missing_since === null || typeof d.missing_since === 'number');
 }
 
+// Most files a cheap change scan hashes before it gives up.
+const CHEAP_HASH_CAP = 200;
+
 class BackupEngine {
   /** deps: { transport, getConfig, indexDir, scanFolder, hashFile, emit,
    *          fs = require('fs'), tmpdir = os.tmpdir() (a string), sleep = (ms) => Promise<void>,
@@ -205,11 +208,43 @@ class BackupEngine {
     });
   }
 
+  /** True while the folder queue has work (a run, a file action or a scan). */
+  isBusy(folderId) {
+    const id = toId(folderId);
+    return id !== null && this._tails.has(String(id));
+  }
+
   /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'>, cloudOnly:object[]}>} */
   localStatus(folderId) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
     return this._withFolder(id, () => this._localStatusUnlocked(id));
+  }
+
+  /**
+   * How many files differ from the server, from stats and sizes alone: a file is only
+   * hashed when its stat changed but its size still matches the server's.
+   * @returns {Promise<{ok:boolean, changed:number, outdated:number, fresh:number, code?:string}>}
+   */
+  async countChanges(folderId) {
+    const none = { changed: 0, outdated: 0, fresh: 0 };
+    const id = toId(folderId);
+    if (id === null) return { ok: false, ...none, code: 'invalid_argument' };
+    try {
+      const r = await this._withFolder(id, () => this._localStatusUnlocked(id, { cheap: true }));
+      if (!r.rootOk || !r.complete) return { ok: false, ...none };
+      let outdated = 0;
+      let fresh = 0;
+      let added = 0;
+      for (const s of Object.values(r.statuses)) {
+        if (s === 'done') fresh += 1;
+        else if (s === 'outdated') outdated += 1;
+        else if (s === 'new') added += 1;
+      }
+      return { ok: true, changed: outdated + added, outdated, fresh };
+    } catch (err) {
+      return { ok: false, ...none, code: codeOf(err) };
+    }
   }
 
   // The checks before a preview download. -> {id, target} | {error, size?}
@@ -271,12 +306,17 @@ class BackupEngine {
   _withFolder(id, fn) {
     const key = String(id);
     const prev = this._tails.get(key) || Promise.resolve();
-    const run = prev.then(fn);
-    const tail = run.then(() => {}, () => {});
-    this._tails.set(key, tail);
-    tail.then(() => {
-      if (this._tails.get(key) === tail) this._tails.delete(key);
+    let tail = null;
+    // Clear the entry before the caller's await resumes, so isBusy is false at once.
+    const run = prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        if (this._tails.get(key) === tail) this._tails.delete(key);
+      }
     });
+    tail = run.then(() => {}, () => {});
+    this._tails.set(key, tail);
     return run;
   }
 
@@ -723,7 +763,9 @@ class BackupEngine {
     return { status: 'moved' };
   }
 
-  async _localStatusUnlocked(id) {
+  // cheap: no directory list, no cloud-only list, and a file is hashed only when its stat
+  // changed and its size equals the server's. Files that stay unhashed leave no index entry.
+  async _localStatusUnlocked(id, { cheap = false } = {}) {
     const link = this._linkOrThrow(id);
     const scan = await this.scanFolder(link.root, { fs: this.fs });
     if (!scan.rootOk) {
@@ -732,7 +774,7 @@ class BackupEngine {
 
     const remote = await this._listAllFiles(id);
     const serverBy = new Map(remote.map((f) => [f.path, f]));
-    const remoteDirs = await this._listAllDirs(id);
+    const remoteDirs = cheap ? [] : await this._listAllDirs(id);
     // A directory that is still live has a row with no missing_since.
     const liveDirs = new Set(remoteDirs.filter((d) => d.missing_since === null).map((d) => d.path));
     const skip = this._skipSet(id);
@@ -741,11 +783,13 @@ class BackupEngine {
     const statuses = Object.create(null);
     let complete = scan.complete;
     let indexChanged = false;
+    let hashes = 0;
 
     for (const e of scan.entries) {
       if (skip.has(e.path)) continue;
       // A directory has no content: it is done when the server has a live dir row.
       if (e.kind === 'dir') {
+        if (cheap) continue;
         statuses[e.path] = liveDirs.has(e.path) ? 'done' : 'new';
         continue;
       }
@@ -759,6 +803,22 @@ class BackupEngine {
       if (sameStat(old, e)) {
         sha = old.sha256;
       } else {
+        if (cheap) {
+          const srv = serverBy.get(e.path);
+          if (!srv) {
+            statuses[e.path] = 'new';
+            continue;
+          }
+          if (!srv.current || srv.current.size !== e.size) {
+            statuses[e.path] = 'outdated';
+            continue;
+          }
+        }
+        // A cheap scan hashes a bounded number of files; more means "could not tell".
+        if (cheap && (hashes += 1) > CHEAP_HASH_CAP) {
+          complete = false;
+          break;
+        }
         try {
           const h = await this.hashFile(c.absPath, { fs: this.fs });
           sha = h.sha256;
@@ -774,6 +834,8 @@ class BackupEngine {
       else statuses[e.path] = server.current && server.current.sha256 === sha ? 'done' : 'outdated';
     }
     if (indexChanged) this._save(id, index);
+
+    if (cheap) return { rootOk: true, complete, statuses, cloudOnly: [], skippedPaths: [...skip] };
 
     const localPaths = new Set(scan.entries.map((e) => e.path));
     const blocked = new Set([...scan.errors.map((e) => e.path), ...scan.skipped.map((s) => s.path)]);

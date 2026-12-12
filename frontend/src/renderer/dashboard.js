@@ -84,6 +84,9 @@ if (typeof module !== 'undefined') {
   const PROGRESS_LINE_COALESCE_MS = 100;
   const _progressLineTimers = new Map(); // folderId -> { timer, lastAt }
 
+  // Files not backed up per folder, from the main process: folderId -> {ok, changed}.
+  const changes = new Map();
+
   // The data behind the overall line, from the last folder list.
   let _folders = [];
   let _autoBackup;
@@ -111,7 +114,8 @@ if (typeof module !== 'undefined') {
   }
 
   function cardStatus(folder, now) {
-    return folderText('folderCardStatus', folder, cardRecord(folder.id), now, _autoBackup);
+    return folderText('folderCardStatus', folder, cardRecord(folder.id), now, _autoBackup,
+      changes.get(folder.id));
   }
 
   /** Writes the status words, the live line and the last check or upload of one card. */
@@ -181,6 +185,7 @@ if (typeof module !== 'undefined') {
     failedRuns.clear();
     liveStates.clear();
     liveProgress.clear();
+    changes.clear();
     _folders = [];
     updateOverall();
   }
@@ -275,6 +280,35 @@ if (typeof module !== 'undefined') {
     }
   }
 
+  /** Fills the counts from the main process, then asks for a fresh scan of every
+   *  folder without waiting for it. A missing or failed call leaves the cards without counts. */
+  async function syncChanges() {
+    changes.clear();
+    if (typeof electronAPI.getChanges === 'function') {
+      try {
+        const res = await electronAPI.getChanges();
+        const data = res && res.ok && res.data && typeof res.data === 'object' ? res.data : null;
+        for (const key of Object.keys(data || {})) {
+          const id = Number(key);
+          const entry = data[key];
+          if (Number.isSafeInteger(id) && entry && typeof entry === 'object') {
+            changes.set(id, { ok: entry.ok === true, changed: Number(entry.changed) || 0 });
+          }
+        }
+      } catch {
+        // The next push event fills the count.
+      }
+    }
+    if (typeof electronAPI.refreshChanges === 'function') {
+      try {
+        const pending = electronAPI.refreshChanges(null);
+        if (pending && typeof pending.catch === 'function') pending.catch(function () {});
+      } catch {
+        // The scan is optional.
+      }
+    }
+  }
+
   // ---- Public interface ---------------------------------------------------
 
   async function show() {
@@ -293,6 +327,7 @@ if (typeof module !== 'undefined') {
     if (window.PhoneImport) window.PhoneImport.reset();
     renderScaffold(el);
     await syncLiveStates();
+    await syncChanges();
     _keyHandler = function (e) {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'a' || e.key === 'A') {
@@ -620,6 +655,16 @@ if (typeof module !== 'undefined') {
       if (record.state === 'done') failedRuns.delete(id);
       updateLiveLine(id);
       if (TERMINAL_STATES.has(record.state)) scheduleTerminalReload();
+    });
+  }
+
+  // The main process pushes one result per scanned folder.
+  if (typeof electronAPI.onFolderChanges === 'function') {
+    electronAPI.onFolderChanges(function (event) {
+      const id = event ? event.folderId : NaN;
+      if (!Number.isSafeInteger(id)) return;
+      changes.set(id, { ok: event.ok === true, changed: Number(event.changed) || 0 });
+      updateLiveLine(id);
     });
   }
 

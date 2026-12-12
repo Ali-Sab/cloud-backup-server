@@ -16,6 +16,8 @@ const fs = require('fs');
 const path = require('path');
 
 const DAY = 24 * 60 * 60 * 1000;
+// This flow runs with automatic backup off, so the overall line says so while a card warns.
+const OFF = ' · automatic backup is off';
 const STORAGE_FULL = 'Server storage is full. Empty the bin to free space.';
 const RECENT_UPLOAD = /^Last upload (just now|1 minute ago|\d+ minutes ago)$/;
 const RECENT_CHECK = /^Checked (just now|1 minute ago|\d+ minutes ago)$/;
@@ -76,7 +78,7 @@ async function goHome(t) {
 async function mustSayFailed(t, folderId, when) {
   const state = await card(t, folderId);
   if (state.words !== 'Backup failed' || state.tone !== 'bad') t.fail(when + ', the card says ' + js(state));
-  await waitOverall(t, '1 folder needs attention');
+  await waitOverall(t, '1 folder needs attention' + OFF);
 }
 
 async function waitOverall(t, words) {
@@ -157,7 +159,7 @@ module.exports = {
     if (state.stats.includes('Last upload ')) t.fail('Documents says its upload twice: ' + js(state));
     await waitCard(t, projectsId, 'Nothing backed up yet', 'warn');
     await waitCard(t, notebookId, 'Last upload 10 days ago', 'warn');
-    await waitOverall(t, '2 folders need attention');
+    await waitOverall(t, '2 folders need attention' + OFF);
     const old = await t.eval("document.querySelectorAll('.folder-health-dot, .folder-freshness-bar').length");
     if (old !== 0) t.fail('the dashboard still has ' + old + ' dots or bars');
     await t.shot('backup-summary-start');
@@ -172,11 +174,11 @@ module.exports = {
     await backUp(t, docsId);
     await t.waitToast(STORAGE_FULL, 30000);
     await waitCard(t, docsId, 'Backup failed', 'bad');
-    await waitOverall(t, '3 folders need attention');
+    await waitOverall(t, '3 folders need attention' + OFF);
     await t.shot('backup-summary-failed');
     await leaveAndReturn(t, docsId);
     await waitCard(t, docsId, 'Backup failed', 'bad');
-    await waitOverall(t, '3 folders need attention');
+    await waitOverall(t, '3 folders need attention' + OFF);
     state = await card(t, docsId);
     if (!state.stats.includes('Last upload ')) t.fail('the failed card shows no last upload: ' + js(state.stats));
     const failed = await t.fileResponse(docsId, 'summary-full.txt');
@@ -187,7 +189,7 @@ module.exports = {
     }
     await reload(t);
     await waitCard(t, docsId, 'Backup failed', 'bad');
-    await waitOverall(t, '3 folders need attention');
+    await waitOverall(t, '3 folders need attention' + OFF);
     state = await card(t, docsId);
     if (/Up to date|Checked/.test(state.text)) {
       t.fail('after the failed run and a reload, Documents says ' + js(state));
@@ -206,7 +208,7 @@ module.exports = {
     const checked = await waitChecked(t, projectsId, 0);
     if (checked.last_backup_at !== null) t.fail('Projects uploaded something: ' + js(checked));
     await waitCardLike(t, projectsId, RECENT_CHECK, 'info');
-    await waitOverall(t, '1 folder needs attention');
+    await waitOverall(t, '1 folder needs attention' + OFF);
 
     t.writeLocalAt('files3', 'summary-notebook.txt', 'Notebook is backed up again.\n');
     await backUp(t, notebookId);

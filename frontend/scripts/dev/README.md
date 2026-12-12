@@ -186,6 +186,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `auto-backup-migrate` | boots with `HARNESS_MIGRATE_SEED=on`: token and pre-migration config seeded, `notes/migrate-preboot.txt` written before boot | the renderer reports migrated and on, the scheduler then uploads the pre-boot file once with its bytes and a settled index |
 | `auto-backup-second-folder` | Documents is open; a file is written only under the second linked folder, Projects | the file reaches folder 8 with the right size, and the same name answers 404 in Documents |
 | `background-backup` | `keepAlive: true`: turns auto-backup on, closes the window, writes in both folders, then asks the real tray Open and Quit handlers to act | no page target after the close, the harness process alive, both folders upload with no renderer, tray Open rebuilds a window that shows the dashboard, tray Quit ends the process |
+| `card-changes` | `keepAlive: true`, tray probe: edits a synced file with auto-backup off, then writes a file with auto-backup on, then makes the file list fail | the card says `Out of date · 1 file to back up` (warn) and the overall line `1 folder needs attention · automatic backup is off`; the tray says `Automatic backup is off · 1 file to back up`; the scan hashes nothing and writes no index entry, and the server still holds the old sha and the local bytes are unchanged; Backup now ends in `Checked …` with the new version on the server; with auto-backup on `Out of date · 1 file waiting to back up` shows before `Backing up` and the end is `Up to date`; a failed scan never says `Up to date` and the tray says `Cloud Backup` |
 | `dashboard-live-state` | `HARNESS_THIRD_FOLDER=1`, `keepAlive: true`: runs two folders at once behind delays, then deletes a local file, parks Notebook behind the two-slot gate, fails one upload once, and reads the tray tooltip through the probe | each card shows the scheduler's own state with honest times (waiting, running with real counts, failed with a retry clock) and the line never repeats the status words, the line hides on done, the terminal run reloads the server counts and the missing line, the gate queues Notebook, and the tooltip reports running/up to date/error/auto-backup off through the same mapping |
 | `activity-log` | opens Activity from the header, reads the seeded feed, toggles `server only.txt`'s time, and switches the folder filter to Projects and back | the header row names the columns and leads the list (a static first row, not sticky), every row states `Backup` or `Restore` matching the real history route in order, the seeded restore keeps its provenance title, the device column shows (and a version without one shows no cell), the time toggle round-trips without reflowing the Event header, and the empty state shows no header |
 | `keyboard-controls` | opens Documents, focuses the `notes` folder name and presses Enter, then opens Activity, focuses the `server only.txt` time cell and presses Space then Enter | both formerly mouse-only controls are real tab stops that show the DR-16 focus ring and activate from real key events — the folder name opens its folder (breadcrumb names `notes` and `todo.md` reads as a visible row), the time cell toggles relative/absolute — each press follows a poll that the focused element is still `document.activeElement`, while their click behaviour is unchanged (pinned by `activity-log` and Jest `S5`/`A5b`) |
@@ -245,7 +246,8 @@ rule fires `count` times (default 1) and no new HTTP route is added.
 
 `match` may name `route`, `path` and, for `get-file-content`, `version_id`; every
 field that is present must match. Routes are `put-file-content`,
-`get-file-content`, `get-file`, `delete-account-data` and `get-folders`.
+`get-file-content`, `get-file`, `delete-account-data`, `get-folders` and
+`list-files` (the paginated file list of one folder, which the card scan reads).
 
 | `action.type` | Fields | Effect |
 |---|---|---|
@@ -390,6 +392,11 @@ assert fires, revert. All of these are recorded here.
 | `backup-summary` | `engine.js`: an `unsupported_name` skip stays clean | `timed out waiting for the run with a left-out name to clear the check` |
 | `backup-summary` | `folderCardStatus`: drop `autoBackup === false` from the `Checked` branch | `timed out waiting for folder 7 to say /^Checked …/ (info)` |
 | `backup-summary` | `folderCardStatus`: drop `folder.path === null` from the `Checked` branch | `timed out waiting for folder 9 to say /^Checked …/ (info)` |
+| `card-changes` | `engine.js`: `countChanges` returns `changed: 0` | `timed out waiting for:` the Docs card poll for `Out of date · 1 file to back up` |
+| `card-changes` | `app.js`: drop `changes:` from the tray `getSnapshot` | `timed out waiting for the tray tooltip "Automatic backup is off · 1 file to back up" (last read "Auto-backup off")` |
+| `card-changes` | `folderCardStatus`: drop `\|\| !scanned` so a failed scan says `Up to date` | `timed out waiting for the card to leave Up to date after a failed scan` |
+| `card-changes` | `scheduler.js`: move the `onFolderChange` call after the `!enabled` return | `timed out waiting for:` the Docs card poll for `Out of date · 1 file to back up` (the auto-off half fails first) |
+| `card-changes` (alt.) | `scheduler.js`: call `onFolderChange` only when auto-backup is off | `the card never said Out of date: ["Up to date","Waiting to back up","Backing up","Up to date"]` (the auto-on "before Backing up" assert) |
 | `backup-summary` | `renderFolderListError`: keep `_folders` and the overall line | `with no folder list the overall line is {"text":"No folder needs attention","shown":true}` |
 | `backup-summary` | `paintCard`: show the last time also when the status says it | `Documents says its upload twice: …` |
 | `dashboard-live-state` | `liveDetail`: return the whole line | `timed out waiting for the Documents running live line with counts` |
@@ -415,6 +422,18 @@ assert fires, revert. All of these are recorded here.
 | `main-app` Jest | make `startApp` pass a no-op `onState` | `W11: scheduler records reach the tray tooltip…` — `Expected: "Backing up 1 folder"`, received `"Waiting to back up 1 folder"` |
 | `main-app` Jest | remove the `trayStatus.update()` after the tray is created | `W11: the tooltip updates as the tray is created…` — `Expected: "Auto-backup off"`, received `"Cloud Backup"` |
 | `main-app` Jest | make `stop()` skip `notify('stopped')` | `W11: stop clears the tooltip…` — `Expected: "Cloud Backup"`, received `"Backing up 1 folder"` |
+| `main-engine` Jest `H1` | `engine.js`: `CHEAP_HASH_CAP = 100000` | `H1: 201 files that need a hash give ok:false…` — `Expected: false`, received `true` |
+| `main-engine` Jest `B2` | `engine.js`: `isBusy` returns `false` | `B2: a running backup makes the folder busy…` — `Expected: true`, received `false` |
+| `main-app` Jest `CA8` | `app.js`: drop `if (engine.isBusy(id)) return true;` | `CA8: a folder the engine holds is not scanned…` — `countChanges` called for folder 7 |
+| `main-app` Jest `CA5` | `app.js`: drop `changeScanForIpc.reset()` from `onAuthExpired` | `CA5: an expired sign-in clears the results and the tray tooltip` — tooltip stays `2 files to back up` |
+| `main-ipc` Jest `CS3` | `ipc.js`: `changes:refresh` uses the raw id, not `toId` | `CS3: changes:refresh with "7" scans folder 7` — `refresh` not called |
+| `main-ipc` Jest `CS2` | `ipc.js`: `refreshAllChanges(changeScan, 0)` | `CS2: changes:refresh with null passes a 20 second maximum age` |
+| `main-ipc` Jest `CS7` | `ipc.js`: drop the `finally` refresh from `backupFile`, `setSkipFile`, `moveToCloudOnly`, `restoreVersion` or `downloadAll` (one at a time) | the matching `CS7: <action> refreshes the scan…` tests |
+| `main-change-scan` Jest `CW1` | `change-scan.js`: `MAX_WAIT_MS` set to 20000 | `CW1: a steady stream of changes still scans 10 seconds after the first` |
+| `main-change-scan` Jest `CU2` | `change-scan.js`: drop `&& !rootChanged(id)` from `refreshAll` | `CU2: a new root is scanned again inside the age limit` |
+| `main-change-scan` Jest `CU1` | `change-scan.js`: drop the result prune in `prune()` | `CU1: a folder that is unlinked loses its result at the next refresh` |
+| `folder-state-text` Jest | `folderCardStatus`: always `' to back up'` | `changed files say Out of date, with auto-backup true` and the consistency table |
+| `folder-state-text` Jest | `overallStatus`: drop the `· automatic backup is off` suffix | `says so when auto-backup is off` (six cases) |
 | `main-scheduler` Jest | remove the queued-`lastStates` cleanup in the off branch of `onSettingsSet` | `S27: the off edge clears a parked queued record…` — `Expected: undefined`, received a queued record for folder 9 |
 | `main-scheduler` Jest | make `snapshot()` always list `running` (`running: [...running.keys()]`) | `S30: a stopped scheduler reports no running folder…` — `Expected: []`, received `[7]` |
 | `main-scheduler` Jest | drop the `if (!started \|\| held \|\| !enabled) return;` gate from `noteQueued` | `S29: a link made while auto-backup is off emits no queued record` — `Expected: []`, received a queued record for folder 9 |

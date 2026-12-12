@@ -143,6 +143,7 @@ describe('trayTooltipText', () => {
     expect(trayTooltipText({
       linked: [7, 8],
       states: { 7: { state: 'done' }, 8: { state: 'done' } },
+      changes: { 7: { ok: true, changed: 0 }, 8: { ok: true, changed: 0 } },
     })).toBe('All folders up to date');
     expect(trayTooltipText({
       linked: [7, 8],
@@ -155,6 +156,7 @@ describe('trayTooltipText', () => {
     })).toBe('Cloud Backup');
   });
 
+  const CLEAN_CHANGES = { 7: { ok: true, changed: 0 }, 8: { ok: true, changed: 0 } };
   const allDone = (unclean, extra) => ({
     linked: [7, 8], states: { 7: { state: 'done' }, 8: { state: 'done' } }, unclean, ...extra,
   });
@@ -178,7 +180,7 @@ describe('trayTooltipText', () => {
 
   test('left-out files are no error and never up to date', () => {
     expect(trayTooltipText(allDone({ 7: { failed: false, at: 1 } }), nameOf)).toBe('Cloud Backup');
-    expect(trayTooltipText(allDone({}), nameOf)).toBe('All folders up to date');
+    expect(trayTooltipText(allDone({}, { changes: CLEAN_CHANGES }), nameOf)).toBe('All folders up to date');
   });
 
   test('running, auto-backup off and queued still come before a failed mark', () => {
@@ -213,6 +215,8 @@ const serverFolder = (checkedAgo, uploadAgo, extra) => ({
 });
 const status = (text, tone) => ({ text, tone });
 const UP_TO_DATE = status('Up to date', 'ok');
+/** A finished scan that found nothing to back up. */
+const CLEAN = { ok: true, changed: 0 };
 const NOTHING = status('Nothing backed up yet', 'warn');
 
 describe('folderCardStatus from the server data', () => {
@@ -237,7 +241,8 @@ describe('folderCardStatus from the server data', () => {
     ['an old check and no upload', 8 * DAY, null, NOTHING],
     ['neither', null, null, NOTHING],
   ])('%s', (_label, checkedAgo, uploadAgo, expected) => {
-    expect(folderCardStatus(serverFolder(checkedAgo, uploadAgo), undefined, NOW)).toEqual(expected);
+    expect(folderCardStatus(serverFolder(checkedAgo, uploadAgo), undefined, NOW, undefined, CLEAN))
+      .toEqual(expected);
   });
 
   test('a server without last_checked_at falls back to the upload time', () => {
@@ -255,7 +260,7 @@ describe('folderCardStatus from the server data', () => {
   });
 
   test('missing items do not change the status', () => {
-    expect(folderCardStatus(serverFolder(HOUR, HOUR, { missing_count: 5 }), null, NOW))
+    expect(folderCardStatus(serverFolder(HOUR, HOUR, { missing_count: 5 }), null, NOW, undefined, CLEAN))
       .toEqual(UP_TO_DATE);
   });
 });
@@ -282,8 +287,8 @@ describe('folderCardStatus with a scheduler record', () => {
     ['a null record', null],
     ['no record', undefined],
   ])('%s leaves the server data', (_label, record) => {
-    expect(folderCardStatus(checked, record, NOW)).toEqual(UP_TO_DATE);
-    expect(folderCardStatus(never, record, NOW)).toEqual(NOTHING);
+    expect(folderCardStatus(checked, record, NOW, undefined, CLEAN)).toEqual(UP_TO_DATE);
+    expect(folderCardStatus(never, record, NOW, undefined, CLEAN)).toEqual(NOTHING);
   });
 });
 
@@ -307,7 +312,7 @@ describe('folderCardStatus for a folder that is not watched', () => {
   });
 
   test.each([true, undefined])('a linked folder is up to date when auto-backup is %s', (autoBackup) => {
-    expect(folderCardStatus(checkedAgo(HOUR, { path: '/home/u/Docs' }), undefined, NOW, autoBackup))
+    expect(folderCardStatus(checkedAgo(HOUR, { path: '/home/u/Docs' }), undefined, NOW, autoBackup, CLEAN))
       .toEqual(UP_TO_DATE);
   });
 
@@ -355,12 +360,15 @@ describe('overallStatus', () => {
     ['one bad', [BAD, OK], '1 folder needs attention'],
     ['a warn and a bad', [WARN, BAD, OK], '2 folders need attention'],
     ['three of four', [WARN, BAD, WARN, BUSY], '3 folders need attention'],
-  ])('%s needs attention, also with auto-backup off', (_label, statuses, text) => {
-    for (const autoBackup of [true, false]) {
+  ])('%s needs attention, and says so when auto-backup is off', (_label, statuses, text) => {
+    for (const autoBackup of [true, undefined]) {
       const out = overallStatus(statuses, autoBackup);
       expect(out.text).toBe(text);
       expect(['warn', 'bad']).toContain(out.tone);
     }
+    const off = overallStatus(statuses, false);
+    expect(off.text).toBe(text + ' · automatic backup is off');
+    expect(['warn', 'bad']).toContain(off.tone);
   });
 
   test.each([
@@ -390,5 +398,215 @@ describe('overallStatus', () => {
     const out = overallStatus(statuses, true);
     expect(out.text).toBe('No folder needs attention');
     expect(['ok', 'info']).toContain(out.tone);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The scan of changed files
+// ---------------------------------------------------------------------------
+
+describe('folderCardStatus with the change scan', () => {
+  const linked = serverFolder(HOUR, HOUR, { path: '/home/u/Docs' });
+  const out = (changed) => ({ ok: true, changed });
+
+  // On (or not yet known): a run starts by itself. Off: the user must start it.
+  test.each([
+    [true, ' waiting to back up'],
+    [undefined, ' waiting to back up'],
+    [false, ' to back up'],
+  ])('changed files say Out of date, with auto-backup %s', (auto, tail) => {
+    expect(folderCardStatus(linked, undefined, NOW, auto, out(1)))
+      .toEqual(status('Out of date · 1 file' + tail, 'warn'));
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, auto, out(3)))
+      .toEqual(status('Out of date · 3 files' + tail, 'warn'));
+    expect(folderCardStatus(linked, undefined, NOW, auto, out(250)))
+      .toEqual(status('Out of date · 250 files' + tail, 'warn'));
+  });
+
+  test('out of date beats Checked, Last upload and Nothing backed up yet', () => {
+    const on = status('Out of date · 2 files waiting to back up', 'warn');
+    expect(folderCardStatus(serverFolder(null, 2 * HOUR), undefined, NOW, true, out(2))).toEqual(on);
+    expect(folderCardStatus(serverFolder(null, 20 * DAY), undefined, NOW, true, out(2))).toEqual(on);
+    expect(folderCardStatus(serverFolder(null, null), undefined, NOW, true, out(2))).toEqual(on);
+    expect(folderCardStatus(serverFolder(HOUR, HOUR, { path: '/x' }), undefined, NOW, false, out(2)))
+      .toEqual(status('Out of date · 2 files to back up', 'warn'));
+  });
+
+  test.each([
+    ['error', status('Backup failed', 'bad')],
+    ['watch_failed', status('Backup failed', 'bad')],
+    ['paused', status('Backup paused', 'warn')],
+    ['running', status('Backing up', 'busy')],
+    ['queued', status('Waiting to back up', 'busy')],
+  ])('%s still wins over a changed count', (state, expected) => {
+    for (const auto of [true, false]) {
+      expect(folderCardStatus(linked, { state }, NOW, auto, out(4))).toEqual(expected);
+    }
+  });
+
+  test.each([
+    ['a failed scan', { ok: false, changed: 0 }],
+    ['a failed scan that carries a count', { ok: false, changed: 5 }],
+    ['no scan yet', undefined],
+    ['a null scan', null],
+  ])('%s with a fresh check says Checked, never Up to date', (_label, change) => {
+    for (const auto of [true, false, undefined]) {
+      const result = folderCardStatus(linked, undefined, NOW, auto, change);
+      expect(result).toEqual(status('Checked 1 hour ago', 'info'));
+    }
+  });
+
+  test('a scan that found nothing: auto-backup on is Up to date, off stays Checked', () => {
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, true, out(0))).toEqual(UP_TO_DATE);
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, false, out(0)))
+      .toEqual(status('Checked 1 hour ago', 'info'));
+  });
+
+  test('a folder not linked here stays Checked even with a clean scan', () => {
+    expect(folderCardStatus(serverFolder(HOUR, HOUR, { path: null }), undefined, NOW, true, out(0)))
+      .toEqual(status('Checked 1 hour ago', 'info'));
+  });
+
+  test('a failed scan does not hide an old-age warning', () => {
+    expect(folderCardStatus(serverFolder(null, 10 * DAY), undefined, NOW, true, { ok: false, changed: 0 }))
+      .toEqual(status('Last upload 10 days ago', 'warn'));
+  });
+});
+
+describe('overallStatus with an out-of-date card', () => {
+  const linked = serverFolder(HOUR, HOUR, { path: '/home/u/Docs' });
+  const card = (change) => folderCardStatus(linked, undefined, NOW, true, change);
+
+  test('one out-of-date card needs attention, and says so when auto-backup is off', () => {
+    const cards = [card({ ok: true, changed: 0 }), card({ ok: true, changed: 2 })];
+    expect(overallStatus(cards, true)).toEqual(status('1 folder needs attention', 'warn'));
+    expect(overallStatus(cards, false))
+      .toEqual(status('1 folder needs attention · automatic backup is off', 'warn'));
+  });
+
+  test('auto-backup off adds nothing when no card warns', () => {
+    const clean = [card({ ok: true, changed: 0 })];
+    expect(overallStatus(clean, false).text).not.toMatch(/automatic backup is off/);
+    expect(overallStatus([], false).text).not.toMatch(/automatic backup is off/);
+  });
+
+  test('two out-of-date cards with auto-backup off say so too', () => {
+    expect(overallStatus([card({ ok: true, changed: 1 }), card({ ok: true, changed: 9 })], false))
+      .toEqual(status('2 folders need attention · automatic backup is off', 'warn'));
+  });
+
+  test('two out-of-date cards say 2 folders need attention', () => {
+    expect(overallStatus([card({ ok: true, changed: 1 }), card({ ok: true, changed: 9 })], true))
+      .toEqual(status('2 folders need attention', 'warn'));
+  });
+});
+
+describe('trayTooltipText with the change scan', () => {
+  const nameOf = (id) => ({ 7: 'Documents', 8: 'Projects' }[id] || '');
+  const done = { 7: { state: 'done' }, 8: { state: 'done' } };
+  const snap = (changes, extra) => ({ linked: [7, 8], states: done, changes, ...extra });
+  const ok = (changed) => ({ ok: true, changed });
+
+  test('changed files say how many are out of date', () => {
+    expect(trayTooltipText(snap({ 7: ok(1), 8: ok(0) }), nameOf)).toBe('1 file to back up');
+    expect(trayTooltipText(snap({ 7: ok(1), 8: ok(2) }), nameOf)).toBe('3 files to back up');
+  });
+
+  test('out of date shows with a folder that has no done record', () => {
+    expect(trayTooltipText({ linked: [7], states: {}, changes: { 7: ok(4) } }, nameOf))
+      .toBe('4 files to back up');
+  });
+
+  test('auto-backup off adds the count and keeps the plain text without one', () => {
+    const off = { started: true, enabled: false };
+    expect(trayTooltipText(snap({ 7: ok(1), 8: ok(0) }, off), nameOf))
+      .toBe('Automatic backup is off · 1 file to back up');
+    expect(trayTooltipText(snap({ 7: ok(2), 8: ok(3) }, off), nameOf))
+      .toBe('Automatic backup is off · 5 files to back up');
+    expect(trayTooltipText(snap({ 7: ok(0), 8: ok(0) }, off), nameOf)).toBe('Auto-backup off');
+    expect(trayTooltipText(snap({}, off), nameOf)).toBe('Auto-backup off');
+    expect(trayTooltipText(snap({ 7: { ok: false, changed: 0 } }, off), nameOf)).toBe('Auto-backup off');
+  });
+
+  test('running, queued, error and paused still come first', () => {
+    const changes = { 7: ok(2), 8: ok(2) };
+    expect(trayTooltipText(snap(changes, { running: [7] }), nameOf)).toBe('Backing up 1 folder');
+    expect(trayTooltipText(snap(changes, { queued: [7] }), nameOf)).toBe('Waiting to back up 1 folder');
+    expect(trayTooltipText(snap(changes, { unclean: { 8: { failed: true, at: 1 } } }), nameOf))
+      .toBe('Last error in Projects');
+    expect(trayTooltipText({ ...snap(changes), states: { 7: { state: 'paused', reason: 'signed_out' } } }, nameOf))
+      .toBe('Backup paused · signed out');
+    expect(trayTooltipText({ ...snap(changes), states: { 7: { folderId: 7, state: 'watch_failed' } } }, nameOf))
+      .toBe('Watching Documents failed · retrying');
+  });
+
+  test('up to date needs a clean scan for every linked folder', () => {
+    expect(trayTooltipText(snap({ 7: ok(0), 8: ok(0) }), nameOf)).toBe('All folders up to date');
+    expect(trayTooltipText(snap({ 7: ok(0) }), nameOf)).toBe('Cloud Backup');
+    expect(trayTooltipText(snap({ 7: ok(0), 8: { ok: false, changed: 0 } }), nameOf)).toBe('Cloud Backup');
+    expect(trayTooltipText(snap(undefined), nameOf)).toBe('Cloud Backup');
+    expect(trayTooltipText(snap({}), nameOf)).toBe('Cloud Backup');
+  });
+
+  test('a failed scan that carries a count is not an out-of-date count', () => {
+    expect(trayTooltipText(snap({ 7: { ok: false, changed: 5 }, 8: ok(0) }), nameOf)).toBe('Cloud Backup');
+  });
+
+  test('changes for a folder that is not linked are ignored', () => {
+    expect(trayTooltipText(snap({ 7: ok(0), 8: ok(0), 99: ok(6) }), nameOf)).toBe('All folders up to date');
+  });
+});
+
+describe('the card and the tray never disagree', () => {
+  const now = NOW;
+  const folderFor = (id) => serverFolder(HOUR, HOUR, { id, path: '/home/u/f' + id });
+  const records = [
+    ['no record', undefined],
+    ['done', { state: 'done' }],
+    ['idle', { state: 'idle' }],
+  ];
+  const scans = [
+    ['no scan', undefined],
+    ['failed scan', { ok: false, changed: 0 }],
+    ['clean scan', { ok: true, changed: 0 }],
+    ['one changed', { ok: true, changed: 1 }],
+    ['many changed', { ok: true, changed: 12 }],
+  ];
+  const cases = [];
+  for (const [rl, record] of records) {
+    for (const [sl, scan] of scans) {
+      for (const auto of [true, false]) cases.push([rl + ' / ' + sl + ' / auto ' + auto, record, scan, auto]);
+    }
+  }
+
+  test.each(cases)('%s', (_label, record, scan, auto) => {
+    const card = folderCardStatus(folderFor(7), record, now, auto, scan);
+    const snapshot = {
+      linked: [7],
+      states: record ? { 7: record } : {},
+      changes: scan ? { 7: scan } : undefined,
+      started: true,
+      enabled: auto,
+    };
+    const tray = trayTooltipText(snapshot, () => 'Docs');
+    const changed = scan && scan.ok && scan.changed > 0;
+    if (card.text.startsWith('Out of date')) {
+      expect(changed).toBe(true);
+      expect(tray).not.toBe('All folders up to date');
+      expect(tray).toMatch(/to back up$/);
+    }
+    if (changed) expect(card.tone).toBe('warn');
+    if (card.tone === 'ok') {
+      expect(tray).not.toMatch(/to back up/);
+    }
+    if (tray === 'All folders up to date') expect(card.tone).toBe('ok');
+    if (/\d+ files? to back up$/.test(tray)) expect(card.text).toMatch(/^Out of date/);
+    // The same number in both places.
+    if (changed) {
+      const n = scan.changed;
+      const word = n + (n === 1 ? ' file' : ' files');
+      expect(tray.endsWith(word + ' to back up')).toBe(true);
+      expect(card.text).toBe('Out of date · ' + word + (auto ? ' waiting to back up' : ' to back up'));
+    }
   });
 });

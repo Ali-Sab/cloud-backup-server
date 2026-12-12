@@ -39,7 +39,9 @@ function setup({
   const send = jest.fn((channel, payload) => events.push([channel, payload]));
   const states = [];
   const cancelAll = jest.fn();
+  const onFolderChange = jest.fn();
   const scheduler = createScheduler({
+    onFolderChange,
     getConfig: () => config,
     getToken: () => token,
     backupFolder,
@@ -51,7 +53,7 @@ function setup({
   });
   const emitted = (id, state) => states.filter((s) => s.folderId === id && s.state === state);
   return {
-    config, watchers, fs, runs, backupFolder, events, states, emitted, scheduler, cancelAll,
+    config, watchers, fs, runs, backupFolder, events, states, emitted, scheduler, cancelAll, onFolderChange,
     setWatchThrows: (value) => { watchState.throws = value; },
   };
 }
@@ -833,8 +835,15 @@ async function startAndFail(t) {
   await finishRun(t, FILE_ERROR);
 }
 
+// The change scan found nothing in any linked folder, so the done records decide.
 const tooltip = (t) => createTrayStatus({
-  getSnapshot: t.scheduler.snapshot, nameOf: () => 'Documents', applyTooltip: () => {},
+  getSnapshot: () => {
+    const snapshot = t.scheduler.snapshot();
+    const changes = {};
+    for (const id of snapshot.linked || []) changes[id] = { ok: true, changed: 0 };
+    return { ...snapshot, changes };
+  },
+  nameOf: () => 'Documents', applyTooltip: () => {},
 }).update();
 
 test('M1: a good manual run replaces the error record with done', async () => {
@@ -970,4 +979,75 @@ test('M11: a good manual run that ends after the unlink emits no record', async 
   const before = t.states.length;
   done(CLEAN);
   expect(t.states).toHaveLength(before);
+});
+
+describe('onFolderChange (the change scan hook)', () => {
+  test('SC1: a watcher event calls it with the folder id, with automatic backup on', async () => {
+    const t = setup();
+    t.scheduler.start();
+    await flush();
+    await finishRun(t);
+    t.onFolderChange.mockClear();
+    t.watchers[0].listener();
+    expect(t.onFolderChange).toHaveBeenCalledTimes(1);
+    expect(t.onFolderChange).toHaveBeenCalledWith(7);
+  });
+
+  test('SC2: it is called with automatic backup off, and no run starts', async () => {
+    const t = setup({ migrated: true, autoBackup: false });
+    t.scheduler.start();
+    await flush();
+    expect(t.watchers).toHaveLength(1);
+    t.watchers[0].listener();
+    await flush(60000);
+    expect(t.onFolderChange).toHaveBeenCalledWith(7);
+    expect(t.backupFolder).not.toHaveBeenCalled();
+  });
+
+  test('SC3: it is called while the folder runs', async () => {
+    const t = setup();
+    t.scheduler.start();
+    await flush();
+    expect(t.runs).toHaveLength(1);
+    t.onFolderChange.mockClear();
+    t.watchers[0].listener();
+    expect(t.onFolderChange).toHaveBeenCalledWith(7);
+  });
+
+  test('SC4: it is called while the migration hold is on', async () => {
+    const t = setup({ migrated: false, autoBackup: true });
+    t.scheduler.start();
+    await flush();
+    t.watchers[0].listener();
+    expect(t.onFolderChange).toHaveBeenCalledWith(7);
+  });
+
+  test('SC5: a throwing hook does not stop the debounce or the directory event', async () => {
+    const t = setup();
+    t.scheduler.start();
+    await flush();
+    await finishRun(t);
+    t.backupFolder.mockClear();
+    t.onFolderChange.mockImplementation(() => { throw new Error('boom'); });
+    expect(() => t.watchers[0].listener()).not.toThrow();
+    expect(t.onFolderChange).toHaveBeenCalledTimes(1);
+    await flush(6000);
+    expect(t.backupFolder).toHaveBeenCalledWith(7);
+    expect(t.events.filter(([channel]) => channel === 'directory-changed').length).toBeGreaterThan(0);
+  });
+
+  test('SC6: a scheduler without the dep still works', async () => {
+    const config = { serverUrl: 'https://h', account: null, folders: { 7: { localPath: '/r' } },
+      autoBackup: true, autoBackupMigrated: true };
+    const watchers = [];
+    const scheduler = createScheduler({
+      getConfig: () => config, getToken: () => 't', backupFolder: jest.fn(() => new Promise(() => {})),
+      fs: { watch: jest.fn((root, options, listener) => {
+        const w = new EventEmitter(); w.close = jest.fn(); watchers.push({ listener }); return w;
+      }) },
+    });
+    scheduler.start();
+    await flush();
+    expect(() => watchers[0].listener()).not.toThrow();
+  });
 });

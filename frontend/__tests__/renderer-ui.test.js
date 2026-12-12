@@ -162,6 +162,16 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.getSchedulerState = jest.fn(async () => ok({
     started: true, held: false, enabled: true, running: [], queued: [], linked: [], states: {},
   }));
+  // The change scan of the main process. `options.changesApi: false` is a build
+  // without it. env.changes is what getChanges reports; env.folderChanges is a push.
+  env.changes = {};
+  env.changeListeners = [];
+  if (options.changesApi !== false) {
+    bridge.getChanges = jest.fn(async () => ok({ ...env.changes }));
+    bridge.refreshChanges = jest.fn(async () => ok());
+    bridge.onFolderChanges = jest.fn((cb) => { env.changeListeners.push(cb); return () => {}; });
+  }
+  env.folderChanges = (event) => { for (const cb of env.changeListeners) cb(event); };
   env.downloadListeners = [];
   bridge.onDownloadProgress = jest.fn((cb) => { env.downloadListeners.push(cb); return () => {}; });
   bridge.downloadAll = jest.fn(async () => ok({ started: false, reason: 'nothing' }));
@@ -352,6 +362,8 @@ const emitProgress = (env, event) => { for (const cb of env.progress) cb(event);
 async function signedInHome(folders, links, state) {
   const env = load({ signedIn: true, account: 'jane.doe', ...state });
   env.routes['GET /backup/api/folders'] = () => http(200, { folders });
+  // The scan has run and found nothing, unless a test says otherwise.
+  for (const f of folders) env.changes[f.id] = { ok: true, changed: 0, at: Date.now() };
   if (links !== undefined) env.bridge.getFolderLinks.mockResolvedValue(ok({ links }));
   await check();
   return env;
@@ -7270,4 +7282,159 @@ describe('the status of a folder with files', () => {
       expect(exact('other.txt')).toBeUndefined();
       expect(markOf('p')).toBe(want);
     });
+});
+
+describe('dashboard with the change scan', () => {
+  const HOUR = 60 * 60 * 1000;
+  const checked = (extra) => folder(1, 'Docs', {
+    last_checked_at: Date.now() - HOUR, last_backup_at: Date.now() - HOUR, ...extra,
+  });
+  const overall = () => text($('#dashboard-overall'));
+  const push = async (env, event) => {
+    env.folderChanges({ folderId: 1, at: Date.now(), ...event });
+    await settle();
+  };
+  const LINKS = { 1: '/home/u/Docs' };
+  // A done or error record reloads the list 500 ms later; wait so it cannot touch the next page.
+  afterEach(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 550));
+  });
+
+  test('DC1: a clean scan says Up to date', async () => {
+    await signedInHome([checked()], LINKS);
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(overall()).toBe('All folders up to date');
+  });
+
+  test('DC2: a result with changed files paints the card and the overall line', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await push(env, { ok: true, changed: 1 });
+    expectStatus('Docs', 'Out of date \u00b7 1 file waiting to back up', 'warn');
+    expect(overall()).toBe('1 folder needs attention');
+    await push(env, { ok: true, changed: 4 });
+    expectStatus('Docs', 'Out of date \u00b7 4 files waiting to back up', 'warn');
+  });
+
+  test('DC2: a later clean result takes the warning away', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await push(env, { ok: true, changed: 2 });
+    expectStatus('Docs', 'Out of date \u00b7 2 files waiting to back up', 'warn');
+    await push(env, { ok: true, changed: 0 });
+    expectStatus('Docs', 'Up to date', 'ok');
+    expect(overall()).toBe('All folders up to date');
+  });
+
+  test('DC2: with automatic backup off the card still says out of date', async () => {
+    const env = await signedInHome([checked()], LINKS, { autoBackup: false });
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    await push(env, { ok: true, changed: 1 });
+    expectStatus('Docs', 'Out of date \u00b7 1 file to back up', 'warn');
+    expect(overall()).toBe('1 folder needs attention \u00b7 automatic backup is off');
+    await push(env, { ok: true, changed: 0 });
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    expect(overall()).not.toMatch(/automatic backup is off/);
+  });
+
+  test('DC2: only the folder in the event changes', async () => {
+    const env = await signedInHome(
+      [checked(), folder(2, 'Photos', { last_checked_at: Date.now() - HOUR })],
+      { 1: '/home/u/Docs', 2: '/home/u/Photos' },
+    );
+    await push(env, { ok: true, changed: 3 });
+    expectStatus('Docs', 'Out of date \u00b7 3 files waiting to back up', 'warn');
+    expectStatus('Photos', 'Up to date', 'ok');
+    expect(overall()).toBe('1 folder needs attention');
+  });
+
+  test('DC3: a failed scan never says Up to date', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await push(env, { ok: false, changed: 0 });
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    expect(text($('#dashboard'))).not.toMatch(/up to date/i);
+  });
+
+  test('DC3: a running backup and a failed one win over the count', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await push(env, { ok: true, changed: 2 });
+    expectStatus('Docs', 'Out of date \u00b7 2 files waiting to back up', 'warn');
+    env.schedulerState({ folderId: 1, state: 'running' });
+    await settle();
+    expectStatus('Docs', 'Backing up', 'busy');
+    env.schedulerState({ folderId: 1, state: 'error' });
+    await settle();
+    expectStatus('Docs', 'Backup failed', 'bad');
+    expect(overall()).toBe('1 folder needs attention');
+  });
+
+  test('DC4: show() fills the cards from getChanges and starts a refresh of all folders', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    env.bridge.getChanges.mockClear();
+    env.bridge.refreshChanges.mockClear();
+    env.changes = { 1: { ok: true, changed: 3, at: Date.now() } };
+    await window.Dashboard.show();
+    await settle();
+    expect(env.bridge.getChanges).toHaveBeenCalled();
+    expect(env.bridge.refreshChanges).toHaveBeenCalledWith(null);
+    expectStatus('Docs', 'Out of date \u00b7 3 files waiting to back up', 'warn');
+  });
+
+  test('DC4: show() does not wait for the refresh', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    env.bridge.refreshChanges.mockReturnValue(new Promise(() => {}));
+    await expect(Promise.race([
+      window.Dashboard.show().then(() => 'shown'),
+      new Promise((resolve) => setTimeout(() => resolve('stuck'), 1500)),
+    ])).resolves.toBe('shown');
+    expect(env.bridge.refreshChanges).toHaveBeenCalledWith(null);
+  });
+
+  test('DC4: a refresh that rejects or fails does not break the page', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    env.bridge.refreshChanges.mockRejectedValue(new Error('gone'));
+    env.bridge.getChanges.mockResolvedValue(fail('internal_error'));
+    await window.Dashboard.show();
+    await settle();
+    expect(folderCard('Docs')).toBeTruthy();
+    expect(text($('#dashboard'))).not.toMatch(/up to date/i);
+  });
+
+  test('DC5: reset forgets the counts', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await push(env, { ok: true, changed: 2 });
+    expectStatus('Docs', 'Out of date \u00b7 2 files waiting to back up', 'warn');
+    window.Dashboard.reset();
+    env.changes = {};
+    await window.Dashboard.show();
+    await settle();
+    expect(text($('#dashboard'))).not.toMatch(/out of date/i);
+  });
+
+  test('DC5: an event for a folder that is not on the page does nothing', async () => {
+    const env = await signedInHome([checked()], LINKS);
+    await expect(push(env, { folderId: 99, ok: true, changed: 5 })).resolves.toBeUndefined();
+    expectStatus('Docs', 'Up to date', 'ok');
+  });
+
+  test.each([
+    ['no event', undefined],
+    ['a string', 'x'],
+    ['a string folder id', { folderId: '1', ok: true, changed: 2 }],
+  ])('DC5: %s is ignored', async (_label, event) => {
+    const env = await signedInHome([checked()], LINKS);
+    expect(() => env.changeListeners.forEach((cb) => cb(event))).not.toThrow();
+    await settle();
+    expectStatus('Docs', 'Up to date', 'ok');
+  });
+
+  test('DC6: a bridge without the change scan still renders, and never says Up to date', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' }, {}, { changesApi: false });
+    env.routes['GET /backup/api/folders'] = () => http(200, { folders: [checked()] });
+    env.bridge.getFolderLinks.mockResolvedValue(ok({ links: LINKS }));
+    await check();
+    expect(typeof env.bridge.getChanges).toBe('undefined');
+    expectStatus('Docs', 'Checked 1 hour ago', 'info');
+    await expect(window.Dashboard.show()).resolves.not.toThrow();
+    await settle();
+    expect(folderCard('Docs')).toBeTruthy();
+  });
 });

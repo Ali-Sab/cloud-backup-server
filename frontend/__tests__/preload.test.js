@@ -36,6 +36,9 @@ const INVOKE = [
   ['downloadAll', 'download:start', 2],
   ['cancelDownload', 'download:cancel', 0],
   ['getDownload', 'download:state', 0],
+  // The preload name differs from the CHANNELS key here (the fourth field).
+  ['getChanges', 'changes:get', 0, 'changesGet'],
+  ['refreshChanges', 'changes:refresh', 1, 'changesRefresh'],
 ];
 
 const ON = [
@@ -44,6 +47,7 @@ const ON = [
   ['onDirectoryChange', 'directory-changed', 'DIRECTORY_CHANGED'],
   ['onSchedulerState', 'backup-scheduler-state', 'BACKUP_SCHEDULER_STATE'],
   ['onDownloadProgress', 'download-progress', 'DOWNLOAD_PROGRESS'],
+  ['onFolderChanges', 'folder-changes', 'FOLDER_CHANGES'],
 ];
 
 /** Loads the preload on a fresh Electron mock. */
@@ -62,25 +66,25 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 32 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 35 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(35);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
-    expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name]) => name).sort());
+    expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());
     expect(t.ipc.invoke).not.toHaveBeenCalled();
   });
 
-  test.each(INVOKE)('P2: %s invokes %s with its %d listed arguments only', async (name, channel, count) => {
+  test.each(INVOKE)('P2: %s invokes %s with its %d listed arguments only', async (name, channel, count, key = name) => {
     const t = load();
     const result = Promise.resolve({ ok: true, data: { name } });
     t.ipc.invoke.mockReturnValue(result);
     const args = [{ a: 1 }, 'second', 'extra', { more: true }];
     await expect(t.api[name](...args)).resolves.toEqual({ ok: true, data: { name } });
-    expect(t.CHANNELS[name]).toBe(channel);
+    expect(t.CHANNELS[key]).toBe(channel);
     expect(t.ipc.invoke).toHaveBeenCalledTimes(1);
     expect(t.ipc.invoke.mock.calls[0]).toStrictEqual([channel, ...args.slice(0, count)]);
   });

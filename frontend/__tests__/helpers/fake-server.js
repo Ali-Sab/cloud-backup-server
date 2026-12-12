@@ -4,6 +4,7 @@
 
 const fs = require('fs');
 const { sha256 } = require('./tmp');
+const { TransportError } = require('../../src/main/errors');
 
 const reply = (status, body = null, retryAfterMs = null) => ({ status, body, retryAfterMs });
 const inBinFolder = () => reply(410, { error: 'folder_in_bin' });
@@ -255,6 +256,25 @@ function header(headers, name) {
   return key === undefined ? undefined : String(headers[key]);
 }
 
+/**
+ * A content hook that acts as the real transport does with a signal: it writes part of the body,
+ * waits for the abort, removes the part and rejects with `cancelled`. `call.started` is set when
+ * the part is on disk. Without a signal it fails at once, so a missing signal is a clear error.
+ */
+async function stallUntilAbort(call, part = 'part of the body') {
+  const { signal } = call.options || {};
+  if (!signal) throw new Error('transport.download got no signal');
+  fs.writeFileSync(call.destPath, part, { flag: 'wx' });
+  call.started = true;
+  await new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', resolve, { once: true });
+  });
+  fs.rmSync(call.destPath, { force: true });
+  throw new TransportError('cancelled');
+}
+
 module.exports = {
+  stallUntilAbort,
   FakeServer, header, reply, inBinFolder, notFound, unauthorized, authDown, busy, bodyTimeout,
 };

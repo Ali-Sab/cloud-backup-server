@@ -248,8 +248,12 @@ describe('createHandlers', () => {
     const arg = { folderId: 7, path: 'a', versionId: 3, maxBytes: 1e12, root: '/', extra: true };
     await expect(t.call('restoreVersion', arg)).resolves.toEqual({ status: 'restored', preserved: false });
     expect(t.engine.restore.mock.calls[0]).toHaveLength(1);
-    expect(t.engine.restore.mock.calls[0][0]).toEqual({ folderId: 7, path: 'a', versionId: 3 });
-    expect(Object.keys(t.engine.restore.mock.calls[0][0]).sort()).toEqual(['folderId', 'path', 'versionId']);
+    // The signal is made here, so the renderer cannot send one.
+    expect(t.engine.restore.mock.calls[0][0]).toEqual({
+      folderId: 7, path: 'a', versionId: 3, signal: expect.any(AbortSignal),
+    });
+    expect(Object.keys(t.engine.restore.mock.calls[0][0]).sort())
+      .toEqual(['folderId', 'path', 'signal', 'versionId']);
   });
 
   test('N6: restore passes uploaded through unchanged', async () => {
@@ -973,5 +977,251 @@ describe('the change scan channels', () => {
       await pending;
       expect(deps.changeScan.refresh).toHaveBeenCalledWith(7);
     });
+  });
+});
+
+describe('cancel of a single-file download', () => {
+  /** engine.restore waits until the test settles it, and records the signal of each call. */
+  function held(t) {
+    const calls = [];
+    t.engine.restore.mockImplementation(({ signal }) => {
+      const d = {};
+      d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+      d.signal = signal;
+      calls.push(d);
+      return d.promise;
+    });
+    return calls;
+  }
+  const arg = (extra = {}) => ({ folderId: 7, path: 'a/b.txt', ...extra });
+  const RESTORED = { status: 'restored', preserved: false, uploaded: true };
+
+  test('the channel is engine:cancel-restore', () => {
+    expect(CHANNELS.cancelRestore).toBe('engine:cancel-restore');
+  });
+
+  test('a cancel aborts the signal of the running restore and says so', async () => {
+    const t = setup();
+    const calls = held(t);
+    const running = t.call('restoreVersion', arg());
+    running.catch(() => {});
+    await delay(5);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].signal.aborted).toBe(false);
+    await expect(t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: true });
+    expect(calls[0].signal.aborted).toBe(true);
+    calls[0].reject(new EngineError('cancelled'));
+    await expect(running).rejects.toMatchObject({ code: 'cancelled' });
+  });
+
+  test('the error code cancelled reaches the renderer as it is', async () => {
+    const t = setup();
+    t.engine.restore.mockRejectedValue(new EngineError('cancelled'));
+    await expect(t.invoke('restoreVersion', arg()))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'cancelled' } });
+  });
+
+  test('the result over IPC has ok and the flag', async () => {
+    const t = setup();
+    await expect(t.invoke('cancelRestore', { folderId: 7, path: 'a/b.txt' }))
+      .resolves.toStrictEqual({ ok: true, data: { cancelled: false } });
+  });
+
+  test('with nothing running it gives cancelled false and touches no engine call', async () => {
+    const t = setup();
+    await expect(t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: false });
+    expect(t.engine.restore).not.toHaveBeenCalled();
+  });
+
+  test('a numeric string id names the same job as the number', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await expect(t.call('cancelRestore', { folderId: '7', path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: true });
+    expect(calls[0].signal.aborted).toBe(true);
+  });
+
+  test.each([
+    ['another path', { folderId: 7, path: 'a/c.txt' }],
+    ['another folder', { folderId: 8, path: 'a/b.txt' }],
+    ['a path in another case', { folderId: 7, path: 'A/b.txt' }],
+  ])('a cancel for %s changes nothing', async (_label, other) => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await expect(t.call('cancelRestore', other)).resolves.toStrictEqual({ cancelled: false });
+    expect(calls[0].signal.aborted).toBe(false);
+  });
+
+  test('a path and a folder id cannot be joined into another key', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', { folderId: 1, path: '2\nx' }).catch(() => {});
+    await delay(5);
+    await expect(t.call('cancelRestore', { folderId: 12, path: 'x' })).resolves.toStrictEqual({ cancelled: false });
+    expect(calls[0].signal.aborted).toBe(false);
+  });
+
+  test('a cancel aborts only the named job', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg({ path: 'one' })).catch(() => {});
+    t.call('restoreVersion', arg({ path: 'two' })).catch(() => {});
+    await delay(5);
+    expect(calls).toHaveLength(2);
+    await t.call('cancelRestore', { folderId: 7, path: 'two' });
+    expect(calls[0].signal.aborted).toBe(false);
+    expect(calls[1].signal.aborted).toBe(true);
+  });
+
+  test.each([
+    ['no argument', undefined],
+    ['null', null],
+    ['a string', 'a'],
+    ['a number', 5],
+    ['an array', []],
+    ['no folder id', { path: 'a' }],
+    ['a zero folder id', { folderId: 0, path: 'a' }],
+    ['a negative folder id', { folderId: -1, path: 'a' }],
+    ['a fraction as folder id', { folderId: 1.5, path: 'a' }],
+    ['an object as folder id', { folderId: { x: 1 }, path: 'a' }],
+    ['a word as folder id', { folderId: 'seven', path: 'a' }],
+    ['no path', { folderId: 7 }],
+    ['a number as path', { folderId: 7, path: 5 }],
+    ['null as path', { folderId: 7, path: null }],
+    ['an array as path', { folderId: 7, path: ['a'] }],
+  ])('%s is invalid_argument and aborts nothing', async (_label, bad) => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await expect(t.call('cancelRestore', bad)).rejects.toMatchObject(invalidArgument);
+    expect(calls[0].signal.aborted).toBe(false);
+  });
+
+  test('a second restore of the same file while one runs is download_running, and the engine is not asked', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await expect(t.call('restoreVersion', arg({ versionId: 4 })))
+      .rejects.toMatchObject({ name: 'AppError', code: 'download_running' });
+    expect(t.engine.restore).toHaveBeenCalledTimes(1);
+    expect(calls[0].signal.aborted).toBe(false);
+  });
+
+  test('another file or another folder may run at the same time', async () => {
+    const t = setup();
+    held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    t.call('restoreVersion', arg({ path: 'other' })).catch(() => {});
+    t.call('restoreVersion', arg({ folderId: 8 })).catch(() => {});
+    await delay(5);
+    expect(t.engine.restore).toHaveBeenCalledTimes(3);
+  });
+
+  test('the registry entry is removed when the restore ends, so the file can be restored again', async () => {
+    const t = setup();
+    t.engine.restore.mockResolvedValue(RESTORED);
+    await t.call('restoreVersion', arg());
+    await expect(t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: false });
+    await expect(t.call('restoreVersion', arg())).resolves.toEqual(RESTORED);
+    expect(t.engine.restore).toHaveBeenCalledTimes(2);
+  });
+
+  test('the registry entry is removed when the restore fails', async () => {
+    const t = setup();
+    t.engine.restore.mockRejectedValueOnce(new EngineError('download_failed'));
+    await expect(t.call('restoreVersion', arg())).rejects.toMatchObject({ code: 'download_failed' });
+    await expect(t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: false });
+    t.engine.restore.mockResolvedValue(RESTORED);
+    await expect(t.call('restoreVersion', arg())).resolves.toEqual(RESTORED);
+  });
+
+  test('the registry entry is removed when the engine throws at once', async () => {
+    const t = setup();
+    t.engine.restore.mockImplementationOnce(() => { throw new EngineError('invalid_argument'); });
+    await expect(t.call('restoreVersion', arg())).rejects.toMatchObject({ code: 'invalid_argument' });
+    t.engine.restore.mockResolvedValue(RESTORED);
+    await expect(t.call('restoreVersion', arg())).resolves.toEqual(RESTORED);
+  });
+
+  test('a cancel does not remove the entry of a newer job for the same file', async () => {
+    const t = setup();
+    const calls = held(t);
+    const first = t.call('restoreVersion', arg());
+    first.catch(() => {});
+    await delay(5);
+    await t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' });
+    calls[0].reject(new EngineError('cancelled'));
+    await first.catch(() => {});
+    const second = t.call('restoreVersion', arg());
+    second.catch(() => {});
+    await delay(5);
+    expect(calls).toHaveLength(2);
+    await expect(t.call('cancelRestore', { folderId: 7, path: 'a/b.txt' })).resolves.toStrictEqual({ cancelled: true });
+    expect(calls[1].signal.aborted).toBe(true);
+  });
+
+  test('a sign-out aborts every running restore', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg({ path: 'one' })).catch(() => {});
+    t.call('restoreVersion', arg({ path: 'two' })).catch(() => {});
+    await delay(5);
+    await t.call('signOut');
+    expect(calls.map((c) => c.signal.aborted)).toEqual([true, true]);
+  });
+
+  test('a sign-out aborts the restore before it waits for the server', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    t.appState.signOut.mockReturnValue(new Promise(() => {}));
+    t.call('signOut').catch(() => {});
+    await delay(5);
+    expect(calls[0].signal.aborted).toBe(true);
+  });
+
+  test('a sign-out that fails still aborts the restores', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    t.appState.signOut.mockRejectedValue(new AppError('token_store_failed'));
+    await expect(t.call('signOut')).rejects.toMatchObject({ code: 'token_store_failed' });
+    expect(calls[0].signal.aborted).toBe(true);
+  });
+
+  test('a change of the server address aborts every running restore', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await t.call('setServerUrl', 'https://other.example');
+    expect(calls[0].signal.aborted).toBe(true);
+  });
+
+  test('a server address that did not change aborts nothing', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.appState.setServerUrl.mockReturnValue({ serverUrl: 'https://h', changed: false });
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await t.call('setServerUrl', 'https://h');
+    expect(calls[0].signal.aborted).toBe(false);
+  });
+
+  test('a new sign-in aborts every running restore', async () => {
+    const t = setup();
+    const calls = held(t);
+    t.call('restoreVersion', arg()).catch(() => {});
+    await delay(5);
+    await t.call('signIn');
+    expect(calls[0].signal.aborted).toBe(true);
   });
 });

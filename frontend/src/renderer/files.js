@@ -248,6 +248,8 @@ function actionErrorText(code) {
       return 'Could not find this version on the server.';
     case 'download_failed':
       return 'Could not download this version.';
+    case 'cancelled':
+      return 'Download cancelled.';
     case 'folder_deleted':
       return 'This folder was deleted forever on the server.';
     case 'folder_in_bin':
@@ -1032,7 +1034,7 @@ if (typeof module !== 'undefined') {
       return 'Downloaded ' + job.done + ' of ' + fileCount(job.total) + '. '
         + job.failed + ' could not be downloaded.';
     }
-    if (job.state === 'cancelled') return 'Stopped. ' + count;
+    if (job.state === 'cancelled') return 'Cancelled. ' + count;
     if (job.state === 'disk_full') return 'The disk is full. ' + count + ' Free some space, then download again.';
     let why = DOWNLOAD_STOP_REASONS.has(job.reason) ? ' ' + actionErrorText(job.reason) : '';
     if (job.reason === 'too_many_errors') {
@@ -1050,7 +1052,7 @@ if (typeof module !== 'undefined') {
       const here = (starting ? _startFolderId : job.folderId) === currentFolderId;
       let text;
       if (_jobStopping) {
-        text = starting ? 'Cancelling…' : 'Stopping after this file…';
+        text = starting ? 'Cancelling…' : 'Stopping…';
       } else if (!here) {
         text = 'A download is running in another folder.';
       } else if (starting) {
@@ -1614,6 +1616,7 @@ if (typeof module !== 'undefined') {
     const skipped = skippedFiles.has(relPath);
     const status = uploadStatus.get(relPath);
     const li = make('li', undefined, {
+      'data-path': relPath,
       class: 'file-item list-row'
         + (isCloudOnly ? ' cloud-only' : '')
         + (status === 'outdated' ? ' outdated-file' : '')
@@ -1660,14 +1663,18 @@ if (typeof module !== 'undefined') {
 
     if (isCloudOnly) {
       // A skipped cloud-only row says so; the menu then offers Include.
-      actions.appendChild(skipped
+      const statusEl = skipped
         ? buildStatusText('skipped')
-        : make('span', CLOUD_ONLY_STATUS_TEXT, { class: 'file-status-text cloud-only' }));
+        : make('span', CLOUD_ONLY_STATUS_TEXT, { class: 'file-status-text cloud-only' });
+      actions.appendChild(statusEl);
       const dlBtn = make('button', undefined, {
         class: 'cloud-download-btn', title: 'Download from cloud',
       });
       setIconButton(dlBtn, 'cloud-download', 'md', '☁');
-      dlBtn.addEventListener('click', function () { downloadCloudFile(relPath); });
+      dlBtn.addEventListener('click', function () {
+        if (fileDownloads.has(downloadKey(currentFolderId, relPath))) cancelCloudDownload(relPath);
+        else downloadCloudFile(relPath);
+      });
       actions.appendChild(dlBtn);
 
       const delBtn = make('button', undefined, { class: 'cloud-delete-btn', title: 'Delete from cloud' });
@@ -1694,6 +1701,7 @@ if (typeof module !== 'undefined') {
       actions.appendChild(buildPreviewButton(entry));
     }
     li.appendChild(actions);
+    if (isCloudOnly) paintDownloadRow(li, relPath);
 
     const hasMenu = entry && (isCloudOnly ? skipped : (!isLink && !neverBackedUp));
     if (hasMenu) {
@@ -1842,18 +1850,87 @@ if (typeof module !== 'undefined') {
 
   // ---- Cloud download -----------------------------------------------------
 
+  // Files that download now, as folderId + newline + path. A row drawn again reads this set.
+  const fileDownloads = new Set();
+  // When each download started, and which ones the user cancelled (until the call settles).
+  const fileDownloadStart = new Map();
+  const fileCancelling = new Set();
+  // A double click on the icon must not cancel the download it just started.
+  const CANCEL_GRACE_MS = 400;
+
+  function downloadKey(folderId, relativePath) {
+    return folderId + '\n' + relativePath;
+  }
+
+  // The row of a cloud-only file is either in its download look or in its Cancel look.
+  function paintDownloadRow(li, relativePath) {
+    const running = fileDownloads.has(downloadKey(currentFolderId, relativePath));
+    const btn = li.querySelector('.cloud-download-btn, .cloud-cancel-btn');
+    const status = li.querySelector('.file-status-text');
+    const del = li.querySelector('.cloud-delete-btn');
+    if (!btn || !status) return;
+    if (running) {
+      btn.className = 'cloud-cancel-btn';
+      btn.setAttribute('title', 'Cancel download');
+      btn.textContent = 'Cancel';
+      const cancelling = fileCancelling.has(downloadKey(currentFolderId, relativePath));
+      btn.disabled = cancelling;
+      status.textContent = cancelling ? 'Cancelling…' : 'Downloading…';
+    } else {
+      btn.className = 'cloud-download-btn';
+      btn.disabled = false;
+      btn.setAttribute('title', 'Download from cloud');
+      setIconButton(btn, 'cloud-download', 'md', '☁');
+      status.textContent = skippedFiles.has(relativePath)
+        ? STATUS_VIEWS.skipped.text : CLOUD_ONLY_STATUS_TEXT;
+    }
+    // The Cancel button takes the width of the delete slot as well.
+    if (del) del.style.display = running ? 'none' : '';
+  }
+
+  function paintDownloadRows(relativePath) {
+    const rows = document.querySelectorAll('li.file-item[data-path]');
+    for (const li of rows) {
+      if (li.getAttribute('data-path') === relativePath) paintDownloadRow(li, relativePath);
+    }
+  }
+
+  async function cancelCloudDownload(relativePath) {
+    const key = downloadKey(currentFolderId, relativePath);
+    if (!fileDownloads.has(key) || fileCancelling.has(key)) return;
+    if (Date.now() - (fileDownloadStart.get(key) || 0) < CANCEL_GRACE_MS) return;
+    fileCancelling.add(key);
+    paintDownloadRows(relativePath);
+    try {
+      await electronAPI.cancelRestore({ folderId: currentFolderId, path: relativePath });
+    } catch {
+      // The download ends by itself and shows its own result.
+    }
+  }
+
   async function downloadCloudFile(relativePath) {
     if (!currentFolderId) return;
+    const folderId = currentFolderId;
+    const key = downloadKey(folderId, relativePath);
+    if (fileDownloads.has(key)) return;
+    fileDownloads.add(key);
+    fileDownloadStart.set(key, Date.now());
+    paintDownloadRows(relativePath);
     let r;
     try {
-      r = await electronAPI.restoreVersion({ folderId: currentFolderId, path: relativePath });
+      r = await electronAPI.restoreVersion({ folderId, path: relativePath });
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
     }
+    fileDownloads.delete(key);
+    fileDownloadStart.delete(key);
+    fileCancelling.delete(key);
+    if (folderId === currentFolderId) paintDownloadRows(relativePath);
 
     if (!r || !r.ok) {
       const code = (r && r.error && r.error.code) || 'internal_error';
       if (code === 'signed_out') window.Auth.checkSession();
+      else if (code === 'cancelled') window.UI.toast('Download cancelled', 'info');
       else window.UI.toast(actionErrorText(code), 'error');
       return;
     }

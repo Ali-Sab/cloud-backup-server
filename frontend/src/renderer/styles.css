@@ -568,6 +568,7 @@ input.input-error:focus {
 .file-actions .file-status-text { grid-column: 1; justify-self: end; }
 .file-actions .icon-slot,
 .file-actions .cloud-download-btn { grid-column: 2; }
+.file-actions .cloud-cancel-btn { grid-column: 2 / span 2; }
 .file-actions .cloud-archive-btn,
 .file-actions .cloud-delete-btn { grid-column: 3; }
 .file-actions .file-info-btn { grid-column: 4; }
@@ -642,6 +643,26 @@ input.input-error:focus {
   width: 32px;
   height: 24px;
   margin-left: auto;
+}
+
+/* The Cancel button of a running download: a word, so it needs more than the icon box. */
+.cloud-cancel-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 0.8rem;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  color: var(--color-primary);
+  cursor: pointer;
+}
+.cloud-cancel-btn:hover {
+  border-color: var(--color-primary);
+  background: rgba(79, 142, 247, 0.1);
 }
 
 /* Only real buttons keep a border — the status slot is a status, not a control. */

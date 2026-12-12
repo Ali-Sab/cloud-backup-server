@@ -176,6 +176,7 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.onDownloadProgress = jest.fn((cb) => { env.downloadListeners.push(cb); return () => {}; });
   bridge.downloadAll = jest.fn(async () => ok({ started: false, reason: 'nothing' }));
   bridge.cancelDownload = jest.fn(async () => ok());
+  bridge.cancelRestore = jest.fn(async () => ok({ cancelled: true }));
   bridge.getDownload = jest.fn(async () => ok(null));
   env.bridge = bridge;
   window.electronAPI = bridge;
@@ -6797,18 +6798,19 @@ describe('download a whole folder', () => {
       expect(barText()).toMatch(/Downloading [12] of 3 · 20 B of 60 B/);
     });
 
-    test('Cancel asks the main process and says that the current file still ends', async () => {
+    test('Cancel asks the main process and says Stopping, then Cancelled with the count', async () => {
       const env = await browse();
       await startJob(env);
       await click(barButton('Cancel'));
       expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
-      expect(barText()).toContain('Stopping after this file…');
+      expect(barText()).toContain('Stopping…');
+      expect(barText()).not.toContain('after this file');
       // The state of the file that was already running arrives after the click.
       await emit(env, job({ done: 1, bytesDone: 20 }));
-      expect(barText()).toContain('Stopping after this file…');
+      expect(barText()).toContain('Stopping…');
       await emit(env, job({ state: 'cancelled', done: 1, bytesDone: 20 }));
-      expect(barText()).toContain('Stopped. 1 of 3 downloaded.');
-      expect(barText()).not.toContain('Stopping');
+      expect(barText()).toContain('Cancelled. 1 of 3 downloaded.');
+      expect(barText()).not.toContain('Stopp');
     });
   });
 
@@ -6822,7 +6824,7 @@ describe('download a whole folder', () => {
 
     test.each([
       ['done', END, 'Downloaded 3 files.'],
-      ['cancelled', { state: 'cancelled', done: 1 }, 'Stopped. 1 of 3 downloaded.'],
+      ['cancelled', { state: 'cancelled', done: 1 }, 'Cancelled. 1 of 3 downloaded.'],
       ['disk_full', { state: 'disk_full', done: 2 },
         'The disk is full. 2 of 3 downloaded. Free some space, then download again.'],
       ['stopped, folder in the bin', { state: 'stopped', reason: 'folder_in_bin', done: 1 },
@@ -6977,7 +6979,7 @@ describe('download a whole folder', () => {
       expect(dlButton().disabled).toBe(true);
       await click(barButton('Cancel'));
       expect(env.bridge.cancelDownload).toHaveBeenCalledTimes(1);
-      expect(barText()).toContain('Stopping after this file…');
+      expect(barText()).toContain('Stopping…');
       // The end of that job is not the business of this folder.
       await emit(env, job({ folderId: 2, state: 'cancelled', done: 2 }));
       expect(shown(bar())).toBe(false);
@@ -7035,7 +7037,7 @@ describe('download a whole folder', () => {
       expect(barButton('Cancel').disabled).toBe(true);
       answer.resolve(ok({ started: true, state: job({ state: 'cancelled' }) }));
       await settle();
-      expect(barText()).toContain('Stopped. 0 of 3 downloaded.');
+      expect(barText()).toContain('Cancelled. 0 of 3 downloaded.');
     });
 
     test.each([
@@ -7054,11 +7056,11 @@ describe('download a whole folder', () => {
       const env = await browse();
       await startJob(env);
       await emit(env, job({ state: 'cancelled', done: 1 }));
-      expect(barText()).toContain('Stopped.');
+      expect(barText()).toContain('Cancelled.');
       env.bridge.downloadAll.mockReturnValue(deferred().promise);
       await click(dlButton());
       expect(barText()).toContain('Getting ready…');
-      expect(barText()).not.toContain('Stopped.');
+      expect(barText()).not.toContain('Cancelled.');
     });
   });
 
@@ -7436,5 +7438,260 @@ describe('dashboard with the change scan', () => {
     await expect(window.Dashboard.show()).resolves.not.toThrow();
     await settle();
     expect(folderCard('Docs')).toBeTruthy();
+  });
+});
+
+describe('F6b: cancel of a single-file download', () => {
+  const PATH = 'gone/doc.pdf';
+  const cloud = (p) => ({ path: p, missing_since: 1, current: { size: 1234, mtime_ms: 12 } });
+
+  // The row ignores a Cancel in the first 400 ms. The test moves the clock, it never waits.
+  const GRACE = 400;
+  let now;
+  let live = null;
+  let dateNow;
+  beforeEach(() => {
+    now = 1.8e12;
+    dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    live = null;
+  });
+  afterEach(async () => {
+    // A download that is still open must not outlive the test: end it and let its tail run here.
+    if (live) {
+      live.downloads.forEach((resolve) => resolve(fail('cancelled')));
+      await settle();
+    }
+    dateNow.mockRestore();
+  });
+  const later = (ms = GRACE) => { now += ms; };
+
+  /** One cloud-only file. restoreVersion stays open until `finish` settles it. */
+  async function running(paths = [PATH]) {
+    const env = load({});
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([], paths.map(cloud)));
+    env.downloads = [];
+    env.bridge.restoreVersion.mockImplementation(() => new Promise((resolve) => { env.downloads.push(resolve); }));
+    await openFiles(env);
+    live = env;
+    return env;
+  }
+  const name = (p) => p.split('/').pop();
+  const cancelBtn = (n = 'doc.pdf') => rowFor(n).querySelector('.cloud-cancel-btn');
+  const downloadBtn = (n = 'doc.pdf') => rowFor(n).querySelector('.cloud-download-btn');
+  const statusWord = (n = 'doc.pdf') => text(rowFor(n).querySelector('.file-status-text'));
+  const errorToasts = (env) => env.toast.mock.calls.filter((c) => c[1] === 'error');
+
+  test('the row button turns into Cancel, with its own class and title, and the status says Downloading', async () => {
+    const env = await running();
+    expect(statusWord()).toBe('Cloud only');
+    await click(downloadBtn());
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+    expect(downloadBtn()).toBeNull();
+    const btn = cancelBtn();
+    expect(btn).toBeTruthy();
+    expect(btn.tagName).toBe('BUTTON');
+    expect(text(btn)).toBe('Cancel');
+    expect(btn.getAttribute('title')).toBe('Cancel download');
+    expect(statusWord()).toBe('Downloading…');
+  });
+
+  test('Cancel sends the folder and the path of the row', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later();
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).toHaveBeenCalledTimes(1);
+    expect(env.bridge.cancelRestore).toHaveBeenCalledWith({ folderId: 1, path: PATH });
+  });
+
+  test('a cancelled result gives the info toast, no red toast, no refresh, and the download button returns', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    const statuses = env.bridge.localStatus.mock.calls.length;
+    later();
+    await click(cancelBtn());
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    expect(env.toast).toHaveBeenCalledWith('Download cancelled', 'info');
+    expect(errorToasts(env)).toEqual([]);
+    expect(toasts(env).some((t) => t.startsWith('Downloaded'))).toBe(false);
+    expect(toasts(env)).not.toContain('Something went wrong. Try again.');
+    expect(env.bridge.readDirectory.mock.calls.length).toBe(reads);
+    expect(env.bridge.localStatus.mock.calls.length).toBe(statuses);
+    expect(cancelBtn()).toBeNull();
+    expect(downloadBtn()).toBeTruthy();
+    expect(downloadBtn().getAttribute('title')).toBe('Download from cloud');
+    expect(statusWord()).toBe('Cloud only');
+  });
+
+  test('after a cancel the file can be downloaded again', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later();
+    await click(cancelBtn());
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    await click(downloadBtn());
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(2);
+    expect(cancelBtn()).toBeTruthy();
+  });
+
+  test('a finished download shows the success toast, refreshes, and drops the Cancel button', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: PATH, status: 'done' }]));
+    env.downloads[0](ok({ status: 'restored', preserved: false, uploaded: true }));
+    await settle();
+    expect(env.toast).toHaveBeenCalledWith('Downloaded: doc.pdf', 'success');
+    expect(env.bridge.readDirectory.mock.calls.length).toBeGreaterThan(reads);
+    expect(env.toast).not.toHaveBeenCalledWith('Download cancelled', 'info');
+    expect(document.querySelector('.cloud-cancel-btn')).toBeNull();
+  });
+
+  test('another error keeps its red toast, and the download button returns', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    env.downloads[0](fail('download_failed'));
+    await settle();
+    expect(env.toast).toHaveBeenCalledWith('Could not download this version.', 'error');
+    expect(env.toast).not.toHaveBeenCalledWith('Download cancelled', 'info');
+    expect(cancelBtn()).toBeNull();
+    expect(downloadBtn()).toBeTruthy();
+    expect(statusWord()).toBe('Cloud only');
+  });
+
+  test('a bridge that throws gives the red toast, and the download button returns', async () => {
+    const env = await running();
+    env.bridge.restoreVersion.mockRejectedValue(new Error('gone'));
+    await click(downloadBtn());
+    expect(errorToasts(env)).toHaveLength(1);
+    expect(cancelBtn()).toBeNull();
+    expect(downloadBtn()).toBeTruthy();
+  });
+
+  test('the metadata modal download ignores a click while the file downloads', async () => {
+    const env = await running();
+    await click(rowFor('doc.pdf').querySelector('.file-info-btn'));
+    await click(downloadBtn());
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+    await click(rowFor('doc.pdf').querySelector('.file-info-btn'));
+    const modalBtn = $('#metadata-modal .modal-action-download');
+    expect(modalBtn).toBeTruthy();
+    await click(modalBtn);
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+    expect(env.bridge.cancelRestore).not.toHaveBeenCalled();
+  });
+
+  test('two files download and cancel on their own', async () => {
+    const env = await running(['gone/a.pdf', 'gone/b.pdf']);
+    await click(downloadBtn('a.pdf'));
+    await click(downloadBtn('b.pdf'));
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(2);
+    expect(cancelBtn('a.pdf')).toBeTruthy();
+    expect(cancelBtn('b.pdf')).toBeTruthy();
+    later();
+    await click(cancelBtn('b.pdf'));
+    expect(env.bridge.cancelRestore).toHaveBeenCalledTimes(1);
+    expect(env.bridge.cancelRestore).toHaveBeenCalledWith({ folderId: 1, path: 'gone/b.pdf' });
+    env.downloads[1](fail('cancelled'));
+    await settle();
+    expect(cancelBtn('a.pdf')).toBeTruthy();
+    expect(downloadBtn('b.pdf')).toBeTruthy();
+    expect(statusWord('a.pdf')).toBe('Downloading…');
+    expect(statusWord('b.pdf')).toBe('Cloud only');
+  });
+
+  test('a row that is drawn again while the file downloads still shows Cancel', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    env.dirChange({ folderId: 1 });
+    await settle();
+    expect(cancelBtn()).toBeTruthy();
+    expect(downloadBtn()).toBeNull();
+    expect(statusWord()).toBe('Downloading…');
+    later();
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).toHaveBeenCalledWith({ folderId: 1, path: PATH });
+  });
+
+  test('a row that is drawn again after the end shows the download button', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    env.dirChange({ folderId: 1 });
+    await settle();
+    expect(cancelBtn()).toBeNull();
+    expect(downloadBtn()).toBeTruthy();
+  });
+
+  test('the folder download bar is not affected by a single-file cancel', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later();
+    await click(cancelBtn());
+    expect(env.bridge.cancelDownload).not.toHaveBeenCalled();
+  });
+
+  test('a click on Cancel in the first 400 ms is ignored (a double click on the icon)', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later(GRACE - 1);
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).not.toHaveBeenCalled();
+    expect(statusWord()).toBe('Downloading…');
+    expect(cancelBtn().disabled).toBe(false);
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+    later(1);
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).toHaveBeenCalledTimes(1);
+  });
+
+  test('the grace time counts from the start of each download', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later(5000);
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    await click(downloadBtn());
+    later(GRACE - 1);
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).not.toHaveBeenCalled();
+  });
+
+  test('after Cancel the row shows a disabled Cancelling… until the call settles', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later();
+    await click(cancelBtn());
+    expect(statusWord()).toBe('Cancelling…');
+    expect(cancelBtn().disabled).toBe(true);
+    expect(text(cancelBtn())).toBe('Cancel');
+    await click(cancelBtn());
+    expect(env.bridge.cancelRestore).toHaveBeenCalledTimes(1);
+    // A row drawn again keeps the state.
+    env.dirChange({ folderId: 1 });
+    await settle();
+    expect(statusWord()).toBe('Cancelling…');
+    expect(cancelBtn().disabled).toBe(true);
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    expect(downloadBtn()).toBeTruthy();
+    expect(downloadBtn().disabled).toBe(false);
+    expect(statusWord()).toBe('Cloud only');
+  });
+
+  test('a new download after Cancelling… starts with an enabled Cancel', async () => {
+    const env = await running();
+    await click(downloadBtn());
+    later();
+    await click(cancelBtn());
+    env.downloads[0](fail('cancelled'));
+    await settle();
+    await click(downloadBtn());
+    expect(statusWord()).toBe('Downloading…');
+    expect(cancelBtn().disabled).toBe(false);
   });
 });

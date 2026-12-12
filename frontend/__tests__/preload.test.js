@@ -28,6 +28,7 @@ const INVOKE = [
   ['backupFile', 'engine:backup-file', 2],
   ['moveToCloudOnly', 'engine:move-to-cloud-only', 2],
   ['restoreVersion', 'engine:restore', 1],
+  ['cancelRestore', 'engine:cancel-restore', 1],
   ['localStatus', 'engine:local-status', 1],
   ['readServerPreview', 'engine:server-preview', 1],
   ['openMedia', 'media:open', 1],
@@ -66,12 +67,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 35 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 36 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(35);
+    expect(names).toHaveLength(36);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());

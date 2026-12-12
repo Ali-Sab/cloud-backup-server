@@ -6,7 +6,7 @@ class EngineError extends Error {
    *   auth_unavailable | server_unavailable | outside_root | symlink_target | root_unavailable |
    *   invalid_local_name | unsupported_path | local_missing | local_not_file | read_failed |
    *   changed_during_read | local_changed | file_not_found | version_not_found | preserve_failed |
-   *   upload_failed | download_failed | file_in_use
+   *   upload_failed | download_failed | file_in_use | cancelled
    * extra: { status?: number, retryAfterMs?: number, cause?: Error }
    */
   constructor(code, extra = {}) {
@@ -18,7 +18,7 @@ class EngineError extends Error {
 }
 
 class TransportError extends Error {
-  /** codes: signed_out | no_server | invalid_path | network | timeout | response_too_large | local_read | local_write */
+  /** codes: signed_out | no_server | invalid_path | network | timeout | response_too_large | local_read | local_write | cancelled */
   constructor(code, extra = {}) {
     super(code);
     this.name = 'TransportError';

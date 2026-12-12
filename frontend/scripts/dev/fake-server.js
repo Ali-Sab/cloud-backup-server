@@ -121,6 +121,64 @@ function page(items, after, limit) {
   };
 }
 
+// A download that sends its first bytes and then waits. The wait ends when the
+// client closes the connection (counted in <scenario>.closed: the proof that a
+// Cancel reached the network), when a flow creates <scenario>.release, or after
+// `ms` (30 s at most). Only then does it send the rest. <scenario>.hit marks the
+// start of the stall.
+function stallHead(action) {
+  return Number.isInteger(action.bytes) ? Math.max(action.bytes, 1) : 65536;
+}
+
+function stallDownload(req, res, data, action, scenarioFile) {
+  const mark = (suffix, text) => {
+    if (!scenarioFile) return;
+    try {
+      fs.writeFileSync(scenarioFile + suffix, text);
+    } catch (err) {
+      // A missing marker only costs the flow its wait.
+    }
+  };
+  const head = stallHead(action);
+  const ms = Number.isInteger(action.ms) ? Math.min(Math.max(action.ms, 0), 30000) : 30000;
+  res.writeHead(200, {
+    'content-type': 'application/octet-stream',
+    'content-length': data.length,
+    'cache-control': 'no-store',
+  });
+  res.write(data.subarray(0, head));
+  mark('.hit', String(Date.now()));
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let poll = null;
+    const stop = () => {
+      clearInterval(poll);
+      resolve();
+    };
+    // A close before the end of the body is a client that gave up.
+    res.on('close', () => {
+      if (res.writableFinished) return;
+      let n = 0;
+      if (scenarioFile) {
+        try {
+          n = Number(fs.readFileSync(scenarioFile + '.closed', 'utf8')) || 0;
+        } catch (err) {
+          n = 0;
+        }
+      }
+      mark('.closed', String(n + 1));
+      stop();
+    });
+    poll = setInterval(() => {
+      const released = scenarioFile && fs.existsSync(scenarioFile + '.release');
+      if (!released && Date.now() - started < ms) return;
+      clearInterval(poll);
+      if (!res.destroyed) res.end(data.subarray(head));
+      resolve();
+    }, 25);
+  });
+}
+
 function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME, scenarioFile = null }) {
   const now = Date.now();
   const folders = new Map();
@@ -577,6 +635,9 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       if (action && action.type === 'corrupt' && data.length > 0) {
         data = Buffer.from(data);
         data[Math.floor(data.length / 2)] ^= 0xff;
+      }
+      if (action && action.type === 'stall' && data.length > stallHead(action)) {
+        return stallDownload(req, res, data, action, scenarioFile);
       }
       res.writeHead(200, {
         'content-type': 'application/octet-stream',

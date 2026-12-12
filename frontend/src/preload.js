@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   backupFile: invoke('engine:backup-file', 2),
   moveToCloudOnly: invoke('engine:move-to-cloud-only', 2),
   restoreVersion: invoke('engine:restore', 1),
+  cancelRestore: invoke('engine:cancel-restore', 1),
   localStatus: invoke('engine:local-status', 1),
   readServerPreview: invoke('engine:server-preview', 1),
   openMedia: invoke('media:open', 1),

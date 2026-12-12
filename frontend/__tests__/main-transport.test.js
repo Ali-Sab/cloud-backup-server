@@ -811,3 +811,168 @@ describe('createPostJson', () => {
     await expect(t.postJson(URL_, {})).rejects.toMatchObject(failsWith('network'));
   });
 });
+
+describe('a download that is cancelled', () => {
+  const { getEventListeners } = require('events');
+  const data = crypto.randomBytes(256 * 1024);
+
+  /** The real fs.createWriteStream, with an open that can be made slow. */
+  function watchedFs(openDelayMs, onCreate = () => {}) {
+    const seen = { streams: [], openDone: 0 };
+    const createWriteStream = (target, options) => {
+      const slow = {
+        fs: {
+          open: (p, flags, mode, cb) => setTimeout(() => fs.open(p, flags, mode, (...result) => {
+            seen.openDone += 1;
+            cb(...result);
+          }), openDelayMs),
+          write: fs.write, writev: fs.writev, close: fs.close,
+        },
+      };
+      const stream = fs.createWriteStream(target, { ...options, ...slow });
+      seen.streams.push(stream);
+      onCreate();
+      return stream;
+    };
+    return { seen, fs: { ...fs, createWriteStream } };
+  }
+
+  /** Fails the test if the call does not settle soon. The idle timeout is 4 s, so a pass is not the timeout. */
+  async function settles(promise) {
+    let limit;
+    const result = await Promise.race([
+      promise.then((value) => ({ value }), (error) => ({ error })),
+      new Promise((resolve) => { limit = setTimeout(() => resolve({ hung: true }), 1500); }),
+    ]);
+    clearTimeout(limit);
+    expect(result.hung).toBeUndefined();
+    return result;
+  }
+
+  const respondAndStall = (req) => req.respond(200, null).write(Buffer.alloc(1000, 1));
+
+  /** Answers with a part of the body, waits for the file to appear, then aborts. */
+  function stallThenAbort(controller, dest) {
+    return {
+      onEnd: async (req) => {
+        const res = req.respond(200, null);
+        res.write(data.subarray(0, 1000));
+        await waitFor(() => fs.existsSync(dest()));
+        controller.abort();
+      },
+    };
+  }
+
+  test('an abort in the middle of the body gives cancelled and leaves no file', async () => {
+    const controller = new AbortController();
+    let dest;
+    const t = setup(stallThenAbort(controller, () => dest));
+    dest = t.dest;
+    const { error } = await settles(t.transport.download(API, t.dest, { signal: controller.signal }));
+    expect(error).toMatchObject(failsWith('cancelled'));
+    // The file is gone when the call settles, not later.
+    expect(fs.existsSync(t.dest)).toBe(false);
+    expect(t.net.requests).toHaveLength(1);
+    expect(t.net.requests[0].aborted).toBe(true);
+    expect(t.net.requests[0].response.destroyed).toBe(true);
+  });
+
+  test('an abort before the response gives cancelled, aborts the request and makes no file', async () => {
+    const controller = new AbortController();
+    const t = setup({ onEnd: () => setTimeout(() => controller.abort(), 20) });
+    const { error } = await settles(t.transport.download(API, t.dest, { signal: controller.signal }));
+    expect(error).toMatchObject(failsWith('cancelled'));
+    expect(t.net.requests[0].aborted).toBe(true);
+    expect(fs.existsSync(t.dest)).toBe(false);
+  });
+
+  test('an abort during a slow open gives cancelled and leaves no file after the open completes', async () => {
+    const controller = new AbortController();
+    const w = watchedFs(250, () => setTimeout(() => controller.abort(), 20));
+    const t = setup({ onEnd: respondAndStall }, { fs: w.fs });
+    const { error } = await settles(t.transport.download(API, t.dest, { signal: controller.signal }));
+    expect(error).toMatchObject(failsWith('cancelled'));
+    await waitFor(() => w.seen.streams.length === 1 && w.seen.streams[0].closed);
+    await delay(80);
+    expect(w.seen.openDone).toBe(1);
+    expect(fs.existsSync(t.dest)).toBe(false);
+  });
+
+  test('an abort during a slow open does not remove a file that was already there', async () => {
+    const controller = new AbortController();
+    const w = watchedFs(250, () => setTimeout(() => controller.abort(), 20));
+    const t = setup({ onEnd: respondAndStall }, { fs: w.fs });
+    fs.writeFileSync(t.dest, 'mine');
+    const { error } = await settles(t.transport.download(API, t.dest, { signal: controller.signal }));
+    expect(error).toMatchObject(failsWith('cancelled'));
+    await waitFor(() => w.seen.streams.length === 1 && w.seen.streams[0].closed);
+    await delay(80);
+    expect(fs.readFileSync(t.dest, 'utf8')).toBe('mine');
+  });
+
+  test('a signal that is already aborted gives cancelled before any request', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const t = setup({ onEnd: ok });
+    const { error } = await settles(t.transport.download(API, t.dest, { signal: controller.signal }));
+    expect(error).toMatchObject(failsWith('cancelled'));
+    expect(t.net.requests).toHaveLength(0);
+    expect(t.net.fetches).toHaveLength(0);
+    expect(fs.existsSync(t.dest)).toBe(false);
+  });
+
+  test('an abort after the download finished changes nothing', async () => {
+    const controller = new AbortController();
+    const t = setup({ onEnd: (req) => req.respond(200, data) });
+    const result = await t.transport.download(API, t.dest, { signal: controller.signal });
+    expect(result).toMatchObject({ status: 200, sha256: sha256(data), bytes: data.length });
+    controller.abort();
+    await delay(50);
+    expect(sha256(fs.readFileSync(t.dest))).toBe(sha256(data));
+    expect(t.net.requests[0].aborted).toBe(false);
+  });
+
+  test('a signal that is never aborted does not change a normal download', async () => {
+    const controller = new AbortController();
+    const t = setup({ onEnd: (req) => req.respond(200, data) });
+    await expect(t.transport.download(API, t.dest, { maxBytes: data.length, signal: controller.signal }))
+      .resolves.toMatchObject({ status: 200, bytes: data.length });
+  });
+
+  test('the abort listener is removed after a success, a status error and a cancel', async () => {
+    const ok200 = new AbortController();
+    const t1 = setup({ onEnd: (req) => req.respond(200, data) });
+    await t1.transport.download(API, t1.dest, { signal: ok200.signal });
+    expect(getEventListeners(ok200.signal, 'abort')).toHaveLength(0);
+
+    const notFound = new AbortController();
+    const t2 = setup({ onEnd: (req) => req.respond(404, { error: 'nope' }) });
+    await t2.transport.download(API, t2.dest, { signal: notFound.signal });
+    expect(getEventListeners(notFound.signal, 'abort')).toHaveLength(0);
+
+    const cancelled = new AbortController();
+    let dest;
+    const t3 = setup(stallThenAbort(cancelled, () => dest));
+    dest = t3.dest;
+    await expect(t3.transport.download(API, t3.dest, { signal: cancelled.signal }))
+      .rejects.toMatchObject(failsWith('cancelled'));
+    expect(getEventListeners(cancelled.signal, 'abort')).toHaveLength(0);
+  });
+
+  test('one signal cancels only its own download', async () => {
+    const a = new AbortController();
+    const b = new AbortController();
+    let destA;
+    const ta = setup(stallThenAbort(a, () => destA));
+    destA = ta.dest;
+    const tb = setup({ onEnd: (req) => req.respond(200, data) });
+    const [ra, rb] = await Promise.allSettled([
+      ta.transport.download(API, ta.dest, { signal: a.signal }),
+      tb.transport.download(API, tb.dest, { signal: b.signal }),
+    ]);
+    expect(ra.status).toBe('rejected');
+    expect(ra.reason).toMatchObject(failsWith('cancelled'));
+    expect(rb.status).toBe('fulfilled');
+    expect(fs.existsSync(tb.dest)).toBe(true);
+  });
+});

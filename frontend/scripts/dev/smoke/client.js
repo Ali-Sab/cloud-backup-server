@@ -496,8 +496,8 @@ class SmokeClient {
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ rules }));
     fs.renameSync(tmp, file);
-    // A new scenario starts without the old hit marker.
-    fs.rmSync(file + '.hit', { force: true });
+    // A new scenario starts without the old markers.
+    for (const suffix of ['.hit', '.closed', '.release']) fs.rmSync(file + suffix, { force: true });
   }
 
   /** True once the fake server applied a rule (for a delay, the body was read). */
@@ -507,8 +507,42 @@ class SmokeClient {
 
   /** Drops the scenario file, so the fake server serves normally again. */
   clearScenario() {
-    fs.rmSync(path.join(this.root, 'scenario.json'), { force: true });
-    fs.rmSync(path.join(this.root, 'scenario.json.hit'), { force: true });
+    for (const suffix of ['', '.hit', '.closed', '.release']) {
+      fs.rmSync(path.join(this.root, 'scenario.json' + suffix), { force: true });
+    }
+  }
+
+  /** How many stalled downloads the client closed before their end (a `stall` rule). */
+  scenarioClosed() {
+    try {
+      return Number(fs.readFileSync(path.join(this.root, 'scenario.json.closed'), 'utf8')) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Lets every stalled download send the rest of its body. */
+  releaseScenario() {
+    fs.writeFileSync(path.join(this.root, 'scenario.json.release'), String(Date.now()));
+  }
+
+  /** Puts a file on the fake server through the real PUT route, with no local copy. */
+  async putServerFile(folderId, relPath, data) {
+    this.checkCancelled();
+    const body = Buffer.from(data);
+    const res = await fetch(
+      this.apiBaseUrl + '/backup/api/folders/' + folderId + '/file/content?path=' + encodeURIComponent(relPath),
+      {
+        method: 'PUT',
+        headers: {
+          authorization: 'Bearer ' + TOKEN,
+          'x-checksum-sha256': require('../sha256')(body),
+          'x-file-size': String(body.length),
+        },
+        body,
+      },
+    );
+    if (res.status !== 200) this.fail('PUT ' + relPath + ' answered ' + res.status);
   }
 
   /** Creates <root>/files/<relPath> as a directory (and any parents). */

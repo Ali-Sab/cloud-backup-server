@@ -30,6 +30,7 @@ const CHANNELS = Object.freeze({
   backupFile: 'engine:backup-file',
   moveToCloudOnly: 'engine:move-to-cloud-only',
   restoreVersion: 'engine:restore',
+  cancelRestore: 'engine:cancel-restore',
   localStatus: 'engine:local-status',
   readServerPreview: 'engine:server-preview',
   openMedia: 'media:open',
@@ -104,6 +105,11 @@ function invalidArgument() {
   return new AppError('invalid_argument');
 }
 
+// One key per file. A newline cannot be part of a folder id, so two keys never join.
+function restoreKey(folderId, path) {
+  return `${toId(folderId) ?? String(folderId)}\n${path}`;
+}
+
 function plainArgument(arg) {
   if (!isPlainObject(arg)) throw invalidArgument();
   return arg;
@@ -167,6 +173,12 @@ function createHandlers({
   loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
   changeScan = NO_CHANGE_SCAN,
 }) {
+  // Single-file downloads that run now. A cancel, a sign-out or an account change aborts them.
+  const restores = new Map();
+  const abortRestores = () => {
+    for (const controller of restores.values()) controller.abort();
+  };
+
   return {
     [CHANNELS.getAppState]: async () => ({
       ...appState.getState(),
@@ -177,6 +189,7 @@ function createHandlers({
     [CHANNELS.setServerUrl]: async (url) => {
       const result = await appState.setServerUrl(url);
       if (result.changed) {
+        abortRestores();
         downloader.cancel();
         downloader.forget({ keepRunning: true });
         changeScan.reset();
@@ -188,6 +201,7 @@ function createHandlers({
 
     [CHANNELS.signIn]: async () => {
       const result = await appState.signIn();
+      abortRestores();
       // The new account must not see the file names of an earlier download.
       downloader.forget();
       changeScan.reset();
@@ -202,6 +216,7 @@ function createHandlers({
 
     [CHANNELS.signOut]: async () => {
       // The scheduler stops before the wait for the server, so no run starts during sign-out.
+      abortRestores();
       downloader.cancel();
       scheduler.stop();
       await media.releaseAll();
@@ -296,11 +311,25 @@ function createHandlers({
 
     [CHANNELS.restoreVersion]: async (arg) => {
       const { folderId, path, versionId } = plainArgument(arg);
+      const key = restoreKey(folderId, path);
+      if (restores.has(key)) throw new AppError('download_running');
+      const controller = new AbortController();
+      restores.set(key, controller);
       try {
-        return await engine.restore({ folderId, path, versionId });
+        return await engine.restore({ folderId, path, versionId, signal: controller.signal });
       } finally {
+        if (restores.get(key) === controller) restores.delete(key);
         refreshChanges(changeScan, toId(folderId));
       }
+    },
+
+    [CHANNELS.cancelRestore]: async (arg) => {
+      const { folderId, path } = plainArgument(arg);
+      if (toId(folderId) === null || typeof path !== 'string') throw invalidArgument();
+      const controller = restores.get(restoreKey(folderId, path));
+      if (!controller) return { cancelled: false };
+      controller.abort();
+      return { cancelled: true };
     },
 
     [CHANNELS.localStatus]: async (folderId) => {

@@ -848,6 +848,106 @@ describe('scenario injection', () => {
     fs.rmSync(scenarioFile, { force: true });
     expect((await scenarioUpload('gone.txt', 'body')).status).toBe(200);
   });
+
+  describe('stall', () => {
+    const http = require('http');
+    const BIG = Buffer.alloc(300 * 1024, 7);
+    const marker = (suffix) => scenarioFile + suffix;
+    const readMarker = (suffix) => (fs.existsSync(marker(suffix)) ? fs.readFileSync(marker(suffix), 'utf8') : null);
+
+    async function seedBig() {
+      const up = await scenarioUpload('big.bin', BIG);
+      expect(up.status).toBe(200);
+      const versionId = (await scenarioGetFile('big.bin')).body.versions[0].id;
+      writeScenario([{
+        match: { route: 'get-file-content', path: 'big.bin' },
+        count: 5,
+        action: { type: 'stall', bytes: 65536, ms: 20000 },
+      }]);
+      return versionId;
+    }
+
+    /** A raw request, so the test can read the first bytes and then close the socket. */
+    function openDownload(versionId) {
+      return new Promise((resolve, reject) => {
+        const req = http.get(scenarioUrl('folders/' + scenarioFolder.id + '/file/content?path=big.bin&version_id='
+          + versionId), { headers: { authorization: 'Bearer ' + TOKEN } }, (res) => {
+          const chunks = [];
+          let got = 0;
+          const done = new Promise((end) => res.on('end', () => end(Buffer.concat(chunks))));
+          res.on('data', (c) => {
+            chunks.push(c);
+            got += c.length;
+            if (got >= 65536) resolve({ req, res, got: () => got, done });
+          });
+          res.on('error', () => {});
+        });
+        req.on('error', reject);
+      });
+    }
+
+    test('sends the declared length and the first 64 KiB, then waits', async () => {
+      const id = await seedBig();
+      const d = await openDownload(id);
+      expect(d.res.statusCode).toBe(200);
+      expect(Number(d.res.headers['content-length'])).toBe(BIG.length);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(d.got()).toBe(65536);
+      expect(readMarker('.hit')).not.toBeNull();
+      expect(readMarker('.closed')).toBeNull();
+      d.req.destroy();
+    });
+
+    test('a client that closes is counted, and the server stops', async () => {
+      const id = await seedBig();
+      const d = await openDownload(id);
+      d.req.destroy();
+      const deadline = Date.now() + 3000;
+      while (readMarker('.closed') === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      expect(readMarker('.closed')).toBe('1');
+      // A second closed download makes two.
+      const d2 = await openDownload(id);
+      d2.req.destroy();
+      const again = Date.now() + 3000;
+      while (readMarker('.closed') !== '2' && Date.now() < again) await new Promise((r) => setTimeout(r, 20));
+      expect(readMarker('.closed')).toBe('2');
+    });
+
+    test('a release file sends the rest of the same body, and nothing counts as closed', async () => {
+      const id = await seedBig();
+      const d = await openDownload(id);
+      fs.writeFileSync(marker('.release'), '1');
+      const body = await Promise.race([
+        d.done,
+        new Promise((_, no) => setTimeout(() => no(new Error('not released')), 3000)),
+      ]);
+      expect(body.length).toBe(BIG.length);
+      expect(sha256(body)).toBe(sha256(BIG));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(readMarker('.closed')).toBeNull();
+    });
+
+    test('only the matched path stalls, and the other route is served at once', async () => {
+      const id = await seedBig();
+      await scenarioUpload('other.bin', BIG);
+      const other = (await scenarioGetFile('other.bin')).body.versions[0].id;
+      const res = await scenarioGetContent('other.bin', other);
+      expect(res.body.length).toBe(BIG.length);
+      expect((await scenarioGetFile('big.bin')).status).toBe(200);
+      expect(id).toBeTruthy();
+    });
+
+    test('a body that is not longer than the head is served whole', async () => {
+      await scenarioUpload('tiny.txt', 'tiny');
+      const id = (await scenarioGetFile('tiny.txt')).body.versions[0].id;
+      writeScenario([{
+        match: { route: 'get-file-content', path: 'tiny.txt' },
+        action: { type: 'stall', bytes: 65536, ms: 20000 },
+      }]);
+      const res = await scenarioGetContent('tiny.txt', id);
+      expect(res.body.toString()).toBe('tiny');
+    });
+  });
 });
 
 

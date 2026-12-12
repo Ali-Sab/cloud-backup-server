@@ -199,6 +199,11 @@ describe('actionErrorText', () => {
       expect(actionErrorText(code)).toBe('Something went wrong. Try again.');
     });
 
+  test('cancelled says the download was cancelled, and is no error text', () => {
+    expect(actionErrorText('cancelled')).toBe('Download cancelled.');
+    expect(actionErrorText('cancelled')).not.toBe(actionErrorText('internal_error'));
+  });
+
   test('signed_out gives null (the caller checks the session)', () => {
     expect(actionErrorText('signed_out')).toBeNull();
   });

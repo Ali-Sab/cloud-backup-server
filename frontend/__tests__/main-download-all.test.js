@@ -8,6 +8,7 @@ const { createDownloader } = require('../src/main/download-all');
 const { CHANNELS, createHandlers } = require('../src/main/ipc');
 const { EngineError, TransportError } = require('../src/main/errors');
 const { makeHarness, SERVER_URL } = require('./helpers/engine-harness');
+const { stallUntilAbort } = require('./helpers/fake-server');
 const {
   makeTmp, cleanupTmp, write, read, listTree, sha256, deferred, delay, waitFor, fsWith, fsError, onWindows,
 } = require('./helpers/tmp');
@@ -78,7 +79,13 @@ describe('what is downloaded', () => {
     await run(t);
     const link = { serverUrl: SERVER_URL, root: t.root };
     expect(t.engine.localStatus.mock.calls).toEqual([[ID]]);
-    expect(t.engine.downloadMissing.mock.calls).toEqual([[ID, 'a', link], [ID, 'd/b', link], [ID, 'd/e/c', link]]);
+    const signal = expect.any(AbortSignal);
+    expect(t.engine.downloadMissing.mock.calls).toEqual([
+      [ID, 'a', link, { signal }], [ID, 'd/b', link, { signal }], [ID, 'd/e/c', link, { signal }],
+    ]);
+    // One signal for the whole job: the same one reaches every file.
+    const signals = t.engine.downloadMissing.mock.calls.map((c) => c[3].signal);
+    expect(new Set(signals).size).toBe(1);
   });
 
   test('a prefix takes only the files below that folder', async () => {
@@ -318,6 +325,118 @@ describe('cancel', () => {
     await finished(t.downloader);
     t.engine.downloadMissing.mockImplementation(restored);
     await expect(run(t)).resolves.toMatchObject({ state: 'done', done: 3 });
+  });
+});
+
+describe('cancel stops the running file at once', () => {
+  /** Each call stays open until its signal aborts; then it rejects as the engine does. */
+  function abortable(t, { resolveFirst = false } = {}) {
+    const calls = [];
+    t.engine.downloadMissing.mockImplementation((folderId, relPath, link, options) => {
+      const call = { relPath, options };
+      calls.push(call);
+      if (resolveFirst && calls.length === 1) return Promise.resolve({ status: 'restored' });
+      return new Promise((resolve, reject) => {
+        const { signal } = options || {};
+        if (!signal) return;
+        const stop = () => reject(engineError('cancelled'));
+        if (signal.aborted) stop();
+        else signal.addEventListener('abort', stop, { once: true });
+      });
+    });
+    return calls;
+  }
+
+  test('every file gets the job signal as the fourth argument', async () => {
+    const t = setup();
+    const calls = abortable(t, { resolveFirst: true });
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 2);
+    const [first, second] = t.engine.downloadMissing.mock.calls.map((c) => c[3]);
+    expect(first.signal).toBeInstanceOf(AbortSignal);
+    expect(second.signal).toBe(first.signal);
+    expect(first.signal.aborted).toBe(false);
+    t.downloader.cancel();
+    expect(first.signal.aborted).toBe(true);
+    await finished(t.downloader);
+  });
+
+  test('a cancel in the middle of a file ends the job at once as cancelled, counting only finished files', async () => {
+    const t = setup(items('a', 'b', 'c'));
+    const calls = abortable(t, { resolveFirst: true });
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 2);
+    t.downloader.cancel();
+    // No file is released by the test: the abort alone ends the job.
+    await finished(t.downloader);
+    await delay(10);
+    expect(calls).toHaveLength(2);
+    expect(t.downloader.state()).toMatchObject({
+      state: 'cancelled', reason: null, total: 3, done: 1, failed: 0, bytesDone: 10, failures: [],
+    });
+    expect(t.events[t.events.length - 1][1]).toMatchObject({ state: 'cancelled', done: 1, failed: 0 });
+  });
+
+  test('a cancel in the first file counts nothing as done or failed', async () => {
+    const t = setup();
+    const calls = abortable(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 1);
+    t.downloader.cancel();
+    await finished(t.downloader);
+    expect(t.downloader.state()).toMatchObject({ state: 'cancelled', done: 0, failed: 0, bytesDone: 0, failures: [] });
+  });
+
+  test('the slot is free as soon as the cancelled file has stopped', async () => {
+    const t = setup();
+    const calls = abortable(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 1);
+    t.downloader.cancel();
+    await finished(t.downloader);
+    t.engine.downloadMissing.mockImplementation(restored);
+    await expect(run(t)).resolves.toMatchObject({ state: 'done', done: 3, failed: 0 });
+    // The new job has its own signal, and the old abort does not reach it.
+    const signals = t.engine.downloadMissing.mock.calls.map((c) => c[3].signal);
+    expect(signals[0]).not.toBe(signals[1]);
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  test('a cancelled error is the end of the job, even when no cancel was asked for', async () => {
+    const t = setup();
+    t.engine.downloadMissing.mockRejectedValueOnce(engineError('cancelled'));
+    await t.downloader.start(ID, '');
+    await finished(t.downloader);
+    expect(t.downloader.state()).toMatchObject({ state: 'cancelled', reason: null, done: 0, failed: 0, failures: [] });
+    expect(t.engine.downloadMissing).toHaveBeenCalledTimes(1);
+  });
+
+  test('five cancelled errors are not counted as five failures', async () => {
+    const t = setup(items('a', 'b', 'c', 'd', 'e', 'f'));
+    abortable(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => t.engine.downloadMissing.mock.calls.length === 1);
+    t.downloader.cancel();
+    await finished(t.downloader);
+    expect(t.downloader.state()).toMatchObject({ state: 'cancelled', reason: null, failed: 0 });
+    expect(t.engine.downloadMissing).toHaveBeenCalledTimes(1);
+  });
+
+  test('a sign-out aborts the running file at once', async () => {
+    const t = setup();
+    const calls = abortable(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 1);
+    const handlers = createHandlers({
+      appState: { signOut: async () => {} },
+      scheduler: { start() {}, stop() {} },
+      media: { releaseAll: async () => {} },
+      downloader: t.downloader,
+    });
+    await handlers[CHANNELS.signOut]();
+    expect(t.engine.downloadMissing.mock.calls[0][3].signal.aborted).toBe(true);
+    await delay(10);
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -626,7 +745,7 @@ describe('with the real engine', () => {
     expect(listTree(h.root).filter((p) => p !== 'd')).toEqual([]);
   });
 
-  test('a cancel keeps the finished files, with no temp file, and a new job gets the rest', async () => {
+  test('a cancel at once cuts file a: done is 0, no file and no temp file, and a new job gets both', async () => {
     const h = real({ a: 'first', b: 'second' });
     const gate = deferred();
     h.server.on('content', async (call, next) => {
@@ -638,11 +757,30 @@ describe('with the real engine', () => {
     h.downloader.cancel();
     gate.resolve();
     await finished(h.downloader);
-    expect(h.downloader.state()).toMatchObject({ state: 'cancelled', done: 1, total: 2 });
-    expect(listTree(h.root)).toEqual(['a']);
-    await expect(run(h)).resolves.toMatchObject({ state: 'done', total: 1, done: 1 });
+    expect(h.downloader.state()).toMatchObject({ state: 'cancelled', done: 0, failed: 0, total: 2 });
+    expect(listTree(h.root)).toEqual([]);
+    await expect(run(h)).resolves.toMatchObject({ state: 'done', total: 2, done: 2 });
     expect(listTree(h.root)).toEqual(['a', 'b']);
     expect(sha256(fs.readFileSync(path.join(h.root, 'b')))).toBe(sha256('second'));
+  });
+
+  test('a cancel in the middle of a file stops at once and leaves only the finished files, with no temp file', async () => {
+    const h = real({ a: 'first', b: 'second', c: 'third' });
+    h.server.on('content', (call, next) => (call.query.get('path') === 'b' ? stallUntilAbort(call) : next()));
+    await h.downloader.start(ID, '');
+    await waitFor(() => h.server.of('content').length === 2 && h.server.of('content')[1].started === true);
+    expect(listTree(h.root).filter((n) => n.includes('.cbtmp-'))).toHaveLength(1);
+    h.downloader.cancel();
+    await finished(h.downloader);
+    expect(h.downloader.state()).toMatchObject({ state: 'cancelled', reason: null, total: 3, done: 1, failed: 0 });
+    expect(listTree(h.root)).toEqual(['a']);
+    expect(read(h.root, 'a')).toBe('first');
+    expect(contentPaths(h)).toEqual(['a', 'b']);
+    expect(h.server.of('upload')).toHaveLength(0);
+    // A new job gets the rest.
+    h.server.on('content', (call, next) => next());
+    await expect(run(h)).resolves.toMatchObject({ state: 'done', total: 2, done: 2 });
+    expect(listTree(h.root)).toEqual(['a', 'b', 'c']);
   });
 
   test.each([

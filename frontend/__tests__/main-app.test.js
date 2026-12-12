@@ -1293,13 +1293,14 @@ describe('download of a whole folder', () => {
     expect(t.requests).toHaveLength(0);
   });
 
-  test('cancel stops after the current file', async () => {
+  test('cancel at once cuts the current file and starts no second one', async () => {
     const t = await cloud();
     await t.start();
     await expect(t.fake.invoke('cancelDownload')).resolves.toMatchObject({ ok: true });
     t.release(0);
     await expectNoSecondFile(t);
-    await expect(t.state()).resolves.toMatchObject({ state: 'cancelled', done: 1 });
+    // The cancel hit file one: it is neither done nor failed.
+    await expect(t.state()).resolves.toMatchObject({ state: 'cancelled', done: 0, failed: 0 });
   });
 
   test('sign-out cancels before it waits for the server', async () => {

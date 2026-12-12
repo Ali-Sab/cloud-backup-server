@@ -56,7 +56,9 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
       if (own.cancelled) return end(own, state, 'cancelled');
       let failure = null;
       try {
-        const { status } = await engine.downloadMissing(state.folderId, file.path, link);
+        const { status } = await engine.downloadMissing(state.folderId, file.path, link, {
+          signal: own.abort.signal,
+        });
         if (status === 'name_clash') failure = 'name_clash';
         else {
           state.done += 1;
@@ -66,6 +68,8 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
       } catch (err) {
         if (isDiskFull(err)) return end(own, state, 'disk_full');
         const code = (err && typeof err.code === 'string') ? err.code : 'internal_error';
+        // The file that was cut is neither done nor failed.
+        if (code === 'cancelled') return end(own, state, 'cancelled');
         if (STOP_CODES.has(code)) {
           // A cancel (sign-out, unlink) can be the reason for this error.
           if (own.cancelled) return end(own, state, 'cancelled');
@@ -132,7 +136,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     if (job) throw new AppError('download_running');
     const id = toId(folderId);
     if (id === null || (prefix !== '' && !isUploadablePath(prefix))) throw new AppError('invalid_argument');
-    const own = { folderId: id, cancelled: false, forgotten: false };
+    const own = { folderId: id, cancelled: false, forgotten: false, abort: new AbortController() };
     job = own;
     try {
       const result = await prepare(own, id, prefix);
@@ -145,7 +149,10 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
   }
 
   function cancel() {
-    if (job) job.cancelled = true;
+    if (job) {
+      job.cancelled = true;
+      job.abort.abort();
+    }
   }
 
   function cancelFolder(folderId) {

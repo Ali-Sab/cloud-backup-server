@@ -1,8 +1,8 @@
 'use strict';
 
 // Download a whole folder: server-only day folders are written into the linked
-// folder. The prefix limits the files, Cancel stops after the current file, and
-// a second run gets the rest. Nothing is uploaded and no temp file stays. The
+// folder. The prefix limits the files, Cancel stops the file that is held at once,
+// and a second run gets the whole day. Nothing is uploaded and no temp file stays. The
 // day folders then read as backed up, and stop when a file inside changes.
 
 const fs = require('fs');
@@ -142,18 +142,19 @@ module.exports = {
     await t.wait(barHas('Downloading'));
     await t.shot('download-folder-running');
     await t.eval(`(${barButton('Cancel')}).click(); true`);
-    await t.wait(barHas('Stopping after this file'));
-    await t.wait(barHas('Stopped. 1 of 2 downloaded.'), 30000);
-    expectLocal(t, SECOND[0]);
-    if (t.readSecondLocal(SECOND[1].path) !== null) t.fail(SECOND[1].path + ' was downloaded after Cancel');
+    // Cancel stops the held file at once, long before the server's delay ends.
+    await t.wait(barHas('Cancelled. 0 of 2 downloaded.'), 5000);
+    for (const f of SECOND) {
+      if (t.readSecondLocal(f.path) !== null) t.fail(f.path + ' is on the PC after Cancel');
+    }
     await t.shot('download-folder-cancelled');
     t.clearScenario();
 
-    // A new run gets only the rest.
-    await t.wait(buttonReads('Download 1 file'), 20000);
+    // A new run gets the whole day, as the cancelled file was not kept.
+    await t.wait(buttonReads('Download 2 files'), 20000);
     await t.autoConfirm();
     await t.click('#download-all-btn');
-    await t.wait(`(${barHas('Downloaded 1 file.')}) || (${barHas('Downloaded 1 files.')})`, 30000);
+    await t.wait(barHas('Downloaded 2 files.'), 30000);
     for (const f of SERVER_DAY_FILES) {
       expectLocal(t, f);
       await expectOneVersion(t, folderId, f);

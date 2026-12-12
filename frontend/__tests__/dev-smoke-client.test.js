@@ -108,3 +108,36 @@ describe('folderIdByName', () => {
     await expect(c.folderIdByName('Documents')).rejects.toThrow(/one folder named "Documents", found 2/);
   });
 });
+
+describe('stall markers', () => {
+  const marker = (suffix) => path.join(root, 'scenario.json' + suffix);
+
+  test('scenarioClosed reads the counter, and is 0 with no file or a bad one', () => {
+    expect(client.scenarioClosed()).toBe(0);
+    fs.writeFileSync(marker('.closed'), '3');
+    expect(client.scenarioClosed()).toBe(3);
+    fs.writeFileSync(marker('.closed'), 'junk');
+    expect(client.scenarioClosed()).toBe(0);
+  });
+
+  test('releaseScenario creates the release marker', () => {
+    expect(fs.existsSync(marker('.release'))).toBe(false);
+    client.releaseScenario();
+    expect(fs.existsSync(marker('.release'))).toBe(true);
+  });
+
+  test.each(['.hit', '.closed', '.release'])('writeScenario starts without the old %s marker', (suffix) => {
+    fs.writeFileSync(marker(suffix), '1');
+    client.writeScenario([]);
+    expect(fs.existsSync(marker(suffix))).toBe(false);
+    expect(fs.existsSync(marker(''))).toBe(true);
+  });
+
+  test('clearScenario removes the rules and every marker', () => {
+    client.writeScenario([]);
+    for (const suffix of ['.hit', '.closed', '.release']) fs.writeFileSync(marker(suffix), '1');
+    client.clearScenario();
+    for (const suffix of ['', '.hit', '.closed', '.release']) expect(fs.existsSync(marker(suffix))).toBe(false);
+    expect(client.scenarioClosed()).toBe(0);
+  });
+});

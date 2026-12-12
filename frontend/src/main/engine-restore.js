@@ -58,19 +58,21 @@ async function confineSame(engine, root, relPath, abs) {
   if (again !== abs) throw new EngineError('local_changed');
 }
 
-async function download(engine, id, relPath, target, dest, notFound, link = null, abs = null) {
+async function download(engine, id, relPath, target, dest, notFound, link = null, abs = null, signal = null) {
   const url = engine._url(id, `file/content?path=${encodeURIComponent(relPath)}&version_id=${target.id}`);
   let res;
   try {
     res = await engine._call(async () => {
       // Checked before each attempt, also after a busy wait.
+      if (signal && signal.aborted) throw new EngineError('cancelled');
       if (link) await confineSame(engine, link.root, relPath, abs);
       engine._guard(id, link);
-      return engine.transport.download(url, dest, { maxBytes: target.size });
-    });
+      return engine.transport.download(url, dest, { maxBytes: target.size, signal });
+    }, signal);
   } catch (err) {
     if (!(err instanceof TransportError)) throw err;
     if (err.code === 'signed_out' || err.code === 'no_server') throw engine._fromTransport(err);
+    if (err.code === 'cancelled') throw new EngineError('cancelled');
     throw new EngineError('download_failed', { cause: err });
   }
   if (res.status === 200) {
@@ -148,7 +150,11 @@ async function linkNew(engine, tmp, abs) {
 }
 
 // onlyMissing: write the file only when nothing is at its path. expectLink: the link the caller began with.
-async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null } = {}) {
+async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null, signal = null } = {}) {
+  const stopIfCancelled = () => {
+    if (signal && signal.aborted) throw new EngineError('cancelled');
+  };
+  stopIfCancelled();
   const link = engine._linkOrThrow(id);
   if (expectLink && (expectLink.serverUrl !== link.serverUrl || expectLink.root !== link.root)) {
     throw new EngineError('not_linked');
@@ -219,7 +225,9 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     `.${cutUtf8(path.basename(abs), 200)}${TEMP_MARK}${crypto.randomBytes(4).toString('hex')}`);
   let tmpGone = false;
   try {
-    await download(engine, id, relPath, target, tmp, 'file_not_found', link, abs);
+    await download(engine, id, relPath, target, tmp, 'file_not_found', link, abs, signal);
+    // Before the publish steps: a cancel here leaves the local file as it is.
+    stopIfCancelled();
     const now = await recheckLocal(engine, link.root, relPath, before);
     if (now) await engine.fs.promises.chmod(tmp, now.mode & 0o777).catch(() => {});
     if (target.mtime_ms > 0) {

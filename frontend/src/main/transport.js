@@ -286,9 +286,11 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
     });
   }
 
-  async function download(path, destPath, { maxBytes } = {}) {
+  async function download(path, destPath, { maxBytes, signal } = {}) {
     const url = targetUrl(path);
     const token = sentToken();
+    // Cancelled before any request: nothing to stop and no file to remove.
+    if (signal && signal.aborted) throw new TransportError('cancelled');
 
     return new Promise((resolve, reject) => {
       let done = false;
@@ -307,6 +309,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
         if (done) return;
         done = true;
         clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
         if (res) res.destroy();
         if (ws) ws.destroy();
         if (abort) req.abort();
@@ -328,6 +331,8 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
         if (err) reject(err);
         else resolve(result);
       };
+
+      const onAbort = () => finish(new TransportError('cancelled'), null, true);
 
       // The idle timer starts at the request and restarts on each chunk of body data.
       const clock = () => {
@@ -403,6 +408,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
       req.on('response', onResponse);
       req.on('error', () => finish(new TransportError('network'), null, true));
       req.on('abort', () => finish(new TransportError('network'), null, true));
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       clock();
       req.end();
     });

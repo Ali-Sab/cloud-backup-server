@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { makeHarness, assertAllServersSafe, SERVER_URL } = require('./helpers/engine-harness');
 const {
-  FakeServer, header, reply, inBinFolder, notFound, unauthorized, authDown, busy, bodyTimeout,
+  FakeServer, header, reply, inBinFolder, notFound, unauthorized, authDown, busy, bodyTimeout, stallUntilAbort,
 } = require('./helpers/fake-server');
 const {
   cleanupTmp, write, read, listTree, sha256, delay, deferred, waitFor, fsWith, fsError, isRoot, onWindows,
@@ -4172,5 +4172,334 @@ describe('isBusy', () => {
     await h.engine.backupFolder(ID).catch(() => {});
     await waitFor(() => !h.engine.isBusy(ID));
     expect(h.engine.isBusy(ID)).toBe(false);
+  });
+});
+
+describe('a cancelled download', () => {
+  const linkOf = (h) => ({ serverUrl: SERVER_URL, root: h.root });
+  const hasTemp = (h) => listTree(h.root).some((n) => n.includes('.cbtmp-'));
+  const started = (h) => waitFor(() => h.server.of('content').some((c) => c.started === true));
+  /** Settles, or reports that it hangs, so a missing abort path fails fast. */
+  const settles = async (promise, ms = 1500) => {
+    let limit;
+    const out = await Promise.race([
+      promise.then((value) => ({ value }), (error) => ({ error })),
+      new Promise((resolve) => { limit = setTimeout(() => resolve({ hung: true }), ms); }),
+    ]);
+    clearTimeout(limit);
+    expect(out.hung).toBeUndefined();
+    return out;
+  };
+  const restoreWith = (h, signal, versionId) => h.engine.restore({ folderId: ID, path: 'a.txt', versionId, signal });
+
+  describe('restore', () => {
+    test('an abort in the middle of the body gives cancelled, removes the temp file and keeps the local file', async () => {
+      const h = restoreHarness('two');
+      seedPendingRestore(h);
+      const indexBefore = fs.readFileSync(h.indexPath(), 'utf8');
+      h.server.on('content', (call) => stallUntilAbort(call));
+      const controller = new AbortController();
+      const pending = restoreWith(h, controller.signal, h.v1.id);
+      await started(h);
+      expect(hasTemp(h)).toBe(true);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(listTree(h.root)).toEqual(['a.txt']);
+      expect(read(h.root, 'a.txt')).toBe('two');
+      expect(h.server.of('upload')).toHaveLength(0);
+      expect(fs.readFileSync(h.indexPath(), 'utf8')).toBe(indexBefore);
+      expect(h.readIndex().pendingRestore['a.txt']).toEqual({ versionId: h.v1.id, sha256: h.v1.sha256 });
+    });
+
+    test('an abort for a file that is not on this PC leaves no file, no temp file and no index entry', async () => {
+      const h = restoreHarness();
+      h.server.on('content', (call) => stallUntilAbort(call));
+      const controller = new AbortController();
+      const pending = restoreWith(h, controller.signal, h.v1.id);
+      await started(h);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(listTree(h.root)).toEqual([]);
+      if (fs.existsSync(h.indexPath())) {
+        expect(h.readIndex().entries['a.txt']).toBeUndefined();
+        expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+      }
+      expect(h.server.of('upload')).toHaveLength(0);
+    });
+
+    test('the cancelled code is not download_failed', async () => {
+      const h = restoreHarness('two');
+      h.server.on('content', (call) => stallUntilAbort(call));
+      const controller = new AbortController();
+      const pending = restoreWith(h, controller.signal, h.v1.id);
+      await started(h);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error.name).toBe('EngineError');
+      expect(error.code).toBe('cancelled');
+    });
+
+    test('a signal that is already aborted gives cancelled and sends no request', async () => {
+      const h = restoreHarness('two');
+      const controller = new AbortController();
+      controller.abort();
+      const { error } = await settles(restoreWith(h, controller.signal, h.v1.id));
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(h.server.calls).toHaveLength(0);
+      expect(listTree(h.root)).toEqual(['a.txt']);
+      expect(read(h.root, 'a.txt')).toBe('two');
+    });
+
+    test('a job that waits behind another job never starts its request when it is aborted', async () => {
+      const h = restoreHarness('two');
+      const gate = deferred();
+      h.server.on('content', async (call, next) => {
+        await gate.promise;
+        return next();
+      });
+      const first = restoreWith(h, undefined, h.v1.id);
+      first.catch(() => {});
+      await waitFor(() => h.server.of('content').length === 1);
+      const controller = new AbortController();
+      const queued = restoreWith(h, controller.signal, h.v2.id);
+      controller.abort();
+      gate.resolve();
+      await first;
+      const { error } = await settles(queued);
+      expect(error).toMatchObject(engineError('cancelled'));
+      // One details request and one content request: only the first job asked.
+      expect(h.server.of('details')).toHaveLength(1);
+      expect(h.server.of('content')).toHaveLength(1);
+      expect(read(h.root, 'a.txt')).toBe('one');
+      expect(listTree(h.root)).toEqual(['a.txt']);
+    });
+
+    test('an abort during the wait after a busy answer ends the call at once', async () => {
+      const h = restoreHarness('two');
+      // The wait is long and never ends by itself.
+      h.sleep.mockImplementation(() => new Promise(() => {}));
+      h.server.on('content', () => busy(60000));
+      const controller = new AbortController();
+      const pending = restoreWith(h, controller.signal, h.v1.id);
+      await waitFor(() => h.sleep.mock.calls.length === 1);
+      expect(h.sleep.mock.calls[0]).toEqual([60000]);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(h.server.of('content')).toHaveLength(1);
+      expect(listTree(h.root)).toEqual(['a.txt']);
+      expect(read(h.root, 'a.txt')).toBe('two');
+    });
+
+    test('an abort right after the download returns gives cancelled, with no temp file, no change and no upload', async () => {
+      const h = restoreHarness('two');
+      const controller = new AbortController();
+      h.server.on('content', async (call, next) => {
+        const result = await next();
+        controller.abort();
+        return result;
+      });
+      const { error } = await settles(restoreWith(h, controller.signal, h.v1.id));
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(listTree(h.root)).toEqual(['a.txt']);
+      expect(read(h.root, 'a.txt')).toBe('two');
+      expect(h.server.of('upload')).toHaveLength(0);
+    });
+
+    test('an abort after the rename is too late: the restore reports restored', async () => {
+      const h = restoreHarness('two');
+      const controller = new AbortController();
+      h.server.on('upload', async (call, next) => {
+        controller.abort();
+        return next();
+      });
+      await expect(restoreWith(h, controller.signal, h.v1.id))
+        .resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
+      expect(read(h.root, 'a.txt')).toBe('one');
+      expect(listTree(h.root)).toEqual(['a.txt']);
+    });
+
+    test('a restore with a signal that is never aborted works as before', async () => {
+      const h = restoreHarness('two');
+      const controller = new AbortController();
+      await expect(restoreWith(h, controller.signal, h.v1.id)).resolves.toMatchObject({ status: 'restored' });
+      expect(read(h.root, 'a.txt')).toBe('one');
+      expect(h.server.of('content')[0].options.signal).toBe(controller.signal);
+      expect(h.server.of('content')[0].options.maxBytes).toBe(3);
+    });
+  });
+
+  describe('_call', () => {
+    test('an aborted signal throws cancelled and does not send', async () => {
+      const h = makeHarness();
+      const controller = new AbortController();
+      controller.abort();
+      const send = jest.fn(async () => reply(200, {}));
+      await expect(h.engine._call(send, controller.signal)).rejects.toMatchObject(engineError('cancelled'));
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    test('the sleep between two attempts ends at once on an abort', async () => {
+      const h = makeHarness();
+      h.sleep.mockImplementation(() => new Promise(() => {}));
+      const controller = new AbortController();
+      const send = jest.fn(async () => busy(60000));
+      const pending = h.engine._call(send, controller.signal);
+      await waitFor(() => h.sleep.mock.calls.length === 1);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    test('an abort while send() settles is not lost, even when the answer is a success', async () => {
+      const h = makeHarness();
+      const controller = new AbortController();
+      const answer = deferred();
+      const send = jest.fn(() => answer.promise);
+      const pending = h.engine._call(send, controller.signal);
+      await waitFor(() => send.mock.calls.length === 1);
+      controller.abort();
+      answer.resolve(reply(200, {}));
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    test('an abort while send() settles with a busy answer does not wait or send again', async () => {
+      const h = makeHarness();
+      const controller = new AbortController();
+      const answer = deferred();
+      const send = jest.fn(() => answer.promise);
+      const pending = h.engine._call(send, controller.signal);
+      await waitFor(() => send.mock.calls.length === 1);
+      controller.abort();
+      answer.resolve(busy(60000));
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(h.sleep).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    describe('with the real sleep', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      test('an abort during the wait clears the timer, so no 60 s timer stays', async () => {
+        const h = makeHarness();
+        const engine = h.newEngine({ sleep: undefined });
+        const controller = new AbortController();
+        const send = jest.fn(async () => busy(60000));
+        const pending = engine._call(send, controller.signal);
+        const caught = pending.catch((e) => e);
+        await jest.advanceTimersByTimeAsync(10);
+        expect(jest.getTimerCount()).toBe(1);
+        controller.abort();
+        await expect(caught).resolves.toMatchObject(engineError('cancelled'));
+        expect(jest.getTimerCount()).toBe(0);
+        expect(send).toHaveBeenCalledTimes(1);
+      });
+
+      test('without an abort the real sleep waits for the retry-after and sends again', async () => {
+        const h = makeHarness();
+        const engine = h.newEngine({ sleep: undefined });
+        const controller = new AbortController();
+        const send = jest.fn(async () => (send.mock.calls.length < 2 ? busy(5000) : reply(200, {})));
+        const pending = engine._call(send, controller.signal);
+        await jest.advanceTimersByTimeAsync(4999);
+        expect(send).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toMatchObject({ status: 200 });
+        expect(jest.getTimerCount()).toBe(0);
+      });
+    });
+
+    test('without a signal the retries work as before', async () => {
+      const h = makeHarness();
+      const send = jest.fn(async () => (send.mock.calls.length < 3 ? busy(100) : reply(200, {})));
+      await expect(h.engine._call(send)).resolves.toMatchObject({ status: 200 });
+      expect(h.sleep.mock.calls).toEqual([[100], [100]]);
+    });
+  });
+
+  describe('downloadMissing', () => {
+    const REL = 'd/a.txt';
+    const setup = (options) => {
+      const h = makeHarness(options);
+      h.server.addVersion(REL, 'server');
+      return h;
+    };
+
+    test('an abort in the middle of the body gives cancelled and leaves nothing', async () => {
+      const h = setup();
+      h.server.on('content', (call) => stallUntilAbort(call));
+      const controller = new AbortController();
+      const pending = h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal });
+      await started(h);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(listTree(h.root).filter((n) => n !== 'd')).toEqual([]);
+      expect(h.server.of('upload')).toHaveLength(0);
+      if (fs.existsSync(h.indexPath())) expect(h.readIndex().entries[REL]).toBeUndefined();
+    });
+
+    test('a file that the user made during the download keeps its bytes when the download is aborted', async () => {
+      const h = setup();
+      h.server.on('content', async (call) => {
+        write(h.root, REL, 'typed by the user');
+        return stallUntilAbort(call);
+      });
+      const controller = new AbortController();
+      const pending = h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal });
+      await started(h);
+      controller.abort();
+      const { error } = await settles(pending);
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(read(h.root, REL)).toBe('typed by the user');
+      expect(listTree(h.root)).toEqual(['d', REL]);
+    });
+
+    test('an abort after the body is complete never reaches the link step, so no file is published', async () => {
+      const link = jest.fn((...args) => fs.promises.link(...args));
+      const rename = jest.fn((...args) => fs.promises.rename(...args));
+      const h = setup({ fs: fsWith({ link, rename }) });
+      const controller = new AbortController();
+      h.server.on('content', async (call, next) => {
+        const result = await next();
+        controller.abort();
+        return result;
+      });
+      const { error } = await settles(h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal }));
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(link).not.toHaveBeenCalled();
+      expect(rename.mock.calls.filter(([, to]) => String(to).endsWith('a.txt'))).toEqual([]);
+      expect(listTree(h.root).filter((n) => n !== 'd')).toEqual([]);
+    });
+
+    test('a signal that is already aborted sends nothing and writes nothing', async () => {
+      const h = setup();
+      const controller = new AbortController();
+      controller.abort();
+      const { error } = await settles(h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal }));
+      expect(error).toMatchObject(engineError('cancelled'));
+      expect(h.server.calls).toHaveLength(0);
+      expect(listTree(h.root)).toEqual([]);
+    });
+
+    test('a call without options still works', async () => {
+      const h = setup();
+      await expect(h.engine.downloadMissing(ID, REL, linkOf(h))).resolves.toEqual({ status: 'restored' });
+      expect(read(h.root, REL)).toBe('server');
+    });
+
+    test('the signal reaches the transport', async () => {
+      const h = setup();
+      const controller = new AbortController();
+      await h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal });
+      expect(h.server.of('content')[0].options.signal).toBe(controller.signal);
+    });
   });
 });

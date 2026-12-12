@@ -106,6 +106,16 @@ function isDirItem(d) {
 // Most files a cheap change scan hashes before it gives up.
 const CHEAP_HASH_CAP = 200;
 
+const defaultSleep = (ms, signal) => new Promise((resolve) => {
+  const done = () => {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', done);
+    resolve();
+  };
+  const timer = setTimeout(done, ms);
+  if (signal) signal.addEventListener('abort', done, { once: true });
+});
+
 class BackupEngine {
   /** deps: { transport, getConfig, indexDir, scanFolder, hashFile, emit,
    *          fs = require('fs'), tmpdir = os.tmpdir() (a string), sleep = (ms) => Promise<void>,
@@ -114,7 +124,7 @@ class BackupEngine {
     const {
       transport, getConfig, indexDir, scanFolder, hashFile, emit,
       fs = require('fs'), tmpdir = os.tmpdir(),
-      sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sleep = defaultSleep,
       platform = process.platform,
     } = deps;
     this.transport = transport;
@@ -186,12 +196,12 @@ class BackupEngine {
   }
 
   /** @returns {Promise<{status:'restored'|'already', preserved:boolean, uploaded:boolean}>} */
-  restore({ folderId, path: relPath, versionId }) {
+  restore({ folderId, path: relPath, versionId, signal }) {
     const id = toId(folderId);
     const hasVersion = versionId !== null && versionId !== undefined;
     const vid = hasVersion ? toId(versionId) : null;
     if (id === null || (hasVersion && vid === null)) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid));
+    return this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid, { signal }));
   }
 
   /**
@@ -199,11 +209,11 @@ class BackupEngine {
    * Each file takes its own turn in the folder queue, so other work runs between two files.
    * @returns {Promise<{status:'restored'|'exists'|'name_clash'}>}
    */
-  downloadMissing(folderId, relPath, link) {
+  downloadMissing(folderId, relPath, link, { signal } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
     return this._withFolder(id, async () => {
-      const { status } = await restoreUnlocked(this, id, relPath, null, { onlyMissing: true, expectLink: link });
+      const { status } = await restoreUnlocked(this, id, relPath, null, { onlyMissing: true, expectLink: link, signal });
       return { status };
     });
   }
@@ -377,11 +387,31 @@ class BackupEngine {
   }
 
   // Runs one request. Temporary answers (408, busy 503) are tried again, up to MAX_ATTEMPTS.
-  async _call(send) {
+  // With a signal, an abort ends the call at once, also during the wait.
+  async _call(send, signal = null) {
     for (let attempt = 1; ; attempt++) {
+      if (signal && signal.aborted) throw new EngineError('cancelled');
       const res = await send();
+      // The abort can come while send() settles: do not go on with its answer.
+      if (signal && signal.aborted) throw new EngineError('cancelled');
       if (!isTemporary(res) || attempt >= MAX_ATTEMPTS) return res;
-      await this.sleep(Math.min(res.retryAfterMs ?? DEFAULT_RETRY_MS, MAX_RETRY_MS));
+      const ms = Math.min(res.retryAfterMs ?? DEFAULT_RETRY_MS, MAX_RETRY_MS);
+      // The real sleep clears its timer on an abort. An injected sleep is called as before.
+      const wait = signal && this.sleep === defaultSleep ? defaultSleep(ms, signal) : this.sleep(ms);
+      if (!signal) {
+        await wait;
+      } else {
+        let onAbort;
+        const aborted = new Promise((resolve) => {
+          onAbort = resolve;
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+          await Promise.race([wait, aborted]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
+      }
     }
   }
 

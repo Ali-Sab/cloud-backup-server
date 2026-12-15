@@ -11,6 +11,8 @@ every change in the running app, not only in unit tests.
   Raspberry Pi, which runs the same tests in a memory-limited container.
 - Typecheck/lint: none configured. Do not run or add one as part of a task.
 - Smoke: `cd frontend && npm run smoke`, or `npm run smoke -- --flow <name>`
+- Screenshots: cd frontend && node scripts/dev/steps/web-shots.js {out}
+  (web page on the fake server: demo data, no sign-in, no credentials)
 - Flows: `frontend/scripts/dev/smoke/flows/` — one file per flow, each a fresh
   Electron process against the in-memory fake server.
 - Layout/geometry checks: `frontend/scripts/dev/steps/` (alignment, list,

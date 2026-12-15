@@ -45,6 +45,17 @@
     return node;
   }
 
+  // One labelled line of a folder card. The space keeps the readable text
+  // ("Files 63") in textContent as well as on screen.
+  function addFact(parent, label, value, className) {
+    var item = el('span');
+    item.className = 'fact';
+    addText(item, label, 'span', 'fact-label');
+    item.appendChild(document.createTextNode(' '));
+    addText(item, value, 'span', className ? 'fact-value ' + className : 'fact-value');
+    parent.appendChild(item);
+  }
+
   // A detached video still downloads until its source is removed.
   function stopMedia() {
     view.querySelectorAll('video').forEach(function (video) {
@@ -1056,6 +1067,18 @@
     });
   }
 
+  // Marks the nav link of the page on screen. The folder pages belong to Folders.
+  function markNav(path) {
+    var here = path.indexOf('#/f/') === 0 ? '#/' : path;
+    Array.prototype.forEach.call(nav.querySelectorAll('a'), function (a) {
+      if (a.getAttribute('href') === here) {
+        a.setAttribute('aria-current', 'page');
+      } else {
+        a.removeAttribute('aria-current');
+      }
+    });
+  }
+
   function route() {
     if (searchTimer !== null) {
       clearTimeout(searchTimer);
@@ -1072,6 +1095,7 @@
     var qIndex = hash.indexOf('?');
     var path = qIndex === -1 ? hash : hash.slice(0, qIndex);
     var query = new URLSearchParams(qIndex === -1 ? '' : hash.slice(qIndex + 1));
+    markNav(path);
 
     // Only the type lists, the day pages and their files share the file list. Any other page drops it.
     if (!/^#\/f\/\d+\/type$/.test(path) && !(/^#\/f\/\d+\/file$/.test(path) && query.has('type')) &&
@@ -1160,22 +1184,25 @@
         'p', attention === 0 ? 'meta' : 'warn');
       folders.forEach(function (f) {
         var row = el('div');
-        row.className = 'row tap';
+        row.className = 'row tap folder-card';
         var name = link('#/f/' + f.id + '?dir=', f.name);
         name.className = 'name';
         row.appendChild(name);
-        var status = backupStatus(f, now);
-        addText(row, status.text, 'span', status.attention ? 'warn' : 'meta');
-        if (f.newest_file_at) {
-          addText(row, 'Newest file dated ' + dayLabel(dayOf('', f.newest_file_at)), 'span', 'meta');
-        }
-        addText(row, 'Files: ' + f.file_count, 'span', 'meta');
-        addText(row, 'Size: ' + fmtBytes(f.total_bytes), 'span', 'meta');
         if (f.missing_file_count > 0) {
           var badge = link(typeHash(f.id, 'missing'), f.missing_file_count + ' not on computer');
           badge.className = 'badge';
           row.appendChild(badge);
         }
+        var status = backupStatus(f, now);
+        var facts = el('div');
+        facts.className = 'facts';
+        addFact(facts, 'Files', String(f.file_count));
+        addFact(facts, 'Size', fmtBytes(f.total_bytes));
+        addFact(facts, 'Last backup', status.text, status.attention ? 'warn' : '');
+        if (f.newest_file_at) {
+          addFact(facts, 'Newest file', 'dated ' + dayLabel(dayOf('', f.newest_file_at)));
+        }
+        row.appendChild(facts);
         view.appendChild(row);
       });
     }).catch(function (err) {
@@ -1250,6 +1277,7 @@
       view.appendChild(jumpLabel);
     }
     var list = el('div');
+    list.className = 'file-list';
     view.appendChild(list);
 
     function addOption(value, text) {
@@ -1356,6 +1384,7 @@
     }
     view.appendChild(sortControl(renderRows));
     var list = el('div');
+    list.className = 'file-list';
     view.appendChild(list);
 
     function renderRows() {

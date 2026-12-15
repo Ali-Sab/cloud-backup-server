@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/ali-sab/cloudbackupserver/backend/internal/importer"
 )
 
 func readStatic(t *testing.T, name string) string {
@@ -77,6 +79,8 @@ func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
 	for _, want := range []string{
 		// PLAN-30 still-on-a-computer warning.
 		"'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.'",
+		// Warning for a file that only phone import added.
+		"'Phone import added this file. If a computer has a copy, it copies the file back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.'",
 		// Only-version warning.
 		"'This is the only remaining version. The whole file goes to the bin.'",
 		// PLAN-35 delete-forever warnings.
@@ -200,8 +204,8 @@ func TestAppJSDeleteVersionWarnsAndRequestsVersionDelete(t *testing.T) {
 	block := appSection(t, src, "function deleteVersion(", "function renderSearchResults(")
 
 	require.Contains(t, block, "'This is the only remaining version. The whole file goes to the bin.'")
-	// Accept the shared literal or a shared constant, but require it inside this flow.
-	require.Regexp(t, `file\.current\.id === v\.id[\s\S]*warns\.push\((?:'This file was on a computer at the last backup\.|[A-Za-z_$][\w$]*\))`, block)
+	// The current version gets the warning that fits the devices of all the versions.
+	require.Regexp(t, `file\.current\.id === v\.id[\s\S]*warns\.push\(computerWarning\(versions\)\)`, block)
 
 	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
 	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
@@ -215,10 +219,24 @@ func TestAppJSDeleteFileWarnsAndRequestsFileDelete(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 	block := appSection(t, src, "deleteFileButton.addEventListener('click'", "function deleteVersion(")
 
-	require.Regexp(t, `file\.missing_since === null[\s\S]*warns\.push\(`, block)
+	require.Regexp(t, `file\.missing_since === null[\s\S]*warns\.push\(computerWarning\(versions\)\)`, block)
 	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
 	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
 	require.NotContains(t, block, "/versions/")
+}
+
+// TestAppJSPhoneImportWarningNeedsEveryVersion pins the rule that picks the warning: every
+// version must come from phone import, and an empty list gets the computer warning.
+func TestAppJSPhoneImportWarningNeedsEveryVersion(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "function computerWarning(", "\n  }\n")
+
+	require.Contains(t, block, "versions.length > 0")
+	require.Contains(t, block, "versions.every(")
+	require.Contains(t, block, "v.device_name === 'phone import'")
+	require.Contains(t, block, "return imported ? phoneImportWarning : stillOnComputerWarning;")
+	// The page matches the name that the importer stores on its versions.
+	require.Equal(t, "phone import", importer.DeviceName)
 }
 
 // TestAppJSBinRestoreAndPurgeWiring pairs each bin request with its own untyped confirm

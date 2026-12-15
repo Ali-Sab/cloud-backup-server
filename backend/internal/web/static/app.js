@@ -832,6 +832,16 @@
   }
 
   var stillOnComputerWarning = 'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
+  var phoneImportWarning = 'Phone import added this file. If a computer has a copy, it copies the file back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
+
+  // The warning for a file that is not marked missing. versions: every live version of the file.
+  function computerWarning(versions) {
+    // The server cannot tell if a computer has an imported file, so that text is conditional.
+    var imported = versions.length > 0 && versions.every(function (v) {
+      return v.device_name === 'phone import';
+    });
+    return imported ? phoneImportWarning : stillOnComputerWarning;
+  }
 
   function showError(container, err) {
     if (err && err.signedOut) {
@@ -1796,7 +1806,7 @@
       deleteFileButton.addEventListener('click', function () {
         var warns = [];
         if (file.missing_since === null || file.missing_since === undefined) {
-          warns.push(stillOnComputerWarning);
+          warns.push(computerWarning(versions));
         }
         ask({
           message: 'Move this file to the bin?',
@@ -1841,7 +1851,7 @@
       warns.push('This is the only remaining version. The whole file goes to the bin.');
     }
     if (file.current.id === v.id && (file.missing_since === null || file.missing_since === undefined)) {
-      warns.push(stillOnComputerWarning);
+      warns.push(computerWarning(versions));
     }
     ask({
       message: 'Move version ' + v.version + ' of this file to the bin?',

@@ -147,6 +147,19 @@ function seed(fake, mp4) {
     fake.addFolder('Mum\'s "old" files');
     fake.addFolder('Dad\u2019s files');
   }
+  // For web-delete-warning: who sent each version decides the warning.
+  if (process.env.HARNESS_DELETE_WARNINGS === '1') {
+    const warnings = fake.addFolder('Warnings');
+    const addVersion = (name, text, extra) => fake.addVersion(warnings.id, name, Buffer.from(text), extra);
+    const phone = { device_name: 'phone import' };
+    addVersion('phone.txt', 'one\n', phone);
+    addVersion('phone.txt', 'two\n', phone);
+    addVersion('mixed.txt', 'one\n');
+    addVersion('mixed.txt', 'two\n', phone);
+    addVersion('computer.txt', 'one\n');
+    addVersion('gone.txt', 'one\n');
+    fake.markFileMissing('gone.txt', warnings.id);
+  }
 }
 
 async function main() {

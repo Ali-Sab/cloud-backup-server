@@ -220,7 +220,7 @@ button[type="button"]:disabled:hover  { background: transparent; border-color: v
 button[type="submit"],
 button#logout-btn {
   background: var(--color-primary-fill);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 
 button[type="submit"]:hover,
@@ -249,7 +249,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 .backup-folder-btn,
 .folder-save-btn {
   background: var(--color-primary-fill);
-  color: #fff;
+  color: var(--on-accent, #fff);
   border: 1px solid var(--color-primary-fill);
   font-weight: 600;
 }
@@ -260,7 +260,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 .folder-save-btn:hover {
   background: var(--color-primary-fill-h);
   border-color: var(--color-primary-fill-h);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 
 .btn-secondary,
@@ -1007,8 +1007,8 @@ input.input-error:focus {
 }
 .empty-state-btn {
   margin-top: 8px;
-  background: var(--color-primary);
-  color: #fff;
+  background: var(--color-primary-fill);
+  color: var(--on-accent, #fff);
   border: none;
   border-radius: 6px;
   padding: 10px 20px;
@@ -1441,6 +1441,92 @@ html[data-theme="light"] .toast-error {
 }
 html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 
+/* ---- Homelab family themes ----
+   Aurora (dark) and Paper (light), six colour schemes each. Attribute
+   selectors, not :root, so a picker preview can carry a theme too. The values
+   map onto this app's existing tokens, so component rules stay untouched.
+   The html[data-theme="light"] block above is the old alias and stays for
+   saved pages; the store migrates "light"/"dark" to a family id. */
+
+[data-theme="aurora"] {
+  --color-bg:        #0a0e19;
+  --color-surface:   #121826;
+  --color-border:    #232b3d;
+  --color-text:      #eef2fb;
+  --color-muted:     #98a3b8;
+  --color-primary:   #8b5cf6;
+  --color-primary-h: #a78bfa;
+  --color-primary-fill:   #8b5cf6;
+  --color-primary-fill-h: #7c4fe0;
+  --color-warning:   #fbbf24;
+  --color-error:     #fb7185;
+  --color-success:   #34d399;
+  --accent:          #8b5cf6;
+  --accent-2:        #22d3ee;
+  --accent-text:     #8b5cf6;
+  --on-accent:       #12091f;
+  --radius:          18px;
+  color-scheme: dark;
+}
+
+[data-theme="paper"] {
+  --color-bg:        #f7f5f0;
+  --color-surface:   #fffdf9;
+  --color-border:    #e6decf;
+  --color-text:      #28241d;
+  --color-muted:     #6e6658;
+  --color-primary:   #6b5bd6;
+  --color-primary-h: #5546c0;
+  --color-primary-fill:   #6b5bd6;
+  --color-primary-fill-h: #5546c0;
+  --color-warning:   #92600a;
+  --color-error:     #b23b2e;
+  --color-success:   #2f7d4f;
+  --accent:          #6b5bd6;
+  --accent-2:        #8f82ea;
+  --accent-text:     #6b5bd6;
+  --on-accent:       #fff;
+  --radius:          15px;
+  color-scheme: light;
+}
+
+/* Colour schemes. --accent drives fills and dots; --accent-text is the
+   readable text variant; --on-accent is text on an accent fill. */
+[data-theme="aurora"][data-scheme="nebula"] { --accent: #8b5cf6; --accent-2: #22d3ee; --on-accent: #12091f; }
+[data-theme="aurora"][data-scheme="ember"] { --accent: #ff8a5c; --accent-2: #ffd166; --on-accent: #2b0a11; }
+[data-theme="aurora"][data-scheme="tide"] { --accent: #2dd4bf; --accent-2: #60a5fa; --on-accent: #04231f; }
+[data-theme="aurora"][data-scheme="flora"] { --accent: #a3e635; --accent-2: #34d399; --on-accent: #172609; }
+[data-theme="aurora"][data-scheme="dusk"] { --accent: #e879f9; --accent-2: #818cf8; --on-accent: #2a0a2e; }
+[data-theme="aurora"][data-scheme="ice"] { --accent: #7dd3fc; --accent-2: #a5b4fc; --on-accent: #081a24; }
+
+/* Nebula's #8b5cf6 is only ~4.2:1 as small text on the aurora surface.
+   Keep it for fills and dots; use the lighter violet for text. */
+[data-theme="aurora"][data-scheme="nebula"] { --accent-text: #a78bfa; }
+
+[data-theme="paper"][data-scheme="violet"] { --accent: #6b5bd6; --accent-2: #8f82ea; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="terracotta"] { --accent: #b4532a; --accent-2: #d0784f; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="forest"] { --accent: #a8e6b3; --accent-2: #d9f7dd; --on-accent: #0b2415; }
+[data-theme="paper"][data-scheme="harbor"] { --accent: #33557f; --accent-2: #5a7fa8; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="plum"] { --accent: #7d4a6b; --accent-2: #a06e8f; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="ochre"] { --accent: #8a5c0e; --accent-2: #a87624; --on-accent: #fff; }
+
+/* Forest has a whiter sheet than the other Paper schemes, and its radiant
+   green is a fill colour: the darker green keeps text readable. */
+[data-theme="paper"][data-scheme="forest"] {
+  --color-bg:      #f5faf5;
+  --color-surface: #ffffff;
+  --color-border:  #dcebdd;
+  --color-muted:   #5f7162;
+  --accent-text:   #2f6d4f;
+}
+
+[data-theme] {
+  --color-primary: var(--accent-text);
+  --color-primary-fill: var(--accent);
+  --color-primary-fill-h: color-mix(in srgb, var(--accent) 84%, black);
+  --accent-fg: var(--on-accent);
+}
+
 /* ---- #21/#22 — Search bar & sort controls in file browser ---- */
 .file-browser-controls {
   display: flex;
@@ -1668,8 +1754,8 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   cursor: pointer;
 }
 .version-actions button:hover:not(:disabled) {
-  background: var(--color-primary);
-  color: #fff;
+  background: var(--color-primary-fill);
+  color: var(--on-accent, #fff);
   border-color: var(--color-primary);
 }
 .version-actions .version-delete-btn {
@@ -1960,6 +2046,11 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   cursor: pointer;
 }
 .settings-switch input { opacity: 0; width: 0; height: 0; }
+/* The input is zero-sized, so the ring goes on the visible track. */
+.settings-switch input:focus-visible + .settings-switch-track {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
 .settings-switch-track {
   position: absolute;
   inset: 0;
@@ -2006,7 +2097,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   cursor: pointer;
   white-space: nowrap;
 }
-.settings-save-btn:hover { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+.settings-save-btn:hover { background: var(--color-primary-fill); color: var(--on-accent, #fff); border-color: var(--color-primary-fill); }
 
 /* ---- #40 File preview modal ---- */
 .preview-overlay { align-items: center; justify-content: center; padding: 0; z-index: 1200; }
@@ -2089,7 +2180,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   color: var(--color-text);
   border: 1px solid var(--color-border);
 }
-.modal-action-preview:hover { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+.modal-action-preview:hover { background: var(--color-primary-fill); color: var(--on-accent, #fff); border-color: var(--color-primary-fill); }
 /* Without these, the generic type="button" rules make the buttons look disabled. */
 .preview-body button.modal-action-preview[type="button"] {
   background: var(--color-surface);
@@ -2098,7 +2189,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 .preview-body button.modal-action-preview[type="button"]:hover {
   background: var(--color-primary-fill);
   border-color: var(--color-primary-fill);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 
 /* ---- Version compare modal ---- */
@@ -2224,7 +2315,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   cursor: pointer;
   white-space: nowrap;
 }
-.remove-file-preview-btn:hover { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+.remove-file-preview-btn:hover { background: var(--color-primary-fill); color: var(--on-accent, #fff); border-color: var(--color-primary-fill); }
 .remove-confirm-checkbox-label {
   display: flex;
   align-items: center;
@@ -2395,7 +2486,7 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   padding: 8px 24px;
   font-size: 0.85rem;
 }
-.history-load-more-btn:hover { background: var(--color-primary); color: #fff; border-color: var(--color-primary); }
+.history-load-more-btn:hover { background: var(--color-primary-fill); color: var(--on-accent, #fff); border-color: var(--color-primary-fill); }
 
 /* ---- Password strength indicator (registration form) ---- */
 .password-strength {
@@ -2487,4 +2578,133 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
     border-bottom: 1px solid var(--color-border);
   }
   .summary-stat:last-child { grid-column: 1 / -1; border-bottom: none; }
+}
+
+/* ---- Theme picker ----
+   The panel is a popover in the header. An id scopes each rule above the
+   generic button rules, which are more specific than a class alone. */
+.theme-menu { position: relative; display: flex; align-items: center; }
+
+#theme-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 1100;
+  display: grid;
+  gap: 12px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+#theme-panel.hidden { display: none; }
+
+#theme-panel .theme-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+#theme-panel .theme-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px;
+  text-align: left;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: calc(var(--radius) - 4px);
+  color: var(--color-text);
+}
+#theme-panel .theme-card:hover { border-color: var(--color-primary); }
+#theme-panel .theme-card[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+#theme-panel .mini {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  width: 52px;
+  height: 34px;
+  padding: 5px;
+  overflow: hidden;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+#theme-panel .mini i {
+  flex: 1;
+  display: block;
+  height: 60%;
+  border-radius: 2px;
+  background: var(--color-border);
+}
+#theme-panel .mini i:nth-child(1) { height: 60%; background: var(--accent); }
+#theme-panel .mini i:nth-child(2) { height: 85%; background: var(--accent-2); }
+#theme-panel .mini i:nth-child(3) { height: 45%; }
+#theme-panel .theme-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+#theme-panel .theme-name small { font-size: 0.72rem; font-weight: 400; color: var(--color-muted); }
+
+#theme-panel .swatches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+#theme-panel .swatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 0.75rem;
+  text-align: left;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: calc(var(--radius) - 6px);
+  color: var(--color-text);
+}
+#theme-panel .swatch:hover { border-color: var(--color-primary); }
+#theme-panel .swatch[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+#theme-panel .swatch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-theme="aurora"] #theme-panel .swatch[data-family="paper"],
+html[data-theme="paper"] #theme-panel .swatch[data-family="aurora"] { display: none; }
+
+#theme-panel .dots { display: flex; flex: none; }
+#theme-panel .dots i {
+  width: 12px;
+  height: 12px;
+  margin-left: -4px;
+  border: 2px solid var(--color-surface);
+  border-radius: 50%;
+}
+#theme-panel .dots i:first-child { margin-left: 0; }
+#theme-panel .dots i:nth-child(1) { background: var(--accent); }
+#theme-panel .dots i:nth-child(2) { background: var(--accent-2); }
+#theme-panel .dots i:nth-child(3) { background: color-mix(in srgb, var(--accent) 45%, var(--color-surface)); }
+#theme-panel .dots i:nth-child(4) { background: var(--color-bg); }
+
+@media (max-width: 600px) {
+  #theme-panel {
+    position: fixed;
+    top: 64px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+  #theme-panel .theme-cards { grid-template-columns: 1fr; }
+  #theme-panel .swatches { grid-template-columns: 1fr 1fr; }
 }

@@ -15,7 +15,71 @@
   <div id="app">
     <header class="app-header">
       <h1><button id="logo-btn">Cloud Backup</button></h1>
-      <button id="theme-toggle-btn" class="header-icon-btn icon-btn" title="Toggle dark/light mode" aria-label="Toggle dark/light mode"></button>
+      <div class="theme-menu">
+        <button id="theme-btn" class="header-icon-btn icon-btn" title="Theme" aria-label="Theme" aria-haspopup="dialog" aria-expanded="false" aria-controls="theme-panel">Theme</button>
+        <section id="theme-panel" class="hidden" aria-label="Theme">
+          <div class="theme-cards" role="group" aria-label="Theme family">
+            <button type="button" class="theme-card" data-theme="aurora" aria-pressed="true">
+              <span class="mini" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="theme-name">Aurora<small>Dark</small></span>
+            </button>
+            <button type="button" class="theme-card" data-theme="paper" aria-pressed="false">
+              <span class="mini" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="theme-name">Paper<small>Light</small></span>
+            </button>
+          </div>
+          <div class="swatches" role="group" aria-label="Colour scheme">
+            <button type="button" class="swatch" data-family="aurora" data-scheme="nebula" aria-pressed="true">
+              <span class="swatch-name">Nebula</span>
+              <span class="dots" data-theme="aurora" data-scheme="nebula" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="aurora" data-scheme="ember" aria-pressed="false">
+              <span class="swatch-name">Ember</span>
+              <span class="dots" data-theme="aurora" data-scheme="ember" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="aurora" data-scheme="tide" aria-pressed="false">
+              <span class="swatch-name">Tide</span>
+              <span class="dots" data-theme="aurora" data-scheme="tide" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="aurora" data-scheme="flora" aria-pressed="false">
+              <span class="swatch-name">Flora</span>
+              <span class="dots" data-theme="aurora" data-scheme="flora" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="aurora" data-scheme="dusk" aria-pressed="false">
+              <span class="swatch-name">Dusk</span>
+              <span class="dots" data-theme="aurora" data-scheme="dusk" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="aurora" data-scheme="ice" aria-pressed="false">
+              <span class="swatch-name">Ice</span>
+              <span class="dots" data-theme="aurora" data-scheme="ice" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="violet" aria-pressed="false">
+              <span class="swatch-name">Violet</span>
+              <span class="dots" data-theme="paper" data-scheme="violet" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="terracotta" aria-pressed="false">
+              <span class="swatch-name">Terracotta</span>
+              <span class="dots" data-theme="paper" data-scheme="terracotta" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="forest" aria-pressed="false">
+              <span class="swatch-name">Forest</span>
+              <span class="dots" data-theme="paper" data-scheme="forest" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="harbor" aria-pressed="false">
+              <span class="swatch-name">Harbor</span>
+              <span class="dots" data-theme="paper" data-scheme="harbor" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="plum" aria-pressed="false">
+              <span class="swatch-name">Plum</span>
+              <span class="dots" data-theme="paper" data-scheme="plum" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <button type="button" class="swatch" data-family="paper" data-scheme="ochre" aria-pressed="false">
+              <span class="swatch-name">Ochre</span>
+              <span class="dots" data-theme="paper" data-scheme="ochre" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+          </div>
+        </section>
+      </div>
       <div id="header-user" class="header-user hidden">
         <button id="history-nav-btn" class="header-activity-btn" title="Activity log" aria-label="Activity log">Activity</button>
         <div class="header-avatar-container">

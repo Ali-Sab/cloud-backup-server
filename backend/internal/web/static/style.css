@@ -24,6 +24,8 @@
   --text-xl: 1.375rem;
 }
 
+/* Before the theme store runs, the page follows the system. The family
+   blocks below win once theme.js puts data-theme on <html>. */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
@@ -43,6 +45,96 @@
     --error: #ff7a7a;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   }
+}
+
+/* ---------- Homelab family themes ----------
+   Aurora (dark) and Paper (light), six colour schemes each. Attribute
+   selectors, not :root, so a picker preview can carry a theme too. The values
+   map onto this page's existing tokens, so component rules stay untouched. */
+[data-theme="aurora"] {
+  color-scheme: dark;
+  --bg: #121826;
+  --page: #0a0e19;
+  --fg: #eef2fb;
+  --muted: #98a3b8;
+  --line: #232b3d;
+  --accent: #8b5cf6;
+  --accent-fg: #12091f;
+  --surface: #1a2130;
+  --card: #121826;
+  --focus: #a78bfa;
+  --badge-bg: #a76d10;
+  --badge-fg: #ffffff;
+  --warn: #fbbf24;
+  --error: #fb7185;
+  --accent-2: #22d3ee;
+  --on-accent: #12091f;
+  --accent-text: #8b5cf6;
+  --radius: 18px;
+  --radius-sm: 12px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.8);
+}
+
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #fffdf9;
+  --page: #f7f5f0;
+  --fg: #28241d;
+  --muted: #6e6658;
+  --line: #e6decf;
+  --accent: #6b5bd6;
+  --accent-fg: #ffffff;
+  --surface: #f1ece2;
+  --card: #fffdf9;
+  --focus: #6b5bd6;
+  --badge-bg: #f0ad4e;
+  --badge-fg: #111111;
+  --warn: #92600a;
+  --error: #b23b2e;
+  --accent-2: #8f82ea;
+  --on-accent: #fff;
+  --accent-text: #6b5bd6;
+  --radius: 15px;
+  --radius-sm: 10px;
+  --shadow: 0 1px 2px rgba(60, 45, 20, 0.05), 0 16px 34px -24px rgba(60, 45, 20, 0.35);
+}
+
+/* Colour schemes. --accent drives fills and dots; --accent-text is the
+   readable text variant; --on-accent is text on an accent fill. */
+[data-theme="aurora"][data-scheme="nebula"] { --accent: #8b5cf6; --accent-2: #22d3ee; --on-accent: #12091f; }
+[data-theme="aurora"][data-scheme="ember"] { --accent: #ff8a5c; --accent-2: #ffd166; --on-accent: #2b0a11; }
+[data-theme="aurora"][data-scheme="tide"] { --accent: #2dd4bf; --accent-2: #60a5fa; --on-accent: #04231f; }
+[data-theme="aurora"][data-scheme="flora"] { --accent: #a3e635; --accent-2: #34d399; --on-accent: #172609; }
+[data-theme="aurora"][data-scheme="dusk"] { --accent: #e879f9; --accent-2: #818cf8; --on-accent: #2a0a2e; }
+[data-theme="aurora"][data-scheme="ice"] { --accent: #7dd3fc; --accent-2: #a5b4fc; --on-accent: #081a24; }
+
+/* Nebula's #8b5cf6 is only ~4.2:1 as small text on the aurora surface.
+   Keep it for fills and dots; use the lighter violet for text. */
+[data-theme="aurora"][data-scheme="nebula"] { --accent-text: #a78bfa; }
+
+[data-theme="paper"][data-scheme="violet"] { --accent: #6b5bd6; --accent-2: #8f82ea; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="terracotta"] { --accent: #b4532a; --accent-2: #d0784f; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="forest"] { --accent: #a8e6b3; --accent-2: #d9f7dd; --on-accent: #0b2415; }
+[data-theme="paper"][data-scheme="harbor"] { --accent: #33557f; --accent-2: #5a7fa8; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="plum"] { --accent: #7d4a6b; --accent-2: #a06e8f; --on-accent: #fff; }
+[data-theme="paper"][data-scheme="ochre"] { --accent: #8a5c0e; --accent-2: #a87624; --on-accent: #fff; }
+
+/* Forest has a whiter sheet than the other Paper schemes, and its radiant
+   green is a fill colour: the darker green keeps text readable. */
+[data-theme="paper"][data-scheme="forest"] {
+  --page: #f5faf5;
+  --bg: #ffffff;
+  --card: #ffffff;
+  --surface: #f1f8f2;
+  --line: #dcebdd;
+  --muted: #5f7162;
+  --accent-text: #2f6d4f;
+}
+
+[data-theme] {
+  --accent-text: var(--accent);
+  --accent-fg: var(--on-accent);
+  --focus: var(--accent-text);
 }
 
 * {
@@ -704,4 +796,78 @@ dialog p {
 #confirm-input-row label {
   display: block;
   overflow-wrap: anywhere;
+}
+
+/* ---------- Theme picker ---------- */
+.theme-actions { flex: 1 1 auto; display: flex; justify-content: flex-end; }
+#theme-btn[aria-expanded="true"] { border-color: var(--accent); }
+
+.theme-panel {
+  max-width: 720px;
+  margin: 16px auto 0;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.theme-panel[hidden] { display: none; }
+.theme-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.theme-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px;
+  text-align: left;
+  border-radius: calc(var(--radius) - 4px);
+}
+.theme-card[aria-pressed="true"] { border-color: var(--accent-text); box-shadow: 0 0 0 2px var(--accent-text); }
+.mini {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  width: 52px;
+  height: 34px;
+  padding: 5px;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.mini i { flex: 1; display: block; border-radius: 2px; background: var(--line); }
+.mini i:nth-child(1) { height: 60%; background: var(--accent); }
+.mini i:nth-child(2) { height: 85%; background: var(--accent-2); }
+.mini i:nth-child(3) { height: 45%; }
+.theme-name { display: flex; flex-direction: column; gap: 1px; font-size: 13px; font-weight: 600; }
+.theme-name small { font-size: 11px; font-weight: 400; color: var(--muted); }
+
+.swatches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.swatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 12px;
+  text-align: left;
+  border-radius: calc(var(--radius) - 6px);
+}
+.swatch[aria-pressed="true"] { border-color: var(--accent-text); box-shadow: 0 0 0 2px var(--accent-text); }
+.swatch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-theme="aurora"] .swatch[data-family="paper"],
+html[data-theme="paper"] .swatch[data-family="aurora"] { display: none; }
+
+.dots { display: flex; flex: none; }
+.dots i { width: 12px; height: 12px; margin-left: -4px; border: 2px solid var(--surface); border-radius: 50%; }
+.dots i:first-child { margin-left: 0; }
+.dots i:nth-child(1) { background: var(--accent); }
+.dots i:nth-child(2) { background: var(--accent-2); }
+.dots i:nth-child(3) { background: color-mix(in srgb, var(--accent) 45%, var(--surface)); }
+.dots i:nth-child(4) { background: var(--bg); }
+
+@media (max-width: 560px) {
+  .theme-cards { grid-template-columns: 1fr; }
+  .swatches { grid-template-columns: 1fr 1fr; }
 }

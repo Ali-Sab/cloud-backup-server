@@ -18,14 +18,15 @@ type page struct {
 	ctype string
 }
 
-// Handler serves the web page: exactly /backup/, /backup/app.js and /backup/style.css.
-// Any other path answers 404, so no file outside the three can be read. The router
-// registers the handler for GET only.
+// Handler serves the web page: /backup/, /backup/app.js, /backup/theme.js and
+// /backup/style.css. Any other path answers 404, so no file outside the four can be
+// read. The router registers the handler for GET only.
 func Handler() http.Handler {
 	files := map[string]page{}
 	for path, f := range map[string]struct{ name, ctype string }{
 		"/backup/":          {"static/index.html", "text/html; charset=utf-8"},
 		"/backup/app.js":    {"static/app.js", "text/javascript; charset=utf-8"},
+		"/backup/theme.js":  {"static/theme.js", "text/javascript; charset=utf-8"},
 		"/backup/style.css": {"static/style.css", "text/css; charset=utf-8"},
 	} {
 		b, err := static.ReadFile(f.name)

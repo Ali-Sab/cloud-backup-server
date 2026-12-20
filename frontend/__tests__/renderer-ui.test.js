@@ -1239,7 +1239,7 @@ describe('settings', () => {
     expect(isHidden('session-status')).toBe(true);
     expect(settingsText()).toContain(SERVER_WARNING);
     expect(settingsText()).not.toContain('take effect immediately');
-    for (const id of ['theme-dark-btn', 'notifications-toggle', 'auto-backup-toggle']) {
+    for (const id of ['theme-open-btn', 'notifications-toggle', 'auto-backup-toggle']) {
       expect($('#' + id)).toBeTruthy();
     }
   });
@@ -1457,22 +1457,34 @@ describe('settings', () => {
     expect(isHidden('settings')).toBe(false);
   });
 
-  test('applying a theme updates the header icon, storage and the active toggle', async () => {
-    const { ICONS } = require('../src/renderer/icons');
-    const headerPath = () => $('#theme-toggle-btn').querySelector('svg.icon path').getAttribute('d');
+  test('applying a theme updates documentElement, storage, the swatch and the settings row', async () => {
     await openSettings();
 
-    await click($('#theme-light-btn'));
-    expect(headerPath()).toBe(ICONS.sun);
-    expect(localStorage.getItem('theme')).toBe('light');
-    expect($('#theme-light-btn').classList.contains('active')).toBe(true);
-    expect($('#theme-dark-btn').classList.contains('active')).toBe(false);
+    // The Settings row reads the applied theme from documentElement.
+    expect(text($('#theme-current'))).toBe('Aurora · Nebula');
 
-    await click($('#theme-dark-btn'));
-    expect(headerPath()).toBe(ICONS.moon);
-    expect(localStorage.getItem('theme')).toBe('dark');
-    expect($('#theme-dark-btn').classList.contains('active')).toBe(true);
-    expect($('#theme-light-btn').classList.contains('active')).toBe(false);
+    await click($('#theme-btn'));
+    expect(isHidden('theme-panel')).toBe(false);
+
+    const harbor = $('.swatch[data-family="paper"][data-scheme="harbor"]');
+    await click(harbor);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('paper');
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('harbor');
+    expect(localStorage.getItem('theme')).toBe('paper-harbor');
+    expect(localStorage.getItem('theme-paper')).toBe('harbor');
+    expect(harbor.getAttribute('aria-pressed')).toBe('true');
+    expect($('.swatch[data-family="aurora"][data-scheme="nebula"]').getAttribute('aria-pressed')).toBe('false');
+    expect(text($('#theme-current'))).toBe('Paper · Harbor');
+
+    const ember = $('.swatch[data-family="aurora"][data-scheme="ember"]');
+    await click(ember);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('aurora');
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('ember');
+    expect(localStorage.getItem('theme')).toBe('aurora-ember');
+    expect(localStorage.getItem('theme-aurora')).toBe('ember');
+    expect(ember.getAttribute('aria-pressed')).toBe('true');
+    expect(harbor.getAttribute('aria-pressed')).toBe('false');
+    expect(text($('#theme-current'))).toBe('Aurora · Ember');
   });
 
   const START_LABEL = 'Start Cloud Backup when I sign in to this computer';
@@ -1537,20 +1549,22 @@ describe('settings', () => {
 
 });
 
-// icons.js can be missing at boot. The renderer must then fall back to text
-// glyphs and must still assign window.Auth after the theme toggle runs.
+// icons.js can be missing at boot. The theme picker draws no icons, so it must
+// still work, and the boot must still assign window.Auth.
 describe('theme without the icon module', () => {
-  const toggle = () => $('#theme-toggle-btn');
-  const glyph = () => text(toggle());
+  const applied = () => [
+    document.documentElement.getAttribute('data-theme'),
+    document.documentElement.getAttribute('data-scheme'),
+  ];
 
   test.each([
-    ['light', '☀️'],
-    ['dark', '🌙'],
-  ])('a saved %s theme shows %s with no svg.icon', (theme, expected) => {
-    load({}, { theme }, { icons: false });
+    ['paper-violet', 'paper', 'violet'],
+    ['aurora-ember', 'aurora', 'ember'],
+  ])('a saved %s theme starts applied with no svg.icon', (saved, family, scheme) => {
+    load({}, { theme: saved }, { icons: false });
     expect(window.Icons).toBeUndefined();
-    expect(glyph()).toBe(expected);
-    expect(toggle().querySelector('svg.icon')).toBeNull();
+    expect(applied()).toEqual([family, scheme]);
+    expect($('#theme-btn').querySelector('svg.icon')).toBeNull();
   });
 
   test('the boot still defines window.Auth when window.Icons is absent', () => {
@@ -1560,42 +1574,40 @@ describe('theme without the icon module', () => {
     expect(typeof window.Auth.checkSession).toBe('function');
   });
 
-  test('the settings theme buttons update the text glyph and do not throw', async () => {
-    load({ signedIn: true, account: 'jane.doe' }, { theme: 'dark' }, { icons: false });
-    expect(glyph()).toBe('🌙');
+  test('the picker applies a swatch with no icons and settings shows it', async () => {
+    load({ signedIn: true, account: 'jane.doe' }, { theme: 'aurora-nebula' }, { icons: false });
+    expect(applied()).toEqual(['aurora', 'nebula']);
 
     window.Settings.show();
     await settle();
-    await click($('#theme-light-btn'));
-    expect(glyph()).toBe('☀️');
-    expect(localStorage.getItem('theme')).toBe('light');
-    expect(toggle().querySelector('svg.icon')).toBeNull();
+    await click($('#theme-btn'));
+    expect(isHidden('theme-panel')).toBe(false);
 
-    await click($('#theme-dark-btn'));
-    expect(glyph()).toBe('🌙');
-    expect(localStorage.getItem('theme')).toBe('dark');
-    expect(toggle().querySelector('svg.icon')).toBeNull();
+    await click($('.swatch[data-family="paper"][data-scheme="violet"]'));
+    expect(applied()).toEqual(['paper', 'violet']);
+    expect(localStorage.getItem('theme')).toBe('paper-violet');
+    expect(text($('#theme-current'))).toBe('Paper · Violet');
+    expect($('#theme-btn').querySelector('svg.icon')).toBeNull();
   });
 
-  // No-icons fallback for the header toggle (auth.js), not the file-row slice.
-  test('the header toggle flips the dark glyph to light with no icons', async () => {
-    load({}, { theme: 'dark' }, { icons: false });
-    expect(glyph()).toBe('🌙');
+  // The header button controls the popover (auth.js), not the file-row slice.
+  test('the header Theme button opens the picker with no icons', async () => {
+    load({}, {}, { icons: false });
+    expect(isHidden('theme-panel')).toBe(true);
 
-    await click(toggle());
-    expect(glyph()).toBe('☀️');
-    expect(localStorage.getItem('theme')).toBe('light');
-    expect(toggle().querySelector('svg.icon')).toBeNull();
+    await click($('#theme-btn'));
+    expect(isHidden('theme-panel')).toBe(false);
+    expect($('#theme-btn').getAttribute('aria-expanded')).toBe('true');
   });
 
-  test('the header toggle flips the light glyph to dark with no icons', async () => {
-    load({}, { theme: 'light' }, { icons: false });
-    expect(glyph()).toBe('☀️');
+  test('the header Theme button closes the open picker with no icons', async () => {
+    load({}, {}, { icons: false });
+    await click($('#theme-btn'));
+    expect(isHidden('theme-panel')).toBe(false);
 
-    await click(toggle());
-    expect(glyph()).toBe('🌙');
-    expect(localStorage.getItem('theme')).toBe('dark');
-    expect(toggle().querySelector('svg.icon')).toBeNull();
+    await click($('#theme-btn'));
+    expect(isHidden('theme-panel')).toBe(true);
+    expect($('#theme-btn').getAttribute('aria-expanded')).toBe('false');
   });
 });
 
@@ -5385,8 +5397,7 @@ describe('post-rebuild button labels', () => {
     window.Settings.show();
     await settle();
     expect(text($('#settings-close-btn'))).toBe('Back');
-    expect(text($('#theme-dark-btn'))).toBe('Dark');
-    expect(text($('#theme-light-btn'))).toBe('Light');
+    expect(text($('#theme-open-btn'))).toBe('Change');
   });
 
   test('the history and account back buttons are words only', async () => {
@@ -5408,53 +5419,54 @@ describe('post-rebuild button labels', () => {
   });
 });
 
-describe('theme toggle icon button', () => {
-  const themePath = () => {
-    const path = $('#theme-toggle-btn').querySelector('svg.icon path');
-    return path && path.getAttribute('d');
-  };
-
-  test('T1: renders a 20px SVG with no text and keeps the accessible label', () => {
+describe('theme picker', () => {
+  test('T1: the header Theme button opens the picker and keeps its accessible name', async () => {
     load();
 
-    const btn = $('#theme-toggle-btn');
-    const svg = btn.querySelector('svg.icon');
-    expect(svg).toBeTruthy();
-    expect(svg instanceof window.SVGSVGElement).toBe(true);
-    expect(svg.getAttribute('width')).toBe('20');
-    expect(svg.getAttribute('height')).toBe('20');
-    expect(btn.textContent).toBe('');
-    expect(btn.classList.contains('icon-btn')).toBe(true);
-    expect(btn.getAttribute('aria-label')).toBe('Toggle dark/light mode');
-    expect(btn.getAttribute('title')).toBe('Toggle dark/light mode');
+    const btn = $('#theme-btn');
+    expect(text(btn)).toBe('Theme');
+    expect(btn.getAttribute('aria-label')).toBe('Theme');
+    expect(btn.getAttribute('aria-controls')).toBe('theme-panel');
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(isHidden('theme-panel')).toBe(true);
+
+    await click(btn);
+    expect(isHidden('theme-panel')).toBe(false);
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect(btn.getAttribute('aria-label')).toBe('Theme');
   });
 
-  test('T2: clicking swaps between the sun and moon paths', async () => {
-    const { ICONS } = require('../src/renderer/icons');
+  test('T2: a swatch applies its family and scheme and marks itself pressed', async () => {
     load();
+    await click($('#theme-btn'));
 
-    const first = themePath();
-    expect([ICONS.sun, ICONS.moon]).toContain(first);
+    const nebula = $('.swatch[data-family="aurora"][data-scheme="nebula"]');
+    const ochre = $('.swatch[data-family="paper"][data-scheme="ochre"]');
+    expect(nebula.getAttribute('aria-pressed')).toBe('true');
 
-    const btn = $('#theme-toggle-btn');
-    await click(btn);
-    expect(themePath()).toBe(first === ICONS.sun ? ICONS.moon : ICONS.sun);
+    await click(ochre);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('paper');
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('ochre');
+    expect(ochre.getAttribute('aria-pressed')).toBe('true');
+    expect(nebula.getAttribute('aria-pressed')).toBe('false');
 
-    await click(btn);
-    expect(themePath()).toBe(first);
-    expect(btn.textContent).toBe('');
-    expect(btn.getAttribute('aria-label')).toBe('Toggle dark/light mode');
+    await click(nebula);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('aurora');
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('nebula');
+    expect(nebula.getAttribute('aria-pressed')).toBe('true');
+    expect(ochre.getAttribute('aria-pressed')).toBe('false');
   });
 
   test.each([
-    ['light', 'sun'],
-    ['dark', 'moon'],
-  ])('T3: a saved %s theme starts with the %s icon', (theme, name) => {
-    const { ICONS } = require('../src/renderer/icons');
-    load({}, { theme });
+    ['paper-violet', 'paper', 'violet'],
+    ['aurora-ember', 'aurora', 'ember'],
+  ])('T3: a saved %s theme starts applied and pressed', (saved, family, scheme) => {
+    load({}, { theme: saved });
 
-    expect(themePath()).toBe(ICONS[name]);
-    expect($('#theme-toggle-btn').getAttribute('aria-label')).toBe('Toggle dark/light mode');
+    expect(document.documentElement.getAttribute('data-theme')).toBe(family);
+    expect(document.documentElement.getAttribute('data-scheme')).toBe(scheme);
+    const swatch = $('.swatch[data-family="' + family + '"][data-scheme="' + scheme + '"]');
+    expect(swatch.getAttribute('aria-pressed')).toBe('true');
   });
 });
 

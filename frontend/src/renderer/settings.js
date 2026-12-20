@@ -20,21 +20,19 @@
   // Only the old, renderer-side key. Migration reads and removes it once.
   const LEGACY_AUTO_BACKUP_KEY = 'settings_auto_backup';
 
-  const STORAGE_KEYS = {
-    theme: 'theme',
-  };
-
   let _returnToFiles = false;
   // The last auto-backup value the main process confirmed, for rollback on a failed write.
   let _autoBackupSaved = false;
   let _notificationsSaved = true;
   let _startAtLoginSaved = false;
 
-  function getPref(key, defaultVal) {
-    try { return localStorage.getItem(key) ?? defaultVal; } catch { return defaultVal; }
-  }
-  function setPref(key, val) {
-    try { localStorage.setItem(key, val); } catch {}
+  // The applied theme lives on documentElement, not in a stored key: a boot
+  // theme from prefers-color-scheme is already applied there.
+  function appliedTheme() {
+    const family = document.documentElement.getAttribute('data-theme') || 'aurora';
+    const scheme = document.documentElement.getAttribute('data-scheme') || 'nebula';
+    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+    return cap(family) + ' · ' + cap(scheme);
   }
 
   // ---- Render ----------------------------------------------------------------
@@ -42,8 +40,6 @@
   // startAtLogin is null where the system has no support.
   function render(autoBackupOn, notificationsOn, startAtLogin) {
     const el = document.getElementById('settings');
-
-    const currentTheme = getPref(STORAGE_KEYS.theme, 'dark');
 
     const startAtLoginRow = startAtLogin === null ? '' : `
           <div class="settings-row">
@@ -69,12 +65,9 @@
           <div class="settings-row">
             <div class="settings-row-label">
               <span>Theme</span>
-              <span class="settings-row-hint">Dark or light color scheme</span>
+              <span class="settings-row-hint" id="theme-current">${appliedTheme()}</span>
             </div>
-            <div class="settings-toggle-group" role="group" aria-label="Theme">
-              <button class="settings-toggle-btn ${currentTheme !== 'light' ? 'active' : ''}" data-theme="dark" id="theme-dark-btn">Dark</button>
-              <button class="settings-toggle-btn ${currentTheme === 'light' ? 'active' : ''}" data-theme="light" id="theme-light-btn">Light</button>
-            </div>
+            <button class="settings-toggle-btn" id="theme-open-btn" aria-controls="theme-panel" aria-expanded="false">Change</button>
           </div>
         </section>
 
@@ -125,8 +118,9 @@
     `;
 
     document.getElementById('settings-close-btn').addEventListener('click', hide);
-    document.getElementById('theme-dark-btn').addEventListener('click', function () { applyTheme('dark'); });
-    document.getElementById('theme-light-btn').addEventListener('click', function () { applyTheme('light'); });
+    document.getElementById('theme-open-btn').addEventListener('click', function () {
+      if (window.ThemePicker) window.ThemePicker.open();
+    });
     document.getElementById('notifications-toggle').addEventListener('change', async function (e) {
       const toggle = e.target;
       const wanted = toggle.checked;
@@ -179,28 +173,6 @@
       });
     }
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
-  }
-
-  function applyTheme(theme) {
-    if (theme === 'light') {
-      document.documentElement.setAttribute('data-theme', 'light');
-    } else {
-      document.documentElement.removeAttribute('data-theme');
-    }
-    setPref(STORAGE_KEYS.theme, theme);
-
-    // Keep the header theme toggle button in sync.
-    const headerBtn = document.getElementById('theme-toggle-btn');
-    if (headerBtn) {
-      if (window.Icons) window.Icons.setButtonIcon(headerBtn, theme === 'light' ? 'sun' : 'moon', 'lg');
-      else headerBtn.textContent = theme === 'light' ? '☀️' : '🌙';
-    }
-
-    // Re-render the toggle buttons to reflect new active state.
-    const darkBtn  = document.getElementById('theme-dark-btn');
-    const lightBtn = document.getElementById('theme-light-btn');
-    if (darkBtn)  darkBtn.classList.toggle('active', theme !== 'light');
-    if (lightBtn) lightBtn.classList.toggle('active', theme === 'light');
   }
 
   /** The saved server URL, or null when none is set or the state is unreadable. */

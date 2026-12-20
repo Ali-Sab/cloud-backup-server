@@ -322,44 +322,169 @@
       });
     }
 
-    // -- Theme toggle --------------------------------------------------------
-    // Default: respect prefers-color-scheme; explicit user choice wins.
+    // -- Theme store ---------------------------------------------------------
+    // The homelab convention: localStorage "theme" holds "<family>-<scheme>",
+    // and "theme-<family>" keeps the last scheme of each family. The old app
+    // stored only "light" or "dark"; those ids are migrated on the next boot.
 
-    (function initThemeToggle() {
-      const saved = localStorage.getItem('theme');
-      let theme;
-      if (saved === 'light' || saved === 'dark') {
-        theme = saved;
-      } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-        theme = 'light';
-      } else {
-        theme = 'dark';
+    const THEME = (function initTheme() {
+      const FAMILIES = ['aurora', 'paper'];
+      const SCHEMES = {
+        aurora: ['nebula', 'ember', 'tide', 'flora', 'dusk', 'ice'],
+        paper: ['violet', 'terracotta', 'forest', 'harbor', 'plum', 'ochre'],
+      };
+      const FALLBACK = { aurora: 'nebula', paper: 'violet' };
+      const LABELS = { aurora: 'Aurora', paper: 'Paper' };
+      const KEY = 'theme';
+      const root = document.documentElement;
+      const last = { aurora: FALLBACK.aurora, paper: FALLBACK.paper };
+      const listeners = [];
+      let current = { family: 'aurora', scheme: FALLBACK.aurora };
+
+      function read(key) {
+        try { return localStorage.getItem(key); } catch { return null; }
       }
-      if (theme === 'light') {
-        document.documentElement.setAttribute('data-theme', 'light');
-      } else {
-        document.documentElement.removeAttribute('data-theme');
+      function store(key, value) {
+        try { localStorage.setItem(key, value); } catch { /* private mode */ }
+      }
+      function idOf(family, scheme) { return family + '-' + scheme; }
+      function split(id) {
+        if (typeof id !== 'string') return null;
+        const i = id.indexOf('-');
+        if (i < 0) return null;
+        const family = id.slice(0, i);
+        const scheme = id.slice(i + 1);
+        if (FAMILIES.indexOf(family) < 0 || SCHEMES[family].indexOf(scheme) < 0) return null;
+        return { family, scheme };
+      }
+      function prefersLight() {
+        return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+      }
+      function legacy(id) {
+        if (id === 'light') return split('paper-violet');
+        if (id === 'dark') return split('aurora-nebula');
+        return null;
+      }
+      function initial() {
+        const saved = read(KEY);
+        return legacy(saved) || split(saved)
+          || split(prefersLight() ? 'paper-violet' : 'aurora-nebula');
+      }
+      function name(next) {
+        const scheme = next.scheme.charAt(0).toUpperCase() + next.scheme.slice(1);
+        return LABELS[next.family] + ' · ' + scheme;
+      }
+      function apply(next) {
+        current = next;
+        last[next.family] = next.scheme;
+        root.setAttribute('data-theme', next.family);
+        root.setAttribute('data-scheme', next.scheme);
+        for (const fn of listeners) fn(current);
+      }
+      function persist() {
+        store(KEY, idOf(current.family, current.scheme));
+        store('theme-' + current.family, current.scheme);
+      }
+      function set(id) {
+        const next = split(id);
+        if (!next) return false;
+        apply(next);
+        persist();
+        return true;
+      }
+      function lastSchemeFor(family) {
+        const saved = read('theme-' + family);
+        if (saved && FAMILIES.indexOf(family) >= 0 && SCHEMES[family].indexOf(saved) >= 0) return saved;
+        return last[family] || FALLBACK[family];
       }
 
-      const btn = document.getElementById('theme-toggle-btn');
-      if (btn) {
-        if (window.Icons) window.Icons.setButtonIcon(btn, theme === 'light' ? 'sun' : 'moon', 'lg');
-        else btn.textContent = theme === 'light' ? '☀️' : '🌙';
-        btn.addEventListener('click', function () {
-          const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-          if (isLight) {
-            document.documentElement.removeAttribute('data-theme');
-            localStorage.setItem('theme', 'dark');
-            if (window.Icons) window.Icons.setButtonIcon(btn, 'moon', 'lg');
-            else btn.textContent = '🌙';
-          } else {
-            document.documentElement.setAttribute('data-theme', 'light');
-            localStorage.setItem('theme', 'light');
-            if (window.Icons) window.Icons.setButtonIcon(btn, 'sun', 'lg');
-            else btn.textContent = '☀️';
-          }
+      FAMILIES.forEach(function (family) {
+        const saved = read('theme-' + family);
+        if (saved && SCHEMES[family].indexOf(saved) >= 0) last[family] = saved;
+      });
+      apply(initial());
+      // The theme shown at boot is kept, so the next boot does not flip it.
+      persist();
+
+      return {
+        get: function () { return current; },
+        set,
+        name,
+        families: FAMILIES,
+        schemes: SCHEMES,
+        lastSchemeFor,
+        onChange: function (fn) { listeners.push(fn); },
+      };
+    }());
+
+    window.Theme = THEME;
+
+    // The panel only reads and writes the store.
+    (function initThemePicker() {
+      const btn = document.getElementById('theme-btn');
+      const panel = document.getElementById('theme-panel');
+      if (!btn || !panel) return;
+      const cards = panel.querySelectorAll('.theme-card');
+      const swatches = panel.querySelectorAll('.swatch');
+
+      function sync() {
+        const cur = THEME.get();
+        cards.forEach(function (card) {
+          const family = card.getAttribute('data-theme');
+          // The preview shows the family's last scheme.
+          card.setAttribute('data-scheme',
+            family === cur.family ? cur.scheme : THEME.lastSchemeFor(family));
+          card.setAttribute('aria-pressed', String(family === cur.family));
         });
+        swatches.forEach(function (swatch) {
+          swatch.setAttribute('aria-pressed', String(
+            swatch.getAttribute('data-family') === cur.family
+            && swatch.getAttribute('data-scheme') === cur.scheme));
+        });
+        const hint = document.getElementById('theme-current');
+        if (hint) hint.textContent = THEME.name(cur);
       }
+
+      function setOpen(open) {
+        panel.classList.toggle('hidden', !open);
+        // The header button and the Settings row both control the panel.
+        document.querySelectorAll('[aria-controls="theme-panel"]').forEach(function (control) {
+          control.setAttribute('aria-expanded', String(open));
+        });
+        if (open) {
+          const first = panel.querySelector('button');
+          if (first) first.focus();
+        }
+      }
+
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        setOpen(panel.classList.contains('hidden'));
+      });
+      cards.forEach(function (card) {
+        card.addEventListener('click', function () {
+          const family = card.getAttribute('data-theme');
+          THEME.set(family + '-' + THEME.lastSchemeFor(family));
+        });
+      });
+      swatches.forEach(function (swatch) {
+        swatch.addEventListener('click', function () {
+          THEME.set(swatch.getAttribute('data-family') + '-' + swatch.getAttribute('data-scheme'));
+        });
+      });
+      panel.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { setOpen(false); btn.focus(); }
+      });
+      document.addEventListener('click', function (e) {
+        // Any control that opens the panel (header button, Settings "Change")
+        // must not have its click counted as an outside click.
+        const opener = e.target.closest && e.target.closest('[aria-controls="theme-panel"]');
+        if (!panel.contains(e.target) && !opener) setOpen(false);
+      });
+
+      THEME.onChange(sync);
+      sync();
+      window.ThemePicker = { open: function () { setOpen(true); }, close: function () { setOpen(false); } };
     }());
 
     window.Auth = { checkSession, showHome, signOut };

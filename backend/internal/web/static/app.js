@@ -2298,6 +2298,69 @@
     });
   });
 
+  // Theme picker: theme.js owns the stored choice; this only wires the panel.
+  (function initTheme() {
+    var btn = document.getElementById('theme-btn');
+    var panel = document.getElementById('theme-panel');
+    var theme = window.homelabTheme;
+    if (!btn || !panel || !theme) {
+      return;
+    }
+    var cards = panel.querySelectorAll('.theme-card');
+    var swatches = panel.querySelectorAll('.swatch');
+    function sync() {
+      var cur = theme.get();
+      cards.forEach(function (card) {
+        var family = card.getAttribute('data-theme');
+        var scheme = family === cur.family ? cur.scheme : theme.lastSchemeFor(family);
+        card.setAttribute('data-scheme', scheme); // the preview shows the family's last scheme
+        card.setAttribute('aria-pressed', String(family === cur.family));
+      });
+      swatches.forEach(function (swatch) {
+        swatch.setAttribute('aria-pressed', String(
+          swatch.getAttribute('data-family') === cur.family &&
+          swatch.getAttribute('data-scheme') === cur.scheme));
+      });
+    }
+    function setOpen(open) {
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        var first = panel.querySelector('button');
+        if (first) {
+          first.focus();
+        }
+      }
+    }
+    btn.addEventListener('click', function () {
+      setOpen(panel.hidden);
+    });
+    cards.forEach(function (card) {
+      card.addEventListener('click', function () {
+        var family = card.getAttribute('data-theme');
+        theme.set(family + '-' + theme.lastSchemeFor(family));
+      });
+    });
+    swatches.forEach(function (swatch) {
+      swatch.addEventListener('click', function () {
+        theme.set(swatch.getAttribute('data-family') + '-' + swatch.getAttribute('data-scheme'));
+      });
+    });
+    panel.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        btn.focus();
+      }
+    });
+    document.addEventListener('click', function (e) {
+      if (!panel.contains(e.target) && e.target !== btn) {
+        setOpen(false);
+      }
+    });
+    window.addEventListener('homelabthemechange', sync);
+    sync();
+  }());
+
   window.addEventListener('hashchange', route);
   route();
 })();

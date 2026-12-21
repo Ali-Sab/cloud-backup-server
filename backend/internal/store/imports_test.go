@@ -192,8 +192,8 @@ func versionThreeDatabase(t *testing.T) string {
 
 func TestSchemaV4KeepsRowsAndAddsTheLedger(t *testing.T) {
 	st := openAt(t, versionThreeDatabase(t))
-	require.Equal(t, 4, LatestSchema())
-	require.Equal(t, int64(4), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, 5, LatestSchema())
+	require.Equal(t, int64(5), count(t, st, "PRAGMA user_version"))
 	for _, table := range []string{"users", "folders", "files", "versions", "scans", "blobs"} {
 		require.Equal(t, int64(1), rowCount(t, st, table), table)
 	}

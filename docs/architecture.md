@@ -349,6 +349,7 @@ The server uses two confidential clients of account-manager:
   4. Then follow **Rule**, and start the older version.
 
   A copy made before the upgrade does not hold the imports. Blob files that the import added stay on disk, and `verify` counts them as orphans.
+- **Schema 5 and rollback:** schema 5 adds the exclusion table and `scans.rules`. The migration cannot be undone. A program older than schema 5 refuses a schema 5 database. To go back, use the same steps as **Schema 4 and rollback**, with the newest `db.sqlite` copy from before the upgrade and the older `after-restore`. The exclusion rules and the per-scan copies are lost in the old copy. Blob files are unaffected.
 - **Import dry run:** `import --dry-run --staging <dir> --folder <id>` reports what an import would import, skip or refuse. It takes no lock, never migrates, and writes nothing. It refuses a database that is schema 0 or newer than the program. It is safe beside a running server. The folder must exist first.
 - **Replacement database:** when the server starts with no database data but with stored files, it makes `recovery-needed`. It also moves new folder, file and version IDs to large numbers (about 13 digits). This stops a saved folder link from reaching another folder. While the server runs on this database, do not use delete forever or empty bin. They can remove content that the old database needs.
 - **Database lost or damaged:**

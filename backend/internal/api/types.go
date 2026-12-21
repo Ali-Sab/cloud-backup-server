@@ -32,6 +32,9 @@ type folderJSON struct {
 
 	MissingFileCount int64 `json:"missing_file_count"`
 }
+type exclusionsJSON struct {
+	Patterns []string `json:"patterns"`
+}
 type treeEntryJSON struct {
 	Name         string    `json:"name"`
 	Type         string    `json:"type"` // "dir" | "file"

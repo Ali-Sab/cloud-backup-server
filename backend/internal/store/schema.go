@@ -75,7 +75,17 @@ status TEXT NOT NULL CHECK (status IN ('ok','failed')), error TEXT NOT NULL DEFA
 UNIQUE (folder_id, source_path, sha256));
 `
 
+// schemaV5 adds per-folder exclusion rules and the rules copy of each scan.
+// UNIQUE(folder_id, position) already indexes the folder_id prefix.
+const schemaV5 = `
+CREATE TABLE source_exclusions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, pattern TEXT NOT NULL,
+  UNIQUE (folder_id, position));
+ALTER TABLE scans ADD COLUMN rules TEXT NOT NULL DEFAULT '';
+`
+
 // ImportLedgerSchema is the first schema version that has the import ledger.
 const ImportLedgerSchema = 4
 
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5}

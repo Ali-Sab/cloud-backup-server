@@ -462,7 +462,7 @@ func (e *env) count(query string, args ...any) int {
 	return n
 }
 
-var dataTables = []string{"folders", "files", "versions", "scans", "trash", "blobs"}
+var dataTables = []string{"folders", "files", "versions", "scans", "source_exclusions", "trash", "blobs"}
 
 func (e *env) tableCounts() map[string]int {
 	e.t.Helper()

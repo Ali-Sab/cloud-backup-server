@@ -3,15 +3,38 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
+// StartScan opens a scan and copies the folder's exclusion rules into it, in one transaction,
+// so the scan records the rules that produced it.
 func (s *Store) StartScan(ctx context.Context, folderID, now int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, "INSERT INTO scans(folder_id, started_at) VALUES(?,?)", folderID, now)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	defer tx.Rollback()
+	patterns, err := listExclusionsTx(ctx, tx, folderID)
+	if err != nil {
+		return 0, err
+	}
+	rules, err := json.Marshal(patterns)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, "INSERT INTO scans(folder_id, started_at, rules) VALUES(?,?,?)", folderID, now, string(rules))
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // blobOK reports whether the blob file is present with the right size; false forces "upload".

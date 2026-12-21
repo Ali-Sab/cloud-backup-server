@@ -1,0 +1,430 @@
+[
+  {
+    "patterns": [
+      "*.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "a.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "*.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "a.md",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "*.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "dir/sub/a.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a*b"
+    ],
+    "caseInsensitive": false,
+    "path": "axxb",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/*"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/*"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b/c",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "*"
+    ],
+    "caseInsensitive": false,
+    "path": "anything",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "**/*.log"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b/c.log",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "**/*.log"
+    ],
+    "caseInsensitive": false,
+    "path": "c.log",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "**/x"
+    ],
+    "caseInsensitive": false,
+    "path": "x",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/**/b"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/**/b"
+    ],
+    "caseInsensitive": false,
+    "path": "a/x/y/b",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/**/b"
+    ],
+    "caseInsensitive": false,
+    "path": "a/x/c",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "a/**"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b/c",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "**"
+    ],
+    "caseInsensitive": false,
+    "path": "any/deep/path",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a?c"
+    ],
+    "caseInsensitive": false,
+    "path": "abc",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a?c"
+    ],
+    "caseInsensitive": false,
+    "path": "ac",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "a?c"
+    ],
+    "caseInsensitive": false,
+    "path": "abbc",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "?"
+    ],
+    "caseInsensitive": false,
+    "path": "a",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "?"
+    ],
+    "caseInsensitive": false,
+    "path": "ab",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "?"
+    ],
+    "caseInsensitive": false,
+    "path": "😀",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "f?o"
+    ],
+    "caseInsensitive": false,
+    "path": "f😀o",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "cache/"
+    ],
+    "caseInsensitive": false,
+    "path": "cache",
+    "isDir": true,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "cache/"
+    ],
+    "caseInsensitive": false,
+    "path": "cache",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "cache/"
+    ],
+    "caseInsensitive": false,
+    "path": "cache/a/b.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "cache/"
+    ],
+    "caseInsensitive": false,
+    "path": "x/cache/y",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/b/"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b/c",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/b/"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "a/b/"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b",
+    "isDir": true,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "*.txt",
+      "!keep.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "keep.txt",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "!keep.txt",
+      "*.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "keep.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "*.txt",
+      "!keep.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "other.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "!keep.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "keep.txt",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "build/"
+    ],
+    "caseInsensitive": false,
+    "path": "build/x/y",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "build/",
+      "!build/keep/"
+    ],
+    "caseInsensitive": false,
+    "path": "build/keep/x",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "build/",
+      "!build/keep.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "build/keep.txt",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "build/"
+    ],
+    "caseInsensitive": false,
+    "path": "build",
+    "isDir": true,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "dir\\file.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "dir/file.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "dir/file.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "dir\\file.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "*.TXT"
+    ],
+    "caseInsensitive": false,
+    "path": "a.txt",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "*.TXT"
+    ],
+    "caseInsensitive": true,
+    "path": "a.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "A.TXT"
+    ],
+    "caseInsensitive": false,
+    "path": "a.txt",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "A.TXT"
+    ],
+    "caseInsensitive": true,
+    "path": "a.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "A.TXT",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "a.txt"
+    ],
+    "caseInsensitive": true,
+    "path": "A.TXT",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/**"
+    ],
+    "caseInsensitive": false,
+    "path": "a/b",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "**/x/**"
+    ],
+    "caseInsensitive": false,
+    "path": "x/y/z",
+    "isDir": false,
+    "excluded": true
+  }
+]

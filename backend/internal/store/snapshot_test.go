@@ -19,17 +19,19 @@ const (
 	maxExact = int64(1) << 53 // the largest integer that a JSON number keeps exactly
 )
 
-var allTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "blobs", "dirs", "import_ledger"}
+var allTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "blobs", "dirs", "import_ledger", "source_exclusions"}
 
 // raisedTables are the tables with AUTOINCREMENT IDs, written out so that the test does not
 // depend on the list in the program.
-var raisedTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger"}
+var raisedTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger", "source_exclusions"}
 
 // fillEveryTable gives st at least one row in every table, with two bin entries.
 func fillEveryTable(t *testing.T, st *Store) (uid, fid int64) {
 	t.Helper()
 	uid = user(t, st, 1).ID
 	fid = folder(t, st, uid, "docs").ID
+	// Written directly: this fills the schema, and the exclusion methods have their own tests.
+	exec(t, st, "INSERT INTO source_exclusions(folder_id, position, pattern) VALUES(?, 0, '*.tmp')", fid)
 	rec(t, st, uid, fid, "a.txt", "one")
 	rec(t, st, uid, fid, "a.txt", "two")
 	rec(t, st, uid, fid, "gone.txt", "gone")
@@ -237,7 +239,7 @@ func TestAutoIncrementTablesMatchTheSchema(t *testing.T) {
 		names = append(names, n)
 	}
 	require.NoError(t, rows.Err())
-	require.Len(t, names, 10)
+	require.Len(t, names, 11)
 	require.ElementsMatch(t, names, autoIncrementTables)
 }
 

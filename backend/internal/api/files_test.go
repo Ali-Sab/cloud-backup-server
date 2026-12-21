@@ -243,6 +243,13 @@ func TestStorageFull(t *testing.T) {
 	e.requireTmpEmpty()
 }
 
+func TestStartScanRefusedWhenLowOnSpace(t *testing.T) {
+	e, a, fid := setupFolder(t, func(c *config.Config) { c.MinFreeBytes = math.MaxInt64 })
+	before := e.count("SELECT COUNT(*) FROM scans")
+	requireError(t, a.call("POST", fp(fid, "/scans"), nil), http.StatusInsufficientStorage, fullText)
+	require.Equal(t, before, e.count("SELECT COUNT(*) FROM scans"), "no scan is started")
+}
+
 type unreadBody struct{ read bool }
 
 func (b *unreadBody) Read([]byte) (int, error) { b.read = true; return 0, io.EOF }
@@ -698,4 +705,78 @@ func TestScansAndUploadsNeverRemoveRows(t *testing.T) {
 	step(func() { a.finish(fid, scan, true) }) // every file is missing
 	step(func() { a.put(fid, "a.txt", "a2") })
 	step(func() { a.put(fid, "a.txt", "a1") })
+}
+
+// ---- Exclusion refusal on the byte-serving routes ----
+
+// setExclusions writes rules straight to the database, so a download test does not depend on the
+// exclusions API.
+func setExclusions(t *testing.T, e *env, fid int64, patterns ...string) {
+	t.Helper()
+	_, err := e.db.Exec("DELETE FROM source_exclusions WHERE folder_id=?", fid)
+	require.NoError(t, err)
+	for i, p := range patterns {
+		_, err := e.db.Exec("INSERT INTO source_exclusions(folder_id, position, pattern) VALUES(?,?,?)", fid, i, p)
+		require.NoError(t, err)
+	}
+}
+
+func TestExcludedContentIsRefused(t *testing.T) {
+	e, a, fid := setupFolder(t)
+	a.put(fid, "a.txt", "one")
+	version := a.put(fid, "a.txt", "two").VersionID
+	a.put(fid, "b.txt", "bee")
+	a.put(fid, "p.jpg", jpegBytes)
+	a.put(fid, "cache/x", jpegBytes)
+	setExclusions(t, e, fid, "a.txt", "p.jpg", "cache/")
+
+	requireError(t, a.content(fid, "a.txt", 0), http.StatusForbidden, "excluded")
+	requireError(t, a.content(fid, "a.txt", version), http.StatusForbidden, "excluded")
+	head := a.do("HEAD", fp(fid, "/file/content", "path", "a.txt"), nil, nil)
+	require.Equal(t, http.StatusForbidden, head.code)
+	require.Empty(t, head.body)
+	requireError(t, a.preview(fid, "p.jpg", 0), http.StatusForbidden, "excluded")
+	requireError(t, a.content(fid, "cache/x", 0), http.StatusForbidden, "excluded")
+
+	a.requireContent(fid, "b.txt", "bee")
+}
+
+func TestExclusionNegationAndFolderScope(t *testing.T) {
+	e, a, fid := setupFolder(t)
+	other := a.mkFolder("other")
+	a.put(fid, "a.txt", "one")
+	a.put(fid, "b.txt", "bee")
+
+	setExclusions(t, e, fid, "*.txt", "!a.txt")
+	a.requireContent(fid, "a.txt", "one")
+	requireError(t, a.content(fid, "b.txt", 0), http.StatusForbidden, "excluded")
+
+	// Another folder's rules do not apply here.
+	setExclusions(t, e, fid)
+	setExclusions(t, e, other, "a.txt")
+	a.requireContent(fid, "a.txt", "one")
+}
+
+func TestExclusionCaseHeader(t *testing.T) {
+	e, a, fid := setupFolder(t)
+	a.put(fid, "a.txt", jpegBytes)
+	setExclusions(t, e, fid, "A.TXT")
+
+	contentURL := fp(fid, "/file/content", "path", "a.txt")
+	previewURL := fp(fid, "/file/preview", "path", "a.txt")
+	for _, tc := range []struct {
+		name string
+		hdr  map[string]string
+		code int
+	}{
+		{"sensitive client keeps it restorable", map[string]string{"X-Exclusion-Case": "sensitive"}, http.StatusOK},
+		{"insensitive client refuses it", map[string]string{"X-Exclusion-Case": "insensitive"}, http.StatusForbidden},
+		{"web sends nothing, so insensitive", nil, http.StatusForbidden},
+		{"unknown value falls back to insensitive", map[string]string{"X-Exclusion-Case": "bogus"}, http.StatusForbidden},
+	} {
+		r := a.do("GET", contentURL, nil, tc.hdr)
+		require.Equal(t, tc.code, r.code, "%s: %.200s", tc.name, r.body)
+	}
+	requireStatus(t, a.do("GET", previewURL, nil, map[string]string{"X-Exclusion-Case": "sensitive"}), http.StatusOK)
+	requireError(t, a.do("GET", previewURL, nil, nil), http.StatusForbidden, "excluded")
 }

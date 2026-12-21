@@ -252,7 +252,7 @@ type BlobRow struct {
 }
 
 // autoIncrementTables lists every table with AUTOINCREMENT IDs.
-var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger"}
+var autoIncrementTables = []string{"users", "sessions", "device_grants", "trash", "folders", "files", "versions", "scans", "dirs", "import_ledger", "source_exclusions"}
 
 // LatestSchema is the schema version that this program writes.
 func LatestSchema() int { return len(migrations) }

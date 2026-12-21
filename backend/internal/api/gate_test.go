@@ -78,6 +78,18 @@ var changes = map[string]func(a *actor) change{
 	"DELETE " + folderRoute: func(a *actor) change {
 		return change{method: "DELETE", target: fp(a.mkFolder("docs"), ""), body: `{"confirm_name":"docs"}`}
 	},
+	"PUT " + folderRoute + "/exclusions": func(a *actor) change {
+		fid := a.mkFolder("docs")
+		return change{
+			method: "PUT", target: fp(fid, "/exclusions"), body: `{"patterns":["a"]}`,
+			hdr: map[string]string{"Content-Type": "application/json"},
+		}
+	},
+	"DELETE " + folderRoute + "/exclusions": func(a *actor) change {
+		fid := a.mkFolder("docs")
+		a.putExclusions(fid, []string{"a"})
+		return change{method: "DELETE", target: fp(fid, "/exclusions")}
+	},
 	"DELETE " + folderRoute + "/file": func(a *actor) change {
 		fid := a.mkFolder("docs")
 		a.put(fid, "a.txt", "a")

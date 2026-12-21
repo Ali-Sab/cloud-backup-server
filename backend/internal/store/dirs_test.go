@@ -78,8 +78,8 @@ func versionTwoDatabase(t *testing.T) string {
 
 func TestSchemaV3KeepsRowsAndAddsSawDirs(t *testing.T) {
 	st := openAt(t, versionTwoDatabase(t))
-	require.Equal(t, 4, LatestSchema())
-	require.Equal(t, int64(4), count(t, st, "PRAGMA user_version"))
+	require.Equal(t, 5, LatestSchema())
+	require.Equal(t, int64(5), count(t, st, "PRAGMA user_version"))
 	require.Equal(t, int64(1), rowCount(t, st, "users"))
 	require.Equal(t, int64(1), rowCount(t, st, "folders"))
 	require.Equal(t, int64(1), rowCount(t, st, "files"))

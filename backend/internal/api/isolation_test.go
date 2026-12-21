@@ -76,13 +76,14 @@ func (e *env) snapshot(uid int64) map[string][]string {
 	e.t.Helper()
 	const mine = "(SELECT id FROM folders WHERE user_id=?)"
 	return map[string][]string{
-		"folders":  e.dump("SELECT * FROM folders WHERE user_id=? ORDER BY id", uid),
-		"files":    e.dump("SELECT * FROM files WHERE folder_id IN "+mine+" ORDER BY id", uid),
-		"versions": e.dump("SELECT * FROM versions WHERE user_id=? ORDER BY id", uid),
-		"scans":    e.dump("SELECT * FROM scans WHERE folder_id IN "+mine+" ORDER BY id", uid),
-		"trash":    e.dump("SELECT * FROM trash WHERE user_id=? ORDER BY id", uid),
-		"blobs":    e.dump("SELECT * FROM blobs WHERE user_id=? ORDER BY sha256", uid),
-		"disk":     e.blobFiles(uid),
+		"folders":           e.dump("SELECT * FROM folders WHERE user_id=? ORDER BY id", uid),
+		"files":             e.dump("SELECT * FROM files WHERE folder_id IN "+mine+" ORDER BY id", uid),
+		"versions":          e.dump("SELECT * FROM versions WHERE user_id=? ORDER BY id", uid),
+		"scans":             e.dump("SELECT * FROM scans WHERE folder_id IN "+mine+" ORDER BY id", uid),
+		"source_exclusions": e.dump("SELECT * FROM source_exclusions WHERE folder_id IN "+mine+" ORDER BY id", uid),
+		"trash":             e.dump("SELECT * FROM trash WHERE user_id=? ORDER BY id", uid),
+		"blobs":             e.dump("SELECT * FROM blobs WHERE user_id=? ORDER BY sha256", uid),
+		"disk":              e.blobFiles(uid),
 	}
 }
 
@@ -107,14 +108,17 @@ func (u *twoUsers) folderAttacks() map[string][]attack {
 		return []attack{{method: method, target: target, body: body}}
 	}
 	return map[string][]attack{
-		"PATCH " + base:            one("PATCH", fp(f, ""), `{"name":"taken"}`),
-		"DELETE " + base:           one("DELETE", fp(f, ""), `{"confirm_name":"`+u.aName+`"}`),
-		"GET " + base + "/tree":    {{method: "GET", target: fp(f, "/tree")}, {method: "GET", target: fp(f, "/tree", "dir", "docs")}},
-		"GET " + base + "/files":   one("GET", fp(f, "/files"), ""),
-		"GET " + base + "/dirs":    one("GET", fp(f, "/dirs"), ""),
-		"GET " + base + "/search":  one("GET", fp(f, "/search", "q", "report"), ""),
-		"GET " + base + "/file":    one("GET", fp(f, "/file", "path", sharedAt), ""),
-		"DELETE " + base + "/file": one("DELETE", fp(f, "/file", "path", sharedAt), ""),
+		"PATCH " + base:                  one("PATCH", fp(f, ""), `{"name":"taken"}`),
+		"DELETE " + base:                 one("DELETE", fp(f, ""), `{"confirm_name":"`+u.aName+`"}`),
+		"GET " + base + "/tree":          {{method: "GET", target: fp(f, "/tree")}, {method: "GET", target: fp(f, "/tree", "dir", "docs")}},
+		"GET " + base + "/files":         one("GET", fp(f, "/files"), ""),
+		"GET " + base + "/dirs":          one("GET", fp(f, "/dirs"), ""),
+		"GET " + base + "/exclusions":    one("GET", fp(f, "/exclusions"), ""),
+		"PUT " + base + "/exclusions":    one("PUT", fp(f, "/exclusions"), `{"patterns":["x"]}`),
+		"DELETE " + base + "/exclusions": one("DELETE", fp(f, "/exclusions"), ""),
+		"GET " + base + "/search":        one("GET", fp(f, "/search", "q", "report"), ""),
+		"GET " + base + "/file":          one("GET", fp(f, "/file", "path", sharedAt), ""),
+		"DELETE " + base + "/file":       one("DELETE", fp(f, "/file", "path", sharedAt), ""),
 		"GET " + base + "/file/content": {
 			{method: "GET", target: fp(f, "/file/content", "path", sharedAt)},
 			{method: "GET", target: fp(f, "/file/content", "path", sharedAt, "version_id", v)},

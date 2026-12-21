@@ -51,6 +51,9 @@ Session means a bearer token or a valid cookie.
 | GET `/backup/api/folders/{id}/tree` | session | `?dir=` | `{dir, entries, truncated}` |
 | GET `/backup/api/folders/{id}/files` | session | `?after=&limit=` | `{files, next_after}` |
 | GET `/backup/api/folders/{id}/dirs` | session | `?after=&limit=` | `{dirs, next_after}` |
+| GET `/backup/api/folders/{id}/exclusions` | session | | `{patterns}` |
+| PUT `/backup/api/folders/{id}/exclusions` | session | `{patterns}` | `{patterns}` |
+| DELETE `/backup/api/folders/{id}/exclusions` | session | | 204 |
 | GET `/backup/api/folders/{id}/search` | session | `?q=&limit=` | `{files}` |
 | GET `/backup/api/folders/{id}/file` | session | `?path=` | `{file, versions}` |
 | DELETE `/backup/api/folders/{id}/file` | session | `?path=` | 200 `{trash_id, kind}` |
@@ -96,6 +99,49 @@ Use `after` with the path of the last directory to get the next page. `limit` is
 1000. The response is `{"dirs":[{"path","missing_since"}],"next_after"}`. Each directory has `path`
 string and `missing_since` (int, nullable, always sent). `next_after` is the path of the last
 directory of a full page, or `""` when the page is not full.
+
+---
+
+## Source exclusions
+
+Each folder has one ordered list of exclusion patterns. The server refuses to send the bytes of an
+excluded file on the download and the preview routes. It does not delete the file: the file stays
+on the server and is served again when the rule is removed. The desktop app also uses the list to
+skip files on backup and on restore. The web page has no editor for it.
+
+Patterns are globs, matched against the path relative to the folder root, with `/` as the separator
+on every OS:
+
+- `*` matches within one path segment.
+- `**` matches any depth, including none. It counts only as a whole segment.
+- `?` matches one character.
+- A pattern with no `/` matches a file or folder name at any depth. For example, `session.lock`.
+- A leading `!` re-includes a path. Rules are tested in order and the last match wins, like
+  `.gitignore`.
+- A trailing `/` matches folders only. The folder and everything under it is excluded.
+- A backslash `\` is stored as `/`.
+
+A rule that matches a folder also matches everything under it, so `cache/` excludes
+`cache/a/b.txt`. A rule that matches nothing excludes nothing.
+
+- `GET /backup/api/folders/{id}/exclusions` returns `{"patterns":[...]}` in order. An empty list is `[]`.
+- `PUT /backup/api/folders/{id}/exclusions` with `{"patterns":[...]}` replaces the list and returns
+  the saved list, with each backslash stored as `/`.
+- `DELETE /backup/api/folders/{id}/exclusions` clears the list and answers 204.
+
+The body of a `PUT` may be up to 413696 bytes, which is larger than the limit for other JSON bodies.
+The limits are 200 patterns and 1024 bytes per pattern. A pattern is checked in this order: it must
+not be empty, must be at most 1024 bytes, must hold no character below 0x20 and no 0x7f, must not be
+only `!`, must not be only `/` after a leading `!`, and must have no empty segment. The first
+failure answers 400 with its message.
+
+### Case on content and preview
+
+`GET` and `HEAD` on `.../file/content`, and `GET` on `.../file/preview`, take an optional
+`X-Exclusion-Case` header with `sensitive` or `insensitive`. The desktop app sends it from its
+platform: `insensitive` on Windows, `sensitive` on macOS and Linux. The web page sends nothing, and
+the server then matches without case. An absent or unknown value means `insensitive`. An excluded
+path answers 403 `excluded`, and no stored content is opened.
 
 ---
 
@@ -154,10 +200,15 @@ the current version is returned. `Range` requests work.
 Each response has `X-Checksum-SHA256`, `Content-Disposition: attachment`, a sandbox
 `Content-Security-Policy` and `Cache-Control: private, no-store`.
 
+A path that the folder's exclusion rules match answers 403 `excluded`. The optional
+`X-Exclusion-Case` header sets the case mode (see **Source exclusions**).
+
 ## Preview
 
 `GET /backup/api/folders/{id}/file/preview?path=&version_id=` returns the bytes of one version for an
 `<img>` or `<video>` element. It takes the same auth and folder checks as the download route (401, 404, 410).
+A path that the folder's exclusion rules match answers 403 `excluded`. The optional
+`X-Exclusion-Case` header sets the case mode (see **Source exclusions**).
 `version_id` selects a version. Without it, the current version is returned. There is no `HEAD`.
 
 The server reads a maximum of 255 bytes from the start of the file. These pass:
@@ -283,6 +334,9 @@ Run these in the browser console while signed in. The second call is the same as
 | `limit` for history | 1 to 200, default 50 |
 | Tree entries | 5000 per response |
 | Search query | 1 to 200 characters |
+| Exclusion patterns per folder | 200 |
+| Exclusion pattern | 1024 bytes |
+| Exclusions body | 413696 bytes, read within 30 s |
 | Upload size | `MAX_UPLOAD_BYTES` |
 
 An ID in a path must be a positive integer. Any other value answers 400 `invalid id`.
@@ -350,6 +404,9 @@ It is `""` when the page is not full.
 
 **Upload result**: `version_id` int, `version` int, `created` bool, `in_bin` bool.
 
+**Exclusions** (`GET` and `PUT /backup/api/folders/{id}/exclusions`): `patterns`, an array of strings
+in rule order. It is `[]` when there are none.
+
 **Scan entry** (one item of `entries` in the scan request): `path` string, `kind` string (optional;
 `""` or `"file"` for a file, `"dir"` for a directory), `sha256` string, `size` int, `mtime_ms` int.
 `restored_from_version_id` int is optional and can be left out. A dir entry carries only `path`;
@@ -385,8 +442,15 @@ Errors are JSON: `{"error": "<message>"}`.
 | 400 | `invalid kind` | Scan entry `kind` is not `""`, `"file"` or `"dir"` |
 | 400 | `checksum or size mismatch` | Upload body does not match its headers |
 | 400 | `confirm does not match` | A confirmation text is wrong |
+| 400 | `patterns must be an array of strings` | The exclusions body has no `patterns` array |
+| 400 | `too many patterns` | The exclusions body has more than 200 patterns |
+| 400 | `pattern is required` | An exclusion pattern is empty, or is only `!` or `/` |
+| 400 | `pattern is too long` | An exclusion pattern is over 1024 bytes |
+| 400 | `pattern contains a forbidden character` | An exclusion pattern has a character below 0x20 or 0x7f |
+| 400 | `pattern has an empty segment` | An exclusion pattern has two `/` in a row |
 | 401 | `authentication required` | No valid session, or the session ended during a change |
 | 403 | `cross-origin request rejected` | Cookie request with a wrong `Origin` |
+| 403 | `excluded` | The path matches the folder's exclusion rules |
 | 404 | `not found` | Unknown item, or another user's item |
 | 409 | `scan is closed` | Scan is finished, unknown or of another folder |
 | 409 | `blob size mismatch` | Stored blob has another size |
@@ -399,6 +463,6 @@ Errors are JSON: `{"error": "<message>"}`.
 | 413 | `file is too large` | Upload is over `MAX_UPLOAD_BYTES` or over its size header |
 | 503 | `auth_check_unavailable` | Session has no recent account-manager check, or its check went stale during a change |
 | 503 | `server is busy` | No upload slot, or no scan slot within 30 s. Scan responses send `Retry-After: 5` |
-| 507 | `server storage is full; empty the bin on the web page to free space` | Free space is below `MIN_FREE_BYTES` plus the upload size |
+| 507 | `server storage is full; empty the bin on the web page to free space` | Free space is below `MIN_FREE_BYTES` plus the upload size, or below `MIN_FREE_BYTES` alone when a scan starts |
 | 500 | `stored content is missing` | A blob file that the database expects is not on disk |
 | 500 | `server_error` | Any other server error |

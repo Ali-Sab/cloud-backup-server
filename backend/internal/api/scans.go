@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -55,6 +56,16 @@ func (l *scanEntryList) UnmarshalJSON(data []byte) error {
 }
 
 func (s *Server) startScan(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {
+	free, err := s.blobs.FreeBytes()
+	if err != nil {
+		log.Printf("error: free space: %s", blobstore.ErrorText(err))
+		writeError(w, http.StatusInternalServerError, serverErrMsg)
+		return
+	}
+	if !blobstore.Fits(free, 0, s.cfg.MinFreeBytes) {
+		writeError(w, http.StatusInsufficientStorage, storageFullMsg)
+		return
+	}
 	var id int64
 	if !s.mutate(w, r, p, "start scan", func() error {
 		var err error

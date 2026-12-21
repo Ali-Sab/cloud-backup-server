@@ -13,6 +13,7 @@ import (
 
 	"github.com/ali-sab/cloudbackupserver/backend/internal/auth"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/exclude"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/httpjson"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
@@ -187,6 +188,18 @@ type storedContent struct {
 func (s *Server) openContent(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) (storedContent, bool) {
 	rel, ok := queryPath(w, r)
 	if !ok {
+		return storedContent{}, false
+	}
+	patterns, err := s.st.ListExclusions(r.Context(), f.ID)
+	if err != nil {
+		writeStoreError(w, "list exclusions", err)
+		return storedContent{}, false
+	}
+	// The web sends nothing, so it matches without case. A client that knows its own
+	// file system sends X-Exclusion-Case: sensitive|insensitive (see docs/api.md).
+	caseSensitive := r.Header.Get("X-Exclusion-Case") == "sensitive"
+	if exclude.Compile(patterns, !caseSensitive).Match(rel, false) {
+		writeError(w, http.StatusForbidden, "excluded")
 		return storedContent{}, false
 	}
 	q := r.URL.Query()

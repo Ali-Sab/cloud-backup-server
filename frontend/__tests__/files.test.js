@@ -127,6 +127,11 @@ describe('engineSummaryToast', () => {
     expect(result.type).toBe('error');
   });
 
+  test('done lists excluded files in the contract order', () => {
+    const result = engineSummaryToast(summary({ excluded: 2 }));
+    expect(result).toEqual({ message: 'Backup: 2 excluded', type: 'success' });
+  });
+
   test('done with no counts and no warning gives null', () => {
     expect(engineSummaryToast(summary({}))).toBeNull();
   });
@@ -190,6 +195,7 @@ describe('actionErrorText', () => {
     ['auth_unavailable', 'The server cannot check your sign-in right now. Backups will retry.'],
     ['server_unavailable', 'Could not reach the server. Try again later.'],
     ['unsupported_path', 'This file is not backed up by this app.'],
+    ['excluded', "This file is excluded by the folder's rules."],
   ])('%s gives its exact text', (code, message) => {
     expect(actionErrorText(code)).toBe(message);
   });

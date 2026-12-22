@@ -32,6 +32,7 @@ class FakeServer {
     this.folderStats = {};
     this.pageSize = 1000;
     this.missing = 0;
+    this.exclusions = new Map(); // folder id -> pattern list
     this.transport = {
       json: (method, url, body) => this._handle({ method, url, body: clone(body) }),
       upload: (url, absPath, headers) => this._handle({ method: 'PUT', url, absPath, headers: { ...headers } }),
@@ -87,6 +88,12 @@ class FakeServer {
     return dirPath;
   }
 
+  /** The exclusion patterns the folder answers with. */
+  setExclusions(folderId, patterns) {
+    this.exclusions.set(Number(folderId), patterns);
+    return this;
+  }
+
   fileObject(filePath) {
     return { path: filePath, missing_since: null, current: { ...this.current(filePath) } };
   }
@@ -121,6 +128,8 @@ class FakeServer {
         });
       case 'probe':
         return reply(200, { files: [], next_after: '' });
+      case 'exclusions':
+        return reply(200, { patterns: this.exclusions.get(Number(call.folderId)) || [] });
       case 'scans':
         return reply(201, { scan_id: this.nextScanId++ });
       case 'entries':
@@ -240,7 +249,8 @@ function classify(call, url) {
   const rest = match[2];
   const scan = /^scans\/(\d+)\/(entries|finish)$/.exec(rest);
   let route = 'unknown';
-  if (rest === 'scans' && m === 'POST') route = 'scans';
+  if (rest === 'exclusions' && m === 'GET') route = 'exclusions';
+  else if (rest === 'scans' && m === 'POST') route = 'scans';
   else if (scan && m === 'POST') return { route: scan[2], folderId, scanId: scan[1] };
   else if (rest === 'file/content' && m === 'PUT' && !call.isDownload) route = 'upload';
   else if (rest === 'file/content' && m === 'GET' && call.isDownload) route = 'content';

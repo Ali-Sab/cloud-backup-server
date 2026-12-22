@@ -8,7 +8,8 @@ const { createDownloader } = require('../src/main/download-all');
 const { CHANNELS, createHandlers } = require('../src/main/ipc');
 const { EngineError, TransportError } = require('../src/main/errors');
 const { makeHarness, SERVER_URL } = require('./helpers/engine-harness');
-const { stallUntilAbort } = require('./helpers/fake-server');
+const { stallUntilAbort, reply } = require('./helpers/fake-server');
+const { compileExclusions } = require('../src/main/exclusions');
 const {
   makeTmp, cleanupTmp, write, read, listTree, sha256, deferred, delay, waitFor, fsWith, fsError, onWindows,
 } = require('./helpers/tmp');
@@ -33,7 +34,9 @@ const engineError = (code, extra) => new EngineError(code, extra);
 function setup(cloud = items('a', 'b', 'c'), { statfs, rootOk = true } = {}) {
   const root = makeTmp();
   const config = { serverUrl: SERVER_URL, folders: { [ID]: { localPath: root } } };
+  const exclusions = compileExclusions([]);
   const engine = {
+    getExclusions: jest.fn(async () => exclusions),
     localStatus: jest.fn(async () => ({
       rootOk, complete: true, statuses: {}, cloudOnly: cloud, skippedPaths: [],
     })),
@@ -46,7 +49,7 @@ function setup(cloud = items('a', 'b', 'c'), { statfs, rootOk = true } = {}) {
     engine, getConfig: () => config, send, fs: fsWith({ statfs: space }),
   });
   const paths = () => engine.downloadMissing.mock.calls.map((c) => c[1]);
-  return { root, config, engine, send, events, statfs: space, downloader, paths };
+  return { root, config, engine, send, events, statfs: space, downloader, paths, exclusions };
 }
 
 const finished = (downloader) => waitFor(() => {
@@ -78,10 +81,14 @@ describe('what is downloaded', () => {
     const t = setup(items('a', 'd/b', 'd/e/c'));
     await run(t);
     const link = { serverUrl: SERVER_URL, root: t.root };
-    expect(t.engine.localStatus.mock.calls).toEqual([[ID]]);
+    const { exclusions } = t;
+    expect(t.engine.getExclusions).toHaveBeenCalledTimes(1);
+    expect(t.engine.localStatus.mock.calls).toEqual([[ID, { exclusions }]]);
     const signal = expect.any(AbortSignal);
     expect(t.engine.downloadMissing.mock.calls).toEqual([
-      [ID, 'a', link, { signal }], [ID, 'd/b', link, { signal }], [ID, 'd/e/c', link, { signal }],
+      [ID, 'a', link, { signal, exclusions }],
+      [ID, 'd/b', link, { signal, exclusions }],
+      [ID, 'd/e/c', link, { signal, exclusions }],
     ]);
     // One signal for the whole job: the same one reaches every file.
     const signals = t.engine.downloadMissing.mock.calls.map((c) => c[3].signal);
@@ -589,6 +596,16 @@ describe('refusals of one path', () => {
     expect(t.paths()).toHaveLength(8);
   });
 
+  test('five excluded in a row are counted and do not stop the job', async () => {
+    const t = setup(names(6));
+    script(t, [...Array(5).fill('excluded'), null]);
+    await expect(run(t)).resolves.toMatchObject({ state: 'done', reason: null, done: 1, failed: 5 });
+    expect(t.paths()).toHaveLength(6);
+    expect(t.downloader.state().failures).toEqual(
+      names(6).slice(0, 5).map((f) => ({ path: f.path, code: 'excluded' })),
+    );
+  });
+
   test('they do not add to the other failures in a row', async () => {
     const t = setup(names(9));
     script(t, [...Array(4).fill('download_failed'), ...Array(4).fill('symlink_target')]);
@@ -668,6 +685,33 @@ describe('with the real engine', () => {
   }
 
   const contentPaths = (h) => h.server.of('content').map((c) => c.query.get('path'));
+
+  test('an excluded cloud-only file is not downloaded, is not in the totals, and the rules are fetched once', async () => {
+    const h = real({ 'keep.txt': 'keep', 'skip.log': 'skip' });
+    h.server.setExclusions(ID, ['*.log']);
+
+    await expect(run(h)).resolves.toMatchObject({
+      state: 'done', total: 1, done: 1, failed: 0, bytesTotal: 4,
+    });
+
+    expect(contentPaths(h)).toEqual(['keep.txt']);
+    expect(read(h.root, 'keep.txt')).toBe('keep');
+    expect(fs.existsSync(path.join(h.root, 'skip.log'))).toBe(false);
+    expect(h.server.of('exclusions')).toHaveLength(1);
+  });
+
+  test('a 403 excluded on one file is recorded and the others still download', async () => {
+    const h = real({ a: 'first', b: 'second', c: 'third' });
+    h.server.on('content', (call, next) => (
+      call.query.get('path') === 'b' ? reply(403, { error: 'excluded' }) : next()));
+
+    await expect(run(h)).resolves.toMatchObject({
+      state: 'done', total: 3, done: 2, failed: 1, failures: [{ path: 'b', code: 'excluded' }],
+    });
+
+    expect(contentPaths(h)).toEqual(['a', 'b', 'c']);
+    expect(listTree(h.root)).toEqual(['a', 'c']);
+  });
 
   test('writes only the missing files below the prefix, and changes nothing else', async () => {
     const h = real({ 'd/a': 'server a', 'd/e/b': 'server b', 'd/mine': 'server mine', 'other/c': 'c' });

@@ -244,7 +244,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
 
   function addFolder(name) {
     const id = nextFolderId++;
-    folders.set(id, { id, name, created_at: now });
+    folders.set(id, { id, name, created_at: now, exclusions: [] });
     treeOf(id);
     return folders.get(id);
   }
@@ -572,6 +572,24 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     if (folder.trashed) return json(res, 410, { error: 'folder_in_bin' });
     const rest = match[2];
     const folderId = folder.id;
+
+    if (rest === 'exclusions') {
+      const list = folder.exclusions || (folder.exclusions = []);
+      if (m === 'GET') return json(res, 200, { patterns: list });
+      if (m === 'PUT') {
+        const patterns = body && body.patterns;
+        if (!Array.isArray(patterns) || patterns.some((p) => typeof p !== 'string')) {
+          return json(res, 400, { error: 'patterns must be an array of strings' });
+        }
+        // As on the server: every backslash is stored as a slash.
+        folder.exclusions = patterns.map((p) => p.replace(/\\/g, '/'));
+        return json(res, 200, { patterns: folder.exclusions });
+      }
+      if (m === 'DELETE') {
+        folder.exclusions = [];
+        return noContent(res);
+      }
+    }
 
     if (rest === 'tree' && m === 'GET') {
       const dir = q.get('dir') || '';

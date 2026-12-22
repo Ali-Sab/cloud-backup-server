@@ -235,6 +235,36 @@ content share one blob file.
 
 ---
 
+## Source exclusions
+
+Each folder has one ordered list of exclusion patterns, stored on the server. The desktop app and
+the server match them with the same rules: one implementation in JavaScript
+(`frontend/src/main/exclusions.js`) and one in Go (`backend/internal/exclude`).
+
+| Pattern | Matches |
+|---------|---------|
+| `name` | that name at any depth |
+| `*` | any run within one path segment |
+| `?` | one character within one path segment |
+| `**` | any depth, including none |
+| `dir/` | the folder and everything under it |
+| `!pattern` | re-includes a path |
+
+Rules are tested in order and the last match wins. Case is folded for A-Z only: the desktop app
+folds it on Windows and not on macOS or Linux, and the server folds it unless the request sends
+`X-Exclusion-Case: sensitive` (the web page sends nothing, so it matches case-insensitively).
+
+- A scan copies the folder's rules into `scans.rules`. This copy is audit only: it records the
+  rules that produced the scan, and a later change of the list does not change an old scan.
+- The desktop app skips excluded paths on backup, preview and restore, and single-file actions
+  refuse them. Restore uses the folder's current rules, not the rules of the version's scan.
+- A server path that is excluded is held: the app sends the server's own row for it, so finish
+  keeps it live and does not mark it missing. Held means kept, not deleted.
+- The server refuses to send the bytes of an excluded file on the download and preview routes
+  (403 `excluded`). The file stays on the server and is served again when the rule is removed.
+
+---
+
 ## Web page
 
 The server embeds three static files with `go:embed` and serves them on exactly `/backup/`,

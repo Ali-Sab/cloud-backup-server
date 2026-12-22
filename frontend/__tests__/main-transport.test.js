@@ -436,6 +436,15 @@ describe('download', () => {
     expect(sha256(fs.readFileSync(t.dest))).toBe(sha256(data));
   });
 
+  test('T11: download headers are set on the request', async () => {
+    const t = setup({ onEnd: (req) => req.respond(200, data) });
+    await expect(t.transport.download(API, t.dest, { headers: { 'X-Exclusion-Case': 'sensitive' } }))
+      .resolves.toMatchObject({ status: 200, bytes: data.length });
+    const [req] = t.net.requests;
+    expect(req.headers['x-exclusion-case']).toBe('sensitive');
+    expect(req.headers.authorization).toBe('Bearer tok-1');
+  });
+
   test('T11: a body of exactly maxBytes is accepted', async () => {
     const t = setup({ onEnd: (req) => req.respond(200, data) });
     await expect(t.transport.download(API, t.dest, { maxBytes: data.length }))

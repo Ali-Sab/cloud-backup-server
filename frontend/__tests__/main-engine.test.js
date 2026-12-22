@@ -83,12 +83,12 @@ describe('backupFolder', () => {
     expect(h.server.calls).toEqual([]);
   });
 
-  test('E1: an unavailable root gives unavailable with no calls', async () => {
+  test('E1: an unavailable root gives unavailable after the rules fetch', async () => {
     const h = makeHarness();
     fs.rmdirSync(h.root);
     const summary = await h.engine.backupFolder(ID);
     expect(summary).toMatchObject({ state: 'unavailable', complete: false, errors: [{ path: '', code: 'ENOENT' }] });
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
     expect(phases(h)).toEqual(['scanning', 'unavailable']);
     expect(fs.existsSync(h.root)).toBe(false);
   });
@@ -107,8 +107,8 @@ describe('backupFolder', () => {
     h.server.missing = 4;
     const summary = await h.engine.backupFolder(ID);
 
-    expect(h.server.routes()).toEqual(['folders', 'scans', 'entries', 'upload', 'upload', 'finish']);
-    const [folders, scans, entries] = h.server.calls;
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'entries', 'upload', 'upload', 'finish']);
+    const [, folders, scans, entries] = h.server.calls;
     expect([folders.method, scans.method, entries.method]).toEqual(['GET', 'POST', 'POST']);
     expect(scans.url).toBe('/backup/api/folders/7/scans');
     expect(entries.url).toBe('/backup/api/folders/7/scans/500/entries');
@@ -170,13 +170,13 @@ describe('backupFolder', () => {
     h.server.statusFor.set('f0', { status: 'upload' });
     h.server.statusFor.set('f1', { status: 'upload' });
     await h.engine.backupFolder(ID);
-    expect(h.server.routes()).toEqual(['folders', 'scans', 'entries', 'entries', 'upload', 'upload', 'finish']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'entries', 'entries', 'upload', 'upload', 'finish']);
   }, 60000);
 
   test('E3: an empty folder with no server files sends no entries and finishes complete', async () => {
     const h = makeHarness();
     const summary = await h.engine.backupFolder(ID);
-    expect(h.server.routes()).toEqual(['folders', 'scans', 'finish']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'finish']);
     expect(h.server.of('finish')[0].body).toEqual({ complete: true });
     expect(summary).toMatchObject({ state: 'done', complete: true });
     expect(summary.warning).toBeUndefined();
@@ -331,7 +331,7 @@ describe('backupFolder', () => {
     h.server.folderIds = [999];
     h.server.on('probe', probe);
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state, complete: false });
-    expect(h.server.routes()).toEqual(['folders', 'probe']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'probe']);
     expect(h.server.of('probe')[0].url).toBe('/backup/api/folders/7/files?limit=1');
     expect(JSON.stringify(h.config)).toBe(before);
     expect(read(h.root, 'a.txt')).toBe('a');
@@ -414,7 +414,7 @@ describe('backupFolder', () => {
       const h = fiveFiles();
       h.server.on('folders', failure);
       await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state, complete: false, uploaded: 0 });
-      expect(h.server.routes()).toEqual(['folders']);
+      expect(h.server.routes()).toEqual(['exclusions', 'folders']);
       expect(h.sleep).not.toHaveBeenCalled();
     });
 
@@ -435,7 +435,7 @@ describe('backupFolder', () => {
     const h = fiveFiles();
     h.server.on('scans', throwTransport('no_server'));
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'not_linked' });
-    expect(h.server.routes()).toEqual(['folders', 'scans']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans']);
   });
 
   test.each(['network', 'timeout', 'response_too_large'])(
@@ -690,11 +690,11 @@ describe('backupFolder', () => {
   });
 
   test.each([
-    ['folders', 'server URL', ['folders']],
-    ['folders', 'local path', ['folders']],
-    ['scans', 'link', ['folders', 'scans']],
-    ['entries', 'local path', ['folders', 'scans', 'entries']],
-    ['upload', 'server URL', ['folders', 'scans', 'entries', 'upload']],
+    ['folders', 'server URL', ['exclusions', 'folders']],
+    ['folders', 'local path', ['exclusions', 'folders']],
+    ['scans', 'link', ['exclusions', 'folders', 'scans']],
+    ['entries', 'local path', ['exclusions', 'folders', 'scans', 'entries']],
+    ['upload', 'server URL', ['exclusions', 'folders', 'scans', 'entries', 'upload']],
   ])('E21: after a change during %s of the %s, no later request is sent', async (route, what, expected) => {
     const h = harnessWith({ a: '1' });
     h.server.on(route, (call, next) => {
@@ -1129,6 +1129,179 @@ describe('skipped files', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Source exclusions: the server's rules decide what leaves the machine.
+// ---------------------------------------------------------------------------
+
+describe('source exclusions', () => {
+  const rules = (h, patterns) => h.server.setExclusions(ID, patterns);
+
+  test('a local excluded file is not uploaded, and the summary counts it', async () => {
+    const h = harnessWith({ 'saves/w/session.lock': 'lock', 'saves/w/level.dat': 'world' });
+    rules(h, ['session.lock']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(uploadPaths(h.server)).toEqual(['saves/w/level.dat']);
+    expect(summary).toMatchObject({ state: 'done', complete: true, excluded: 1 });
+    // One rules fetch for the whole run.
+    expect(h.server.of('exclusions')).toHaveLength(1);
+  });
+
+  test('a server file at an excluded path with no local copy is held, not dropped', async () => {
+    const h = makeHarness();
+    const held = h.server.addVersion('saves/w/session.lock', 'server lock');
+    rules(h, ['session.lock']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    const sent = h.server.sentEntries().find((e) => e.path === 'saves/w/session.lock');
+    expect(sent).toEqual({
+      path: 'saves/w/session.lock', sha256: held.sha256, size: held.size, mtime_ms: held.mtime_ms,
+    });
+    expect(sent.restored_from_version_id).toBeUndefined();
+    expect(summary).toMatchObject({ state: 'done', complete: true, missing: 0 });
+  });
+
+  test('a server dir at an excluded path is held as a dir entry', async () => {
+    const h = makeHarness();
+    h.server.addDir('saves/old');
+    rules(h, ['saves/old']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(h.server.sentEntries()).toContainEqual({ path: 'saves/old', kind: 'dir' });
+    expect(summary).toMatchObject({ state: 'done', complete: true, missing: 0 });
+  });
+
+  test('a path that is both a local file and a held server dir is sent once, as the file', async () => {
+    const h = harnessWith({ old: 'local content' });
+    h.server.addDir('old');
+    // A dir-only rule holds the server dir and leaves the local file alone.
+    rules(h, ['old/']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    const sent = h.server.sentEntries().filter((e) => e.path === 'old');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({
+      path: 'old', sha256: sha256('local content'), size: 13, mtime_ms: expect.any(Number),
+    });
+    expect(sent[0].kind).toBeUndefined();
+    // One row per path: a second one for the held dir would make the server answer invalid.
+    expect(summary).toMatchObject({ state: 'done', complete: true });
+  });
+
+  test('a negation brings a file back', async () => {
+    const h = harnessWith({ 'x.log': 'x', 'keep.log': 'keep', 'other.txt': 'o' });
+    rules(h, ['*.log', '!keep.log']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(uploadPaths(h.server)).toEqual(['keep.log', 'other.txt']);
+    expect(summary).toMatchObject({ state: 'done', excluded: 1 });
+  });
+
+  test('a failed rules fetch ends the run with nothing uploaded', async () => {
+    const h = harnessWith({ a: '1' });
+    h.server.on('exclusions', () => reply(500, { error: 'server_error' }));
+
+    await expect(h.engine.backupFolder(ID))
+      .resolves.toMatchObject({ state: 'server_unavailable', complete: false, uploaded: 0 });
+    expect(h.server.routes()).toEqual(['exclusions']);
+    expect(h.server.of('upload')).toHaveLength(0);
+  });
+
+  test('previewExclusions lists exactly the paths the backup skips', async () => {
+    const h = harnessWith({ 'a/session.lock': 'l', 'keep.txt': 'k', 'b/x.log': 'x' });
+    rules(h, ['*.log', 'session.lock']);
+
+    const preview = await h.engine.previewExclusions(ID);
+
+    expect(preview.count).toBe(2);
+    expect([...preview.paths].sort()).toEqual(['a/session.lock', 'b/x.log']);
+    expect(preview.truncated).toBe(false);
+    await h.engine.backupFolder(ID);
+    expect(uploadPaths(h.server)).toEqual(['keep.txt']);
+  });
+
+  test('backupFile on an excluded path rejects excluded, with no upload', async () => {
+    const h = harnessWith({ 'x.log': 'x' });
+    rules(h, ['*.log']);
+
+    await expect(h.engine.backupFile(ID, 'x.log')).rejects.toMatchObject(engineError('excluded'));
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(h.server.routes()).toEqual(['exclusions']);
+    expect(h.server.of('upload')).toHaveLength(0);
+  });
+
+  test('moveToCloudOnly on an excluded path rejects and keeps the local file', async () => {
+    const h = harnessWith({ 'x.log': 'x' });
+    rules(h, ['*.log']);
+
+    await expect(h.engine.moveToCloudOnly(ID, 'x.log')).rejects.toMatchObject(engineError('excluded'));
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(h.server.routes()).toEqual(['exclusions']);
+    expect(read(h.root, 'x.log')).toBe('x');
+    expect(h.server.of('upload')).toHaveLength(0);
+  });
+
+  test('restore of an excluded server path rejects excluded, with no local change and no temp file', async () => {
+    const h = makeHarness();
+    write(h.root, 'session.lock', 'local');
+    const v = h.server.addVersion('session.lock', 'server');
+    rules(h, ['session.lock']);
+
+    await expect(h.engine.restore({ folderId: ID, path: 'session.lock', versionId: v.id }))
+      .rejects.toMatchObject(engineError('excluded'));
+    expect(h.server.routes()).toEqual(['exclusions']);
+    expect(read(h.root, 'session.lock')).toBe('local');
+    expect(listTree(h.root)).toEqual(['session.lock']);
+    expect(h.server.of('content')).toHaveLength(0);
+  });
+
+  test('localStatus keeps an excluded server file out of cloudOnly', async () => {
+    const h = makeHarness();
+    h.server.addVersion('session.lock', 'x');
+    h.server.addVersion('gone.txt', 'g');
+    rules(h, ['session.lock']);
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.cloudOnly.map((f) => f.path)).toEqual(['gone.txt']);
+    expect(h.server.of('exclusions')).toHaveLength(1);
+  });
+
+  test.each([
+    ['darwin', 'sensitive'],
+    ['win32', 'insensitive'],
+  ])('a preview download on %s sends X-Exclusion-Case: %s', async (platform, mode) => {
+    const h = makeHarness({ platform });
+    const v = h.server.addVersion('a.txt', 'data');
+    const dest = path.join(h.outside, 'clip');
+
+    await expect(h.engine.saveServerPreview({ folderId: ID, path: 'a.txt', versionId: v.id, dest }))
+      .resolves.toEqual({ size: 4 });
+
+    expect(h.server.of('content')[0].options.headers).toEqual({ 'X-Exclusion-Case': mode });
+  });
+
+  test('a held-by-rules path keeps its index entry after a complete run', async () => {
+    const h = harnessWith({ 'keep.txt': 'k' });
+    h.server.addVersion('session.lock', 'server lock');
+    rules(h, ['session.lock']);
+    const index = emptyIndex();
+    index.serverUrl = SERVER_URL;
+    index.root = h.root;
+    index.entries['session.lock'] = { size: 11, mtimeMs: MTIME, ino: '1', sha256: sha256('server lock') };
+    saveIndex(h.indexPath(), index);
+
+    await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'done', complete: true });
+
+    expect(h.indexKeys()).toEqual(['keep.txt', 'session.lock']);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Windows names. No case here touches the real file system below the root.
 // ---------------------------------------------------------------------------
 
@@ -1266,8 +1439,8 @@ describe('backupFile', () => {
     setMtime(path.join(h.root, 'd', 'a #.txt'));
     const result = await h.engine.backupFile(ID, 'd/a #.txt');
     expect(result).toEqual({ status: 'uploaded', version: 1, sha256: sha256('alpha'), inBin: false });
-    expect(h.server.routes()).toEqual(['upload']);
-    const [put] = h.server.calls;
+    expect(h.server.routes()).toEqual(['exclusions', 'upload']);
+    const [put] = h.server.of('upload');
     expect(put.query.has('scan_id')).toBe(false);
     expect(put.url).toBe('/backup/api/folders/7/file/content?path=' + encodeURIComponent('d/a #.txt'));
     expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('alpha'));
@@ -1313,7 +1486,7 @@ describe('backupFile', () => {
     const h = harnessWith({ 'd/x': '1' });
     await expect(h.engine.backupFile(ID, 'none')).rejects.toMatchObject(engineError('local_missing'));
     await expect(h.engine.backupFile(ID, 'd')).rejects.toMatchObject(engineError('local_not_file'));
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions', 'exclusions']);
   });
 
   test('F2: a missing root is root_unavailable', async () => {
@@ -1328,7 +1501,7 @@ describe('backupFile', () => {
     write(h.outside, 'o', 'x');
     fs.symlinkSync(path.join(h.outside, 'o'), path.join(h.root, 'a'));
     await expect(h.engine.backupFile(ID, 'a')).rejects.toMatchObject(engineError('symlink_target'));
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
   });
 
   test.each([
@@ -1338,7 +1511,7 @@ describe('backupFile', () => {
     const h = harnessWith({ a: '1' });
     h.hashFile.mockImplementation(async () => { throw fsError(code); });
     await expect(h.engine.backupFile(ID, 'a')).rejects.toMatchObject(engineError(reported));
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
   });
 
   test.each([
@@ -1457,7 +1630,7 @@ describe('ignored names in single-file operations', () => {
     await expect(h.engine.restore({ folderId: ID, path: rel }))
       .resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
     // The preserve made a new current version, so the restored content is uploaded too.
-    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload', 'content', 'upload']);
     const puts = h.server.of('upload');
     expect(puts[0].bytes.toString()).toBe('local only');
     expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBe(String(v.id));
@@ -1493,7 +1666,7 @@ describe('restore', () => {
   test('R1: local content that the server lacks is uploaded before the download', async () => {
     const h = restoreHarness('unsynced');
     await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
-    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload', 'content', 'upload']);
     expect(h.server.of('upload')[0].bytes.toString()).toBe('unsynced');
     expect(h.server.of('upload')[0].query.has('scan_id')).toBe(false);
     const [details] = h.server.of('details');
@@ -1526,7 +1699,7 @@ describe('restore', () => {
     const h = restoreHarness('one');
     await expect(h.restore(h.v1.id)).resolves.toEqual({ status: 'already', preserved: false, uploaded: true });
     // An older target is uploaded now, so the server's current version becomes the restored content.
-    expect(h.server.routes()).toEqual(['details', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload']);
     const [put] = h.server.of('upload');
     expect(put.bytes.toString()).toBe('one');
     expect(header(put.headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
@@ -1802,7 +1975,7 @@ describe('upload of the restored content', () => {
     const h = restoreHarness('two');
     await expect(h.restore(h.v1.id))
       .resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
-    expect(h.server.routes()).toEqual(['details', 'content', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'content', 'upload']);
     const [put] = h.server.of('upload');
     expect(put.bytes.toString()).toBe('one');
     expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('one'));
@@ -1832,7 +2005,7 @@ describe('upload of the restored content', () => {
     const h = restoreHarness('two');
     await expect(h.restore(null))
       .resolves.toEqual({ status: 'already', preserved: false, uploaded: true });
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
     expect(loadIndex(h.indexPath()).pendingRestore['a.txt']).toBeUndefined();
   });
 
@@ -1840,7 +2013,7 @@ describe('upload of the restored content', () => {
     const h = restoreHarness('unsynced');
     await expect(h.restore(null))
       .resolves.toEqual({ status: 'restored', preserved: true, uploaded: true });
-    expect(h.server.routes()).toEqual(['details', 'upload', 'content', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload', 'content', 'upload']);
     const puts = h.server.of('upload');
     expect(puts).toHaveLength(2);
     expect(puts[0].bytes.toString()).toBe('unsynced');
@@ -2057,7 +2230,7 @@ describe('localStatus', () => {
     const pages = h.server.of('files');
     expect(pages.map((c) => c.query.get('after'))).toEqual(['', 'done.txt']);
     expect(pages.map((c) => c.query.get('limit'))).toEqual(['1000', '1000']);
-    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs')).toEqual([]);
+    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs' && r !== 'exclusions')).toEqual([]);
   });
 
   test('L1: saves new hashes, keeps old entries and uses the index next time', async () => {
@@ -2129,13 +2302,13 @@ describe('localStatus', () => {
     expect(h.sleep.mock.calls).toEqual([[100], [100]]);
   });
 
-  test('L2: an unavailable root makes no calls', async () => {
+  test('L2: an unavailable root reads the rules and makes no file calls', async () => {
     const h = makeHarness();
     fs.rmdirSync(h.root);
     const result = await h.engine.localStatus(ID);
     expect(result).toMatchObject({ rootOk: false, complete: false, cloudOnly: [] });
     expect(Object.keys(result.statuses)).toEqual([]);
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
   });
 
   testLinks('L2: server files at or under a skipped link are not cloud only', async () => {
@@ -2580,7 +2753,7 @@ describe('link check before every request', () => {
     });
     h = restoreHarness('two', { fs: injected });
     await expect(h.restore(h.v1.id)).rejects.toMatchObject(engineError('not_linked'));
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
     expectNoLaterRequest(h);
   });
 
@@ -2594,7 +2767,7 @@ describe('link check before every request', () => {
     });
     h = restoreHarness('two', { fs: injected });
     await expect(h.restore(h.v1.id)).rejects.toMatchObject(engineError('not_linked'));
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
     expectNoLaterRequest(h);
     expect(read(h.root, 'a.txt')).toBe('two');
     expect(listTree(h.root)).toEqual(['a.txt']);
@@ -2619,14 +2792,14 @@ describe('link check before every request', () => {
         return result;
       });
       await expectPreserveNotLinked(h);
-      expect(h.server.routes()).toEqual(['details']);
+      expect(h.server.routes()).toEqual(['exclusions', 'details']);
     });
 
   test('restore: no retry of the preserving upload after the link changes during the wait', async () => {
     const h = restoreHarness('unsynced');
     changeWhileWaiting(h, 'upload');
     await expectPreserveNotLinked(h);
-    expect(h.server.routes()).toEqual(['details', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload']);
   });
 
   /** The answer of `route` leads to a folder probe. The link changes just before the probe. */
@@ -2650,14 +2823,14 @@ describe('link check before every request', () => {
     const h = harnessWith({ a: '1' });
     changeBeforeProbe(h, 'folders', () => reply(200, { folders: [] }));
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'not_linked' });
-    expect(h.server.routes()).toEqual(['folders']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders']);
   });
 
   test('backupFile: no probe after the link changes during the upload', async () => {
     const h = harnessWith({ a: '1' });
     changeBeforeProbe(h, 'upload');
     await expect(h.engine.backupFile(ID, 'a')).rejects.toMatchObject(engineError('not_linked'));
-    expect(h.server.routes()).toEqual(['upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'upload']);
   });
 
   test.each(['details', 'content'])('restore: no probe after the link changes during %s', async (route) => {
@@ -3042,7 +3215,7 @@ describe('restore keeps content that changes while it is preserved', () => {
       return result;
     });
     await expect(h.restore(h.v1.id)).rejects.toMatchObject(engineError('local_changed'));
-    expect(h.server.routes()).toEqual(['details', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload']);
     expect(h.server.of('upload')[0].bytes.toString()).toBe('content B, which is longer');
     expect(read(h.root, 'a.txt')).toBe('content A');
     expect(listTree(h.root)).toEqual(['a.txt']);
@@ -3051,7 +3224,7 @@ describe('restore keeps content that changes while it is preserved', () => {
 
 describe('a parent that stops being a folder before the upload', () => {
   // Windows reports ENOENT, not ENOTDIR, for a path below a file.
-  (onWindows ? test.skip : test)('A4: backupFile throws local_not_file with its cause and sends nothing', async () => {
+  (onWindows ? test.skip : test)('A4: backupFile throws local_not_file with its cause and uploads nothing', async () => {
     const h = harnessWith({ 'd/a': '1' });
     h.hashFile.mockImplementationOnce(async (abs, options) => {
       const result = await scanner.hashFile(abs, options);
@@ -3062,7 +3235,7 @@ describe('a parent that stops being a folder before the upload', () => {
     const error = await h.engine.backupFile(ID, 'd/a').catch((e) => e);
     expect(error).toMatchObject(engineError('local_not_file'));
     expect(error.cause).toMatchObject({ code: 'ENOTDIR' });
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
   });
 });
 
@@ -3105,10 +3278,10 @@ describe('single-file operations do not go through a linked folder', () => {
     ['backupFile', (h) => h.engine.backupFile(ID, 'alias/a.txt')],
     ['moveToCloudOnly', (h) => h.engine.moveToCloudOnly(ID, 'alias/a.txt')],
     ['restore', (h) => h.engine.restore({ folderId: ID, path: 'alias/a.txt' })],
-  ])('A13: %s below a link inside the root throws symlink_target with no server call', async (_name, run) => {
+  ])('A13: %s below a link inside the root throws symlink_target before any upload', async (_name, run) => {
     const h = aliasHarness();
     await expect(run(h)).rejects.toMatchObject(engineError('symlink_target'));
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
     expect(read(h.root, 'real/a.txt')).toBe('local content');
     expect(listTree(h.root)).toEqual(['alias', 'real', 'real/a.txt']);
   });
@@ -3224,7 +3397,7 @@ describe.each([
     });
     await expect(h.restore()).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { keep: 'k' });
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
   });
 
   testLinks('restore makes no folder after a swap during the look for the local file', async () => {
@@ -3242,7 +3415,7 @@ describe.each([
     h = swapHarness({ 'sub/keep': 'k' }, { rel: 'sub/new/a.txt', options: { fs: injected } });
     await expect(h.restore()).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { keep: 'k' });
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
   });
 
   testLinks('restore downloads nothing after a swap during the hash of the local file', async () => {
@@ -3250,7 +3423,7 @@ describe.each([
     swapAfterHash(h, 1);
     await expect(h.restore()).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { 'a.txt': 'two' });
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
   });
 
   testLinks('restore downloads nothing after a swap during the preserving upload', async () => {
@@ -3262,7 +3435,7 @@ describe.each([
     });
     await expect(h.restore()).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { 'a.txt': 'unsynced' });
-    expect(h.server.routes()).toEqual(['details', 'upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details', 'upload']);
   });
 
   // Before each download attempt.
@@ -3279,7 +3452,7 @@ describe.each([
     h = swapHarness({ 'sub/a.txt': 'two' }, { options: { fs: injected } });
     await expect(h.restore()).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { 'a.txt': 'two' });
-    expect(h.server.routes()).toEqual(['details']);
+    expect(h.server.routes()).toEqual(['exclusions', 'details']);
   });
 
   testLinks('restore does not download again after a swap during a busy wait', async () => {
@@ -3336,7 +3509,7 @@ describe.each([
     await expect(h.engine.moveToCloudOnly(ID, 'sub/a.txt')).rejects.toMatchObject(engineError(code));
     expectMovedFolder(h, { 'a.txt': 'local content' });
     expect(h.hashFile).toHaveBeenCalledTimes(2);
-    expect(h.server.routes()).toEqual(['upload']);
+    expect(h.server.routes()).toEqual(['exclusions', 'upload']);
   });
 });
 
@@ -3466,7 +3639,7 @@ describe('a local change after the last content hash', () => {
     test.each(CHANGES)('moveToCloudOnly does not unlink after %s', async (_label, change) => {
       const h = moveHarness();
       await expectLocalChanged(h, stage, () => change(h, 'local content'));
-      expect(h.server.routes()).toEqual(['upload']);
+      expect(h.server.routes()).toEqual(['exclusions', 'upload']);
       expect(listTree(h.root)).toEqual(['sub', REL]);
     });
 
@@ -3887,7 +4060,7 @@ describe('countChanges', () => {
     expect(result).toMatchObject({ ok: true, changed: 0, outdated: 0, fresh: 50 });
     expect(h.hashFile).not.toHaveBeenCalled();
     expect(h.server.of('files').length).toBeGreaterThanOrEqual(1);
-    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs')).toEqual([]);
+    expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs' && r !== 'exclusions')).toEqual([]);
   });
 
   test('C2: an edited file with a different size is outdated, with no hash and the index untouched', async () => {
@@ -3983,12 +4156,12 @@ describe('countChanges', () => {
     await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: true, changed: 0 });
   });
 
-  test('C6: an unavailable root gives ok:false with no server call', async () => {
+  test('C6: an unavailable root gives ok:false after the rules fetch', async () => {
     const h = makeHarness();
     fs.rmdirSync(h.root);
     const result = await h.engine.countChanges(ID);
     expect(result.ok).toBe(false);
-    expect(h.server.calls).toEqual([]);
+    expect(h.server.routes()).toEqual(['exclusions']);
   });
 
   test('C6: an incomplete scan gives ok:false', async () => {

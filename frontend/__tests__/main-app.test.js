@@ -510,6 +510,8 @@ describe('tray and keep-alive', () => {
     }, { keepAlive: true });
     // Stopped, so no automatic run or queue takes part. A manual run still reports.
     lastScheduler().stop();
+    // A valid rules answer, so the run reaches the missing root.
+    fake.netAnswer = async () => new Response('{"patterns":[]}', { status: 200 });
     expect(fake.trays[0].tooltip).toBe('Cloud Backup');
 
     await expect(fake.invoke('backupFolder', 7))
@@ -868,6 +870,8 @@ describe('wiring', () => {
   test('engine progress goes to the window, and a failed send is ignored', async () => {
     const fake = await boot({ config: missingRoot(), token: 'tok-1' });
     const [win] = fake.windows;
+    // A valid rules answer, so the run reaches the missing root.
+    fake.netAnswer = async () => new Response('{"patterns":[]}', { status: 200 });
     await expect(fake.invoke('backupFolder', 7))
       .resolves.toMatchObject({ ok: true, data: { state: 'unavailable' } });
     expect(sent(win).map((c) => c[0])).toEqual(['backup-progress', 'backup-progress']);
@@ -1214,6 +1218,7 @@ describe('download of a whole folder', () => {
         return new Response(null, { status: 204 });
       }
       if (answers.unauthorized) return json({ error: 'authentication required' }, 401);
+      if (u.pathname.endsWith('/exclusions')) return json({ patterns: [] });
       if (u.pathname.endsWith('/files')) {
         return json({
           files: names.map((p, i) => ({ path: p, missing_since: null, current: version(p, i) })),

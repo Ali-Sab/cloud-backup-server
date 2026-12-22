@@ -6,7 +6,7 @@ const { EngineError, TransportError } = require('./errors');
 const { isUploadablePath, TEMP_MARK } = require('./paths');
 const { statEntry } = require('./scanner');
 const {
-  checkDetails, hashError, indexEntry, isSessionFailure, isTemporary, isVersionShape, pickTarget,
+  bodyError, checkDetails, hashError, indexEntry, isSessionFailure, isTemporary, isVersionShape, pickTarget,
 } = require('./engine-common');
 
 // Cuts a name to at most max UTF-8 bytes, at a code point boundary.
@@ -67,7 +67,11 @@ async function download(engine, id, relPath, target, dest, notFound, link = null
       if (signal && signal.aborted) throw new EngineError('cancelled');
       if (link) await confineSame(engine, link.root, relPath, abs);
       engine._guard(id, link);
-      return engine.transport.download(url, dest, { maxBytes: target.size, signal });
+      return engine.transport.download(url, dest, {
+        maxBytes: target.size,
+        signal,
+        headers: { 'X-Exclusion-Case': engine.platform === 'win32' ? 'insensitive' : 'sensitive' },
+      });
     }, signal);
   } catch (err) {
     if (!(err instanceof TransportError)) throw err;
@@ -80,6 +84,7 @@ async function download(engine, id, relPath, target, dest, notFound, link = null
     return;
   }
   if (isTemporary(res)) throw engine._temporary(res);
+  if (res.status === 403 && bodyError(res.body, 'excluded')) throw new EngineError('excluded');
   if (res.status === 404 || isSessionFailure(res)) {
     throw await engine._httpFailure(res, id, notFound, link);
   }
@@ -150,7 +155,7 @@ async function linkNew(engine, tmp, abs) {
 }
 
 // onlyMissing: write the file only when nothing is at its path. expectLink: the link the caller began with.
-async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null, signal = null } = {}) {
+async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null, signal = null, exclusions = null } = {}) {
   const stopIfCancelled = () => {
     if (signal && signal.aborted) throw new EngineError('cancelled');
   };
@@ -160,6 +165,8 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     throw new EngineError('not_linked');
   }
   if (!isUploadablePath(relPath)) throw new EngineError('invalid_local_name');
+  const ex = exclusions || await engine.getExclusions(id);
+  if (ex.match(relPath, false)) throw new EngineError('excluded');
   const abs = await engine._confineOrThrow(link.root, relPath);
 
   const details = await engine._request(id, () => {

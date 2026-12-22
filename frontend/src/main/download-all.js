@@ -18,7 +18,7 @@ const STOP_CODES = new Set(['signed_out', 'folder_in_bin', 'folder_deleted', 'no
   'root_unavailable', 'auth_unavailable']);
 // Refusals of one path. They say nothing about the next file, so they do not count in a row.
 const PATH_CODES = new Set(['invalid_local_name', 'local_not_file', 'symlink_target', 'outside_root',
-  'unsupported_path', 'local_changed', 'file_in_use', 'file_not_found', 'version_not_found']);
+  'unsupported_path', 'local_changed', 'file_in_use', 'file_not_found', 'version_not_found', 'excluded']);
 const FULL_CODES = new Set(['ENOSPC', 'EDQUOT']);
 
 /** @typedef {{folderId:number, prefix:string, state:'running'|'done'|'cancelled'|'stopped'|'disk_full',
@@ -50,7 +50,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     publish(own, state);
   }
 
-  async function run(own, state, files, link) {
+  async function run(own, state, files, link, exclusions) {
     let inARow = 0;
     for (const file of files) {
       if (own.cancelled) return end(own, state, 'cancelled');
@@ -58,6 +58,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
       try {
         const { status } = await engine.downloadMissing(state.folderId, file.path, link, {
           signal: own.abort.signal,
+          exclusions,
         });
         if (status === 'name_clash') failure = 'name_clash';
         else {
@@ -94,7 +95,9 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     // Taken before the first await: a later change of the link or the server stops the job.
     const link = { serverUrl: config.serverUrl, root: folder && folder.localPath };
 
-    const status = await engine.localStatus(id);
+    // One fetch of the rules: localStatus and every download use the same list.
+    const exclusions = await engine.getExclusions(id);
+    const status = await engine.localStatus(id, { exclusions });
     if (status.rootOk === false) throw new AppError('root_unavailable');
     const files = status.cloudOnly
       .filter((f) => prefix === '' || f.path.startsWith(prefix + '/'))
@@ -127,7 +130,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
       end(own, state, 'cancelled');
       result.state = copy(state);
     } else {
-      run(own, state, files, link).catch(() => end(own, state, 'stopped', 'internal_error'));
+      run(own, state, files, link, exclusions).catch(() => end(own, state, 'stopped', 'internal_error'));
     }
     return result;
   }

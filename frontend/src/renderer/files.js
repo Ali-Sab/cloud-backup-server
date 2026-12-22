@@ -136,6 +136,7 @@ function formatBackupStatusLabel(status) {
 /** One toast for a BackupSummary (the JSDoc typedef in src/main/engine.js).
  *  @param {{state:string, complete:boolean, uploaded:number, linked:number,
  *           unchanged:number, dirsCreated:number, missing:number, inBinReadded:number,
+ *           excluded:number,
  *           errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *           warning?:string, retryAfterMs?:number}} summary
  *  @returns {{message:string, type:'success'|'error'|'info'}|null} */
@@ -180,6 +181,7 @@ function engineSummaryToast(summary) {
   if (s.unchanged > 0) parts.push(s.unchanged + ' unchanged');
   if (errors.length > 0) parts.push(errors.length + ' failed');
   if (skipped.length > 0) parts.push(skipped.length + ' skipped');
+  if (s.excluded > 0) parts.push(s.excluded + ' excluded');
 
   if (s.inBinReadded > 0) {
     const sentence = s.inBinReadded
@@ -260,6 +262,8 @@ function actionErrorText(code) {
       return 'Could not reach the server. Try again later.';
     case 'unsupported_path':
       return 'This file is not backed up by this app.';
+    case 'excluded':
+      return "This file is excluded by the folder's rules.";
     case 'skip_limit_reached':
       return 'Too many skipped files in this folder. Include some first.';
     case 'download_running':
@@ -280,6 +284,8 @@ function downloadFailureText(code) {
   switch (code) {
     case 'name_clash':
       return actionErrorText(code);
+    case 'excluded':
+      return actionErrorText('excluded');
     case 'file_not_found':
     case 'version_not_found':
       return 'This file is no longer on the server.';

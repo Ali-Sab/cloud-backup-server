@@ -83,7 +83,7 @@ function parseBody(buf) {
  * Returns:
  *  json(method, path, body?) -> Promise<{status:number, body:any, retryAfterMs:number|null}>
  *  upload(path, absPath, headers) -> Promise<{status, body, retryAfterMs}>
- *  download(path, destPath, { maxBytes } = {}) -> Promise<{status, body, retryAfterMs, sha256:string|null, bytes:number}>
+ *  download(path, destPath, { maxBytes, signal, headers = {} } = {}) -> Promise<{status, body, retryAfterMs, sha256:string|null, bytes:number}>
  * Every HTTP status resolves. Other failures reject with TransportError.
  */
 function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = require('fs'), timeouts = DEFAULT_TIMEOUTS }) {
@@ -286,7 +286,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
     });
   }
 
-  async function download(path, destPath, { maxBytes, signal } = {}) {
+  async function download(path, destPath, { maxBytes, signal, headers = {} } = {}) {
     const url = targetUrl(path);
     const token = sentToken();
     // Cancelled before any request: nothing to stop and no file to remove.
@@ -405,6 +405,7 @@ function createTransport({ getServerUrl, getToken, onUnauthorized, net, fs = req
 
       const req = net.request({ method: 'GET', url, redirect: 'error', credentials: 'omit' });
       req.setHeader('Authorization', `Bearer ${token}`);
+      for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
       req.on('response', onResponse);
       req.on('error', () => finish(new TransportError('network'), null, true));
       req.on('abort', () => finish(new TransportError('network'), null, true));

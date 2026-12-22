@@ -6,6 +6,7 @@ const { EngineError, TransportError } = require('./errors');
 const { confine, confineStrict, isUploadablePath, isIgnoredName } = require('./paths');
 const { emptyIndex, loadIndex, saveIndex } = require('./index-cache');
 const { statEntry } = require('./scanner');
+const { compileExclusions } = require('./exclusions');
 const { isPlainObject } = require('./file-util');
 const {
   BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
@@ -20,7 +21,7 @@ const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload', 'created']);
 
 /** @typedef {{state:'done'|'unavailable'|'not_linked'|'folder_deleted'|'folder_in_bin'|'signed_out'|'auth_unavailable'|'server_unavailable',
  *   complete:boolean, uploaded:number, linked:number, unchanged:number, dirsCreated:number, missing:number,
- *   inBinReadded:number,
+ *   inBinReadded:number, excluded:number,
  *   errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *   warning?:'folder_empty', retryAfterMs?:number}} BackupSummary */
 
@@ -38,7 +39,7 @@ function setState(run, err) {
 function newSummary() {
   return {
     state: 'done', complete: false, uploaded: 0, linked: 0, unchanged: 0, dirsCreated: 0,
-    missing: 0, inBinReadded: 0, errors: [], skipped: [],
+    missing: 0, inBinReadded: 0, excluded: 0, errors: [], skipped: [],
   };
 }
 
@@ -145,6 +146,9 @@ class BackupEngine {
     this._activeRuns = new Map();
     // Incremented by a cancel. A run queued before the cancel starts stopped.
     this._cancelGen = 0;
+    // Compiled exclusion rules are reused inside one folder operation only.
+    this._ruleTurns = new Set();
+    this._ruleCache = new Map();
   }
 
   /** @returns {Promise<BackupSummary>} */
@@ -209,11 +213,13 @@ class BackupEngine {
    * Each file takes its own turn in the folder queue, so other work runs between two files.
    * @returns {Promise<{status:'restored'|'exists'|'name_clash'}>}
    */
-  downloadMissing(folderId, relPath, link, { signal } = {}) {
+  downloadMissing(folderId, relPath, link, { signal, exclusions } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
     return this._withFolder(id, async () => {
-      const { status } = await restoreUnlocked(this, id, relPath, null, { onlyMissing: true, expectLink: link, signal });
+      const { status } = await restoreUnlocked(this, id, relPath, null, {
+        onlyMissing: true, expectLink: link, signal, exclusions,
+      });
       return { status };
     });
   }
@@ -225,10 +231,46 @@ class BackupEngine {
   }
 
   /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'>, cloudOnly:object[]}>} */
-  localStatus(folderId) {
+  localStatus(folderId, { exclusions = null } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => this._localStatusUnlocked(id));
+    return this._withFolder(id, () => this._localStatusUnlocked(id, { exclusions }));
+  }
+
+  /** The folder's compiled exclusion rules. @returns {Promise<CompiledExclusions>} */
+  async getExclusions(folderId) {
+    const id = toId(folderId);
+    if (id === null) throw new EngineError('invalid_argument');
+    const key = String(id);
+    const cached = this._ruleTurns.has(key) ? this._ruleCache.get(key) : undefined;
+    if (cached) return cached;
+    const link = this._linkOrThrow(id);
+    const body = await this._request(id, () => {
+      this._guard(id, link);
+      return this.transport.json('GET', this._url(id, 'exclusions'));
+    }, 200, (b) => Boolean(b && Array.isArray(b.patterns) && b.patterns.every((p) => typeof p === 'string')),
+    'server_unavailable', link);
+    const compiled = compileExclusions(body.patterns, { platform: this.platform });
+    // Nested work in one operation (a restore's uploads) uses the same rules without a new fetch.
+    if (this._ruleTurns.has(key)) this._ruleCache.set(key, compiled);
+    return compiled;
+  }
+
+  /** @returns {Promise<{count:number, paths:string[], truncated:boolean}>} */
+  async previewExclusions(folderId) {
+    const id = toId(folderId);
+    if (id === null) throw new EngineError('invalid_argument');
+    return this._withFolder(id, async () => {
+      const link = this._linkOrThrow(id);
+      const exclusions = await this.getExclusions(id);
+      const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions, collectExcluded: true });
+      if (!scan.rootOk) throw new EngineError('unavailable');
+      return {
+        count: scan.excludedCount,
+        paths: scan.excludedPaths,
+        truncated: scan.excludedCount > scan.excludedPaths.length,
+      };
+    });
   }
 
   /**
@@ -319,9 +361,12 @@ class BackupEngine {
     let tail = null;
     // Clear the entry before the caller's await resumes, so isBusy is false at once.
     const run = prev.then(async () => {
+      this._ruleTurns.add(key);
       try {
         return await fn();
       } finally {
+        this._ruleTurns.delete(key);
+        this._ruleCache.delete(key);
         if (this._tails.get(key) === tail) this._tails.delete(key);
       }
     });
@@ -555,7 +600,7 @@ class BackupEngine {
       id, link, summary: newSummary(), index: null, hashed: [], total: 0, complete: false,
       state: null, saveDue: false, uploads: [], uploadDone: 0, scanId: null, stop: null,
       failStreak: 0, inBin: new Set(), retryAfterMs: undefined,
-      skip: this._skipSet(id), held: [],
+      skip: this._skipSet(id), held: [], heldPaths: new Set(), matcher: null,
     };
     const key = String(id);
     this._activeRuns.set(key, run);
@@ -583,7 +628,8 @@ class BackupEngine {
   async _runFolder(run) {
     const { id, link, summary } = run;
     this.emit({ folderId: id, phase: 'scanning', done: 0, total: 0 });
-    const scan = await this.scanFolder(link.root, { fs: this.fs });
+    run.matcher = await this.getExclusions(id);
+    const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions: run.matcher });
     // A skipped path's read failure is the run's choice to ignore.
     summary.errors = scan.errors.filter((e) => !run.skip.has(e.path));
     summary.skipped = scan.skipped.slice();
@@ -592,6 +638,7 @@ class BackupEngine {
       run.state = 'unavailable';
       return;
     }
+    summary.excluded = scan.excludedCount;
     // A skipped path's scan error is already ignored; only other errors mark the run incomplete.
     // A scanner that reports an incomplete scan without an error stays incomplete too.
     run.complete = scan.complete
@@ -652,22 +699,34 @@ class BackupEngine {
 
     // Held entries carry the server's own live row, never a local or index sha.
     // A path without a live row gets no entry: an entry could un-bin or revert it.
-    if (run.skip.size > 0) {
+    if (run.skip.size > 0 || run.matcher.count > 0) {
       const remote = await this._listAllFiles(id);
-      const live = new Map(remote.map((f) => [f.path, f]));
       run.held = [];
+      // A path is sent once per run. A hashed path is never held again.
+      const sent = new Set(run.hashed.map((h) => h.path));
+      const hold = (h) => {
+        if (sent.has(h.path)) return;
+        sent.add(h.path);
+        run.held.push(h);
+        run.heldPaths.add(h.path);
+      };
       for (const p of run.skip) {
         if (!summary.skipped.some((s) => s.path === p)) summary.skipped.push({ path: p, reason: 'user' });
-        const cur = live.get(p);
-        if (cur && cur.current) {
-          run.held.push({
-            path: p, sha256: cur.current.sha256, size: cur.current.size, mtimeMs: cur.current.mtime_ms,
-          });
+      }
+      for (const f of remote) {
+        if (!f.current || !(run.skip.has(f.path) || run.matcher.match(f.path, false))) continue;
+        hold({ path: f.path, sha256: f.current.sha256, size: f.current.size, mtimeMs: f.current.mtime_ms });
+      }
+      // An excluded server dir is held too, so that finish keeps it live and not missing.
+      if (run.matcher.count > 0) {
+        for (const d of await this._listAllDirs(id)) {
+          if (!run.matcher.match(d.path, true)) continue;
+          hold({ path: d.path, kind: 'dir' });
         }
       }
     }
 
-    if (run.hashed.length === 0 && run.held.length === 0 && run.complete
+    if (run.hashed.length === 0 && run.held.length === 0 && run.complete && summary.excluded === 0
       && (folder.file_count || 0) - (folder.missing_count || 0) > 0) {
       run.complete = false;
       summary.warning = 'folder_empty';
@@ -718,7 +777,7 @@ class BackupEngine {
       // A directory entry carries only its path and kind.
       const entries = batch.map((h) => {
         if (h.kind === 'dir') return dirEntry(h);
-        return run.skip.has(h.path) ? baseEntry(h) : entryBody(index, h);
+        return run.heldPaths.has(h.path) ? baseEntry(h) : entryBody(index, h);
       });
       const byPath = new Map(batch.map((h) => [h.path, h]));
       const url = this._url(id, `scans/${run.scanId}/entries`);
@@ -728,7 +787,7 @@ class BackupEngine {
         return this.transport.json('POST', url, { entries });
       }, 200, (b) => validResults(b, byPath), 'server_unavailable', run.link);
       for (const r of body.results) {
-        if (run.skip.has(r.path)) continue;
+        if (run.skip.has(r.path) || run.heldPaths.has(r.path)) continue;
         const h = byPath.get(r.path);
         // A directory is never uploaded: count a newly created one and keep no restore marker.
         if (h.kind === 'dir') {
@@ -762,6 +821,8 @@ class BackupEngine {
       const present = new Set(run.hashed.map((h) => h.path));
       // A skipped path with an index entry keeps it: nothing else may drop it.
       for (const p of run.skip) if (index.entries[p]) present.add(p);
+      // A path held by the rules is still on the server, so it needs no rehash when the rule is removed.
+      for (const p of run.heldPaths) if (index.entries[p]) present.add(p);
       for (const key of Object.keys(index.entries)) {
         if (!present.has(key)) delete index.entries[key];
       }
@@ -795,9 +856,10 @@ class BackupEngine {
 
   // cheap: no directory list, no cloud-only list, and a file is hashed only when its stat
   // changed and its size equals the server's. Files that stay unhashed leave no index entry.
-  async _localStatusUnlocked(id, { cheap = false } = {}) {
+  async _localStatusUnlocked(id, { cheap = false, exclusions = null } = {}) {
     const link = this._linkOrThrow(id);
-    const scan = await this.scanFolder(link.root, { fs: this.fs });
+    const ex = exclusions || await this.getExclusions(id);
+    const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions: ex });
     if (!scan.rootOk) {
       return { rootOk: false, complete: false, statuses: {}, cloudOnly: [], skippedPaths: [...this._skipSet(id)] };
     }
@@ -872,7 +934,8 @@ class BackupEngine {
     // Ignored names never appear in a scan, so they are never "cloud only".
     const cloudOnly = remote.filter((f) => !localPaths.has(f.path)
       && !f.path.split('/').some(isIgnoredName)
-      && !isUnder(f.path, blocked));
+      && !isUnder(f.path, blocked)
+      && !ex.match(f.path, false));
 
     return { rootOk: true, complete, statuses, cloudOnly, skippedPaths: [...skip] };
   }

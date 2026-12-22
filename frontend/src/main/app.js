@@ -31,7 +31,7 @@ const PERMITTED = 'clipboard-sanitized-write';
 /** Starts the app. Defaults: signin.startSignIn and os.hostname. */
 async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
-  keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {},
+  keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {}, noticeWindowMs,
   loginItem = null, startHidden = false,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
@@ -259,6 +259,7 @@ async function startApp(electron, {
     isEnabled: () => appState.getConfig().notifications === true,
     nameOf: (id) => serverNames.get(id) || folderDisplayName(id),
     show: showNotification || showSystemNotice,
+    windowMs: noticeWindowMs,
   });
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {

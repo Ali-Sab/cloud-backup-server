@@ -904,6 +904,7 @@ test('M4: a good manual run starts the failure-notice count again', async () => 
   await failAfterChange();
   expect(show).not.toHaveBeenCalled();
   await failAfterChange();
+  await flush(5000);
   expect(show).toHaveBeenCalledTimes(1);
 });
 

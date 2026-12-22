@@ -204,7 +204,7 @@ const config = (extra = {}) => ({
 
 async function boot(options = {}, deps = {}) {
   const fake = fakeElectron(options);
-  fake.started = await startApp(fake.electron, deps);
+  fake.started = await startApp(fake.electron, { noticeWindowMs: 0, ...deps });
   return fake;
 }
 
@@ -1042,7 +1042,7 @@ describe('failure notices', () => {
     const { Notification, made } = fakeNotification();
     const fake = fakeElectron(linked());
     fake.electron.Notification = Notification;
-    await startApp(fake.electron);
+    await startApp(fake.electron, { noticeWindowMs: 0 });
     failTwice();
     expect(made).toHaveLength(1);
     expect(made[0].options).toStrictEqual(NOTICE);

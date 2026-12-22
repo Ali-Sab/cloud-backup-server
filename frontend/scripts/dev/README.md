@@ -639,6 +639,7 @@ assert fires, revert. All of these are recorded here.
 | `web-delete-warning` | `computerWarning`: `every` → `some` | `the mixed.txt file delete dialog is ["Move this file to the bin?","Phone import added this file. …"], expected [… "This file was on a computer at the last backup. …"]` |
 | `backup-failure-notice` | `app.js`: `nameOf: folderDisplayName` | `after two failures: the notices are [… "files" …], expected [… "Documents" …]` |
 | `exclusions` | `frontend/src/main/exclusions.js`: make `match` return `false` | `[smoke] exclusions: FAIL — timed out waiting for: (() => { const el = document.querySelector("#exclusions-modal .exclusion-preview-summary"); return !!el && el.textContent.includes('3 paths would be skipped'); })()` |
+| `exclusions` | `dashboard.js`: remove the `clearPreview()` call from the add-rule handler | `[smoke] exclusions: FAIL — timed out waiting for: (() => { const summary = document.querySelector("#exclusions-modal .exclusion-preview-summary"); return !!summary && summary.textContent === '' && document.querySelectorAll("#exclusions-modal .exclusion-preview-item").length === 0; })()` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action

@@ -32,14 +32,19 @@ describe('isAllowedApiRequest', () => {
     expect(isAllowedApiRequest(method, A + rest + '?')).toBe(true);
   });
 
-  test.each(['PUT', 'HEAD', 'OPTIONS', 'get', '', '__proto__', 'constructor', 'toString'])(
-    'N1: refuses the method %j on every allowed path', (method) => {
-      for (const [, rest] of ALLOWED) {
-        // PUT is allowed on the exclusions route only.
-        if (method === 'PUT' && rest === 'folders/7/exclusions') continue;
-        expect(isAllowedApiRequest(method, A + rest)).toBe(false);
-      }
-    });
+  // A numeric ID stands for every ID: ALLOWED samples each route once, with different IDs.
+  const routeKey = (rest) => rest.replace(/\d+/g, '1');
+  const RESTS = [...new Set(ALLOWED.map(([, rest]) => rest))];
+  const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS',
+    'get', '', '__proto__', 'constructor', 'toString'];
+  test.each(RESTS)('N1: exactly the allowed methods pass on %s', (rest) => {
+    const key = routeKey(rest);
+    const allowed = new Set(ALLOWED.filter(([, r]) => routeKey(r) === key).map(([m]) => m));
+    if (rest === 'folders/7/exclusions') expect(allowed.has('PUT')).toBe(true);
+    for (const method of METHODS) {
+      expect(isAllowedApiRequest(method, A + rest)).toBe(allowed.has(method));
+    }
+  });
 
   test.each([
     'bin', 'bin/1', 'bin/1/restore', 'auth/logout', 'device/token', 'auth/backchannel-logout',

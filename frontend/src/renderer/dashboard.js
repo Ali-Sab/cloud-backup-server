@@ -1080,6 +1080,13 @@ if (typeof module !== 'undefined') {
     modal.body.appendChild(previewSummary);
     modal.body.appendChild(previewList);
 
+    let previewGen = 0; // bumped by every rule change and every new preview
+    function clearPreview() {
+      previewGen += 1;
+      previewSummary.textContent = '';
+      previewList.textContent = '';
+    }
+
     const errorEl = make('div', undefined, { class: 'exclusion-error' });
     modal.body.appendChild(errorEl);
     const retryBtn = make('button', 'Retry', {
@@ -1141,6 +1148,7 @@ if (typeof module !== 'undefined') {
         });
         remove.addEventListener('click', function () {
           rules.splice(index, 1);
+          clearPreview();
           render();
         });
         buttons.appendChild(up);
@@ -1160,6 +1168,7 @@ if (typeof module !== 'undefined') {
       const moved = rules[index];
       rules[index] = rules[to];
       rules[to] = moved;
+      clearPreview();
       render();
     }
 
@@ -1169,6 +1178,7 @@ if (typeof module !== 'undefined') {
       if (value === '') return;
       rules.push(value);
       input.value = '';
+      clearPreview();
       render();
       input.focus();
     });
@@ -1177,11 +1187,12 @@ if (typeof module !== 'undefined') {
     });
 
     previewBtn.addEventListener('click', async function () {
-      previewSummary.textContent = '';
-      previewList.textContent = '';
+      clearPreview();
       previewBtn.disabled = true;
+      const gen = previewGen;
       try {
         const r = await electronAPI.previewExclusions(folder.id);
+        if (gen !== previewGen) return; // a rule changed while the request ran
         if (!r || !r.ok) {
           previewSummary.textContent = 'Could not preview the excluded files.';
           return;
@@ -1196,9 +1207,9 @@ if (typeof module !== 'undefined') {
           previewList.appendChild(make('div', p, { class: 'exclusion-preview-item' }));
         }
       } catch {
-        previewSummary.textContent = 'Could not preview the excluded files.';
+        if (gen === previewGen) previewSummary.textContent = 'Could not preview the excluded files.';
       } finally {
-        updatePreviewButton();
+        if (gen === previewGen) updatePreviewButton();
       }
     });
 

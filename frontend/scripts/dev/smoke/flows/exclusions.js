@@ -236,6 +236,20 @@ module.exports = {
       t.fail('preview summary is ' + JSON.stringify(preview.summary)
         + ', expected "3 paths would be skipped"');
     }
+
+    // A rule added while the preview is shown clears it: the listed paths are stale.
+    // Mutate clearPreview() out of the add handler and this wait times out.
+    await addPattern(t, '*.bak');
+    await waitRules(t, 3);
+    await t.wait(`(() => {
+      const summary = document.querySelector(${JSON.stringify(MODAL + ' .exclusion-preview-summary')});
+      return !!summary && summary.textContent === ''
+        && document.querySelectorAll(${JSON.stringify(MODAL + ' .exclusion-preview-item')}).length === 0;
+    })()`);
+    // Remove it again, so the editor holds the saved rules.
+    await t.click(MODAL + ' .exclusion-rule:nth-child(3) .exclusion-remove');
+    await waitRules(t, 2);
+
     await t.click(MODAL + ' .exclusion-cancel-btn');
     await t.wait(CLOSED);
 

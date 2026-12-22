@@ -1236,6 +1236,17 @@ describe('source exclusions', () => {
     expect(summary).toMatchObject({ state: 'done', excluded: 1 });
   });
 
+  test('an excluded-only root with a live server file has no folder_empty warning', async () => {
+    const h = harnessWith({ 'x.log': 'x' });
+    h.server.addVersion('keep.txt', 'keep');
+    rules(h, ['*.log']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'done', complete: true });
+    expect(summary.warning).toBeUndefined();
+  });
+
   test('a failed rules fetch ends the run with nothing uploaded', async () => {
     const h = harnessWith({ a: '1' });
     h.server.on('exclusions', () => reply(500, { error: 'server_error' }));

@@ -1,5 +1,5 @@
 /**
- * Unit tests for dashboard.js pure functions.
+ * Tests for dashboard.js: the pure helpers and the exclusions editor.
  */
 
 'use strict';
@@ -8,6 +8,7 @@ global.window = global.window || {};
 window._testMode = true;
 
 const dashboard = require('../src/renderer/dashboard');
+const { deferred } = require('./helpers/tmp');
 
 const { mergeFolderLinks } = dashboard;
 
@@ -57,5 +58,100 @@ describe('mergeFolderLinks', () => {
     expect(out[0]).not.toBe(folders[0]);
     out[0].path = '/changed';
     expect(folders[0].path).toBeUndefined();
+  });
+});
+
+describe('exclusions editor', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  test('a rule added during a preview keeps the stale paths out', async () => {
+    document.body.innerHTML = `
+      <div id="file-browser" class="hidden"></div>
+      <div id="history" class="hidden"></div>
+      <div id="account" class="hidden"></div>
+      <div id="settings" class="hidden"></div>
+      <div id="dashboard" class="hidden"></div>`;
+
+    const savedPatterns = ['*.log', '*.tmp'];
+    const previews = [];
+    window.Files = { show: jest.fn(), hide: jest.fn(), engineSummaryToast: jest.fn() };
+    window.UI = { toast: jest.fn() };
+    window.DateFormat = require('../src/renderer/date-format');
+    window.API = {
+      getFolders: jest.fn(async () => ({
+        ok: true, json: async () => ({ folders: [{ id: 7, name: 'Docs' }] }),
+      })),
+      getExclusions: jest.fn(async () => ({ ok: true, json: async () => ({ patterns: savedPatterns }) })),
+      putExclusions: jest.fn(),
+    };
+    window.electronAPI = {
+      getFolderLinks: jest.fn(async () => ({ ok: true, data: { links: { 7: '/data/docs' } } })),
+      getAppState: jest.fn(async () => ({
+        ok: true, data: { autoBackup: true, serverUrl: 'https://server.example' },
+      })),
+      getSchedulerState: jest.fn(async () => ({ ok: true, data: { states: {}, unclean: {} } })),
+      getChanges: jest.fn(async () => ({ ok: true, data: {} })),
+      refreshChanges: jest.fn(),
+      onBackupProgress: jest.fn(),
+      onSchedulerState: jest.fn(),
+      onFolderChanges: jest.fn(),
+      previewExclusions: jest.fn(() => {
+        const d = deferred();
+        previews.push(d);
+        return d.promise;
+      }),
+    };
+
+    // A fresh load with the browser half enabled: the first load returned early in test mode.
+    jest.resetModules();
+    window._testMode = false;
+    require('../src/renderer/dashboard');
+    await window.Dashboard.show();
+
+    document.querySelector('.folder-card .exclusions-folder-btn').click();
+    const modal = document.getElementById('exclusions-modal');
+    const previewBtn = modal.querySelector('.exclusion-preview-btn');
+    await flush();
+    expect(previewBtn.disabled).toBe(false);
+
+    // Preview 1, then add and remove a rule before the answer arrives: the list is
+    // not dirty again, so the button is usable while preview 1 is still pending.
+    previewBtn.click();
+    const input = modal.querySelector('.exclusion-input');
+    input.value = '*.bak';
+    modal.querySelector('.exclusion-add-btn').click();
+    modal.querySelectorAll('.exclusion-rule')[2].querySelector('.exclusion-remove').click();
+    expect(previewBtn.disabled).toBe(false);
+
+    // Preview 2 starts. Preview 1's late answer must neither render nor re-enable the button.
+    previewBtn.click();
+    previews[0].resolve({ ok: true, data: { paths: ['a/x.log', 'b/y.log'], count: 2, truncated: false } });
+    await flush();
+    expect(previewBtn.disabled).toBe(true);
+    expect(modal.querySelector('.exclusion-preview-summary').textContent).toBe('');
+    expect(modal.querySelectorAll('.exclusion-preview-item')).toHaveLength(0);
+
+    // Preview 2 renders.
+    previews[1].resolve({ ok: true, data: { paths: ['a/x.log', 'b/y.log'], count: 2, truncated: false } });
+    await flush();
+    expect(modal.querySelector('.exclusion-preview-summary').textContent).toBe('2 paths would be skipped');
+    expect(modal.querySelectorAll('.exclusion-preview-item')).toHaveLength(2);
+    expect(previewBtn.disabled).toBe(false);
+
+    // A move clears the shown preview; Up restores the saved order, so Preview returns.
+    modal.querySelectorAll('.exclusion-rule')[0].querySelector('.exclusion-down').click();
+    expect(modal.querySelector('.exclusion-preview-summary').textContent).toBe('');
+    expect(modal.querySelectorAll('.exclusion-preview-item')).toHaveLength(0);
+    modal.querySelectorAll('.exclusion-rule')[1].querySelector('.exclusion-up').click();
+    expect(previewBtn.disabled).toBe(false);
+
+    // A fresh preview, then Remove clears it too.
+    previewBtn.click();
+    previews[2].resolve({ ok: true, data: { paths: ['a/x.log', 'b/y.log'], count: 2, truncated: false } });
+    await flush();
+    expect(modal.querySelectorAll('.exclusion-preview-item')).toHaveLength(2);
+    modal.querySelectorAll('.exclusion-rule')[0].querySelector('.exclusion-remove').click();
+    expect(modal.querySelector('.exclusion-preview-summary').textContent).toBe('');
+    expect(modal.querySelectorAll('.exclusion-preview-item')).toHaveLength(0);
   });
 });

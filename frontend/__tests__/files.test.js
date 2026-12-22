@@ -26,6 +26,7 @@ const {
   sortEntries,
   nodeTotals,
   cloudOnlyDirEntries,
+  downloadFailureText,
 } = require('../src/renderer/files');
 
 const summary = (extra) => ({
@@ -127,13 +128,19 @@ describe('engineSummaryToast', () => {
     expect(result.type).toBe('error');
   });
 
-  test('done lists excluded files in the contract order', () => {
-    const result = engineSummaryToast(summary({ excluded: 2 }));
-    expect(result).toEqual({ message: 'Backup: 2 excluded', type: 'success' });
+  test('done lists skipped before excluded in the contract order', () => {
+    const result = engineSummaryToast(summary({ skipped: [{ path: 's', reason: 'user' }], excluded: 2 }));
+    expect(result).toEqual({ message: 'Backup: 1 skipped, 2 excluded', type: 'success' });
   });
 
   test('done with no counts and no warning gives null', () => {
     expect(engineSummaryToast(summary({}))).toBeNull();
+  });
+});
+
+describe('downloadFailureText', () => {
+  test('an excluded file names the folder rules', () => {
+    expect(downloadFailureText('excluded')).toBe("This file is excluded by the folder's rules.");
   });
 });
 

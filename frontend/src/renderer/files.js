@@ -410,6 +410,7 @@ function cloudOnlyDirEntries(cloudPaths, localPaths) {
 
 if (typeof module !== 'undefined') {
   module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
+    downloadFailureText,
     formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
     findLiveClip, filterTree, sortEntries, nodeTotals, cloudOnlyDirEntries };
 }

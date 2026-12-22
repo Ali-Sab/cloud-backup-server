@@ -21,6 +21,11 @@ describe('compileExclusions shared fixture', () => {
 });
 
 describe('compileExclusions properties', () => {
+  test('hasDirOnly is true only when a rule ends with a slash', () => {
+    expect(compileExclusions(['build/']).hasDirOnly).toBe(true);
+    expect(compileExclusions(['build']).hasDirOnly).toBe(false);
+  });
+
   test('the no-rules fast path compiles to count 0 and matches nothing', () => {
     const compiled = compileExclusions([]);
     expect(compiled.count).toBe(0);

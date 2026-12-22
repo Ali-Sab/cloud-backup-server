@@ -40,10 +40,10 @@ function memoryFs(root, tree, { failOpendir = {}, failLstat = {} } = {}) {
     const found = (tree[parent] || []).find(([name]) => name === r.slice(cut + 1));
     return found && found[1];
   };
-  // 'unknown-dir' is a real directory whose dirent reports no type at all (DT_UNKNOWN).
-  const onDisk = (kind) => (kind === 'unknown-dir' ? 'dir' : kind);
+  // 'unknown-dir' and 'unknown-file' are real entries whose dirent reports no type (DT_UNKNOWN).
+  const onDisk = (kind) => (kind === 'unknown-dir' ? 'dir' : kind === 'unknown-file' ? 'file' : kind);
   const direntFor = (name, kind) => {
-    if (kind !== 'unknown-dir') return { name, isDirectory: () => kind === 'dir' };
+    if (!kind.startsWith('unknown-')) return { name, isDirectory: () => kind === 'dir' };
     return {
       name,
       isDirectory: () => false,
@@ -427,6 +427,89 @@ describe('scanFolder with exclusions', () => {
     expect(descendedMem.opendirCalls).toEqual(['', 'build']);
     expect(paths(descended.entries)).toEqual(['build/keep.txt']);
     expect(descended.excludedCount).toBe(1);
+  });
+
+  test('an unknown-type dir is lstat before matching, so a dir-only rule prunes it', async () => {
+    const mem = memoryFs('/r', { '': [['build', 'unknown-dir']], build: [['x.txt', 'file']] });
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions: compileExclusions(['build/']) });
+    expect(result.excludedCount).toBe(1);
+    expect(mem.opendirCalls).toEqual(['']);
+    expect(mem.lstatCalls).toEqual(['build']);
+  });
+
+  test('a !*/ rule re-includes an unknown-type dir and its children stay', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'unknown-dir']],
+      build: [['x.txt', 'file'], ['y.txt', 'file']],
+    });
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions: compileExclusions(['*', '!*/']) });
+    expect(result.excludedCount).toBe(0);
+    expect(result.excludedPaths).toEqual([]);
+    expect(paths(result.entries)).toEqual(expect.arrayContaining(['build/x.txt', 'build/y.txt']));
+  });
+
+  test('children of a re-included unknown-type dir count when a later rule excludes them', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'unknown-dir']],
+      build: [['x.tmp', 'file'], ['y.tmp', 'file']],
+    });
+    const result = await scanFolder('/r', {
+      fs: mem.fs, exclusions: compileExclusions(['*', '!*/', '*.tmp']), collectExcluded: true,
+    });
+    expect(result.excludedCount).toBe(2);
+    expect(result.excludedPaths).toEqual(['build/x.tmp', 'build/y.tmp']);
+  });
+
+  test('an lstat error on an entry a rule excludes is silent, and an error when none does', async () => {
+    const tree = { '': [['build', 'unknown-dir']] };
+    const failLstat = { build: 'EACCES' };
+    const reIncluded = memoryFs('/r', tree, { failLstat });
+    const kept = await scanFolder('/r', {
+      fs: reIncluded.fs, exclusions: compileExclusions(['*', '!*/']),
+    });
+    expect(kept.excludedCount).toBe(1);
+    expect(kept.errors).toEqual([]);
+
+    const pruned = memoryFs('/r', tree, { failLstat });
+    const reported = await scanFolder('/r', {
+      fs: pruned.fs, exclusions: compileExclusions(['build/']),
+    });
+    expect(reported.errors).toEqual([{ path: 'build', code: 'EACCES' }]);
+  });
+
+  test('a re-included dir starts a new subtree, so a later excluded child counts again', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'dir']],
+      build: [['keep', 'dir']],
+      'build/keep': [['x.tmp', 'file']],
+    });
+    const result = await scanFolder('/r', {
+      fs: mem.fs,
+      exclusions: compileExclusions(['build/', '!build/keep/', '*.tmp']),
+      collectExcluded: true,
+    });
+    expect(result.excludedCount).toBe(2);
+    expect(result.excludedPaths).toEqual(['build', 'build/keep/x.tmp']);
+  });
+
+  test('an unknown-type dir with a !child rule is descended after the pre-match stat', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'unknown-dir']],
+      build: [['keep.txt', 'file'], ['x.txt', 'file']],
+    });
+    const result = await scanFolder('/r', {
+      fs: mem.fs, exclusions: compileExclusions(['build/', '!build/keep.txt']),
+    });
+    expect(mem.opendirCalls).toEqual(['', 'build']);
+    expect(paths(result.entries)).toEqual(['build/keep.txt']);
+    expect(result.excludedCount).toBe(1);
+  });
+
+  test('an unknown-type entry that lstat says is a file is not treated as a dir', async () => {
+    const mem = memoryFs('/r', { '': [['build', 'unknown-file']] });
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions: compileExclusions(['build/']) });
+    expect(paths(result.entries)).toEqual(['build']);
+    expect(result.excludedCount).toBe(0);
   });
 
   test('collectExcluded caps the path preview at 500', async () => {

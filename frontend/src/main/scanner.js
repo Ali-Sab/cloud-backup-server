@@ -123,7 +123,15 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
       if (isIgnoredName(name)) continue;
 
       const absChild = path.join(dir.abs, name);
-      if (exclusions && exclusions.match(rel, isDir)) {
+      // DT_UNKNOWN: a real directory looks like a file, and a dir-only rule matches the two
+      // differently, also after a negation (['*', '!*/'] re-includes a dir, not a file).
+      let st = null;
+      let stErr = null;
+      if (exclusions && !typeKnown && exclusions.hasDirOnly) {
+        try { st = await statEntry(absChild, { fs }); } catch (err) { stErr = err; }
+      }
+      const isDirNow = st ? st.kind === 'dir' : isDir;
+      if (exclusions && exclusions.match(rel, isDirNow)) {
         // An excluded subtree counts once: a descendant of a counted one does not count again.
         if (!dir.underExcluded) {
           excludedCount++;
@@ -131,8 +139,8 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
         }
         // Nothing can re-include a child when no "!" rule exists, so an excluded dir is pruned.
         if (exclusions.hasNegation) {
-          let descend = isDir;
-          if (!typeKnown) {
+          let descend = isDirNow;
+          if (!typeKnown && !st && !stErr) {
             // DT_UNKNOWN: a real directory looks like a file, and it must still be descended
             // or a re-included file under it would silently be lost from the backup.
             try {
@@ -146,12 +154,16 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
         }
         continue;
       }
-      let st;
-      try {
-        st = await statEntry(absChild, { fs });
-      } catch (err) {
-        errors.push({ path: rel, code: codeOf(err) });
-        continue;
+      // An unreadable entry that no rule excludes is an error, as before. One that a rule
+      // excluded stays silently excluded.
+      if (stErr) { errors.push({ path: rel, code: codeOf(stErr) }); continue; }
+      if (!st) {
+        try {
+          st = await statEntry(absChild, { fs });
+        } catch (err) {
+          errors.push({ path: rel, code: codeOf(err) });
+          continue;
+        }
       }
 
       // Links are never followed, and special files are never opened.
@@ -170,7 +182,8 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
       }
       if (st.kind === 'dir') {
         entries.push({ path: rel, kind: 'dir' });
-        queue.push({ abs: absChild, rel, underExcluded: dir.underExcluded });
+        // Not excluded: a re-inclusion happened, so a later excluded child is a new subtree and counts again.
+        queue.push({ abs: absChild, rel, underExcluded: false });
       } else {
         entries.push({ path: rel, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino });
       }

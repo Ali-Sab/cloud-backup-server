@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * @typedef {{match:(relPath:string, isDir:boolean)=>boolean, count:number, hasNegation:boolean}}
- *   CompiledExclusions
+ * @typedef {{match:(relPath:string, isDir:boolean)=>boolean, count:number,
+ *   hasNegation:boolean, hasDirOnly:boolean}} CompiledExclusions
  */
 
 /**
@@ -185,6 +185,7 @@ function compileExclusions(patterns, { platform = process.platform } = {}) {
   return {
     count,
     hasNegation,
+    hasDirOnly: rules.some((r) => r.dirOnly),
     match(relPath, isDir) {
       if (count === 0 || relPath === '') return false;
       let p = canonical(relPath);

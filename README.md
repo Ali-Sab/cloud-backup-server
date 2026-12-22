@@ -110,6 +110,7 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   copied to this PC.
 - **Skip files:** right-click a file and choose `Skip this file in backups` to keep it out of folder
   backups. Choose `Include in backups` to add it again. A skipped file shows a `⊘` marker in the list.
+- **Exclusions:** each folder has exclusion rules for files that must never be backed up or restored.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over
   from an earlier version; the other settings return to their defaults once.
 - **Start with the computer:** on Windows and macOS, Settings has the switch

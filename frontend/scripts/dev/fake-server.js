@@ -21,6 +21,9 @@ const { DEVICE_NAME, OLD_LAPTOP_TOKEN } = require('./consts');
 
 const SESSION_ID = 1;
 const API = '/backup/api/';
+// The limits of docs/api.md, Source exclusions.
+const MAX_EXCLUSIONS = 200;
+const MAX_PATTERN_BYTES = 1024;
 // The shipping web page files, served so that a flow can drive the web page.
 const WEB_DIR = path.resolve(__dirname, '..', '..', '..', 'backend', 'internal', 'web');
 const WEB_FILES = {
@@ -30,10 +33,28 @@ const WEB_FILES = {
 };
 
 const sha256 = require('./sha256');
+const { compileExclusions } = require('../../src/main/exclusions');
 
 /** Byte order, as the server orders paths. */
 function comparePath(a, b) {
   return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+/** The server's pattern checks, with the same fixed messages as exclude.ValidatePattern. */
+function validatePattern(raw) {
+  let p = raw.replace(/\\/g, '/');
+  if (p === '') return 'pattern is required';
+  if (Buffer.byteLength(p, 'utf8') > MAX_PATTERN_BYTES) return 'pattern is too long';
+  for (const ch of p) {
+    const code = ch.codePointAt(0);
+    if (code < 0x20 || code === 0x7f) return 'pattern contains a forbidden character';
+  }
+  if (p.startsWith('!')) p = p.slice(1);
+  if (p === '') return 'pattern is required';
+  if (p.endsWith('/')) p = p.slice(0, -1);
+  if (p === '') return 'pattern is required';
+  if (p.split('/').some((seg) => seg === '')) return 'pattern has an empty segment';
+  return '';
 }
 
 // ---- Failure injection -----------------------------------------------------
@@ -60,6 +81,9 @@ function scenarioInfo(req, url) {
   }
   if (p === 'folders' && req.method === 'GET') {
     return { route: 'get-folders', path: '', version_id: null };
+  }
+  if (/^folders\/(\d+)\/exclusions$/.test(p) && req.method === 'GET') {
+    return { route: 'get-exclusions', path: '', version_id: null };
   }
   // The paginated file list of one folder: what the card scan reads.
   if (/^folders\/(\d+)\/files$/.test(p) && req.method === 'GET') {
@@ -327,6 +351,17 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     return treeOf(folderId).missing.get(filePath) ?? null;
   }
 
+  /**
+   * True when the folder's rules exclude `filePath` on a content route. As
+   * docs/api.md says, an absent or unknown case header means insensitive.
+   */
+  function excludedOnContent(folder, filePath, req) {
+    const patterns = folder.exclusions || [];
+    if (patterns.length === 0 || !filePath) return false;
+    const platform = req.headers['x-exclusion-case'] === 'sensitive' ? 'linux' : 'win32';
+    return compileExclusions(patterns, { platform }).match(filePath, false);
+  }
+
   function treeAt(folderId, dir) {
     const tree = treeOf(folderId);
     const prefix = dir === '' ? '' : dir + '/';
@@ -577,9 +612,16 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       const list = folder.exclusions || (folder.exclusions = []);
       if (m === 'GET') return json(res, 200, { patterns: list });
       if (m === 'PUT') {
-        const patterns = body && body.patterns;
+        // A PUT body stays raw for the upload route; this one is JSON.
+        const payload = Buffer.isBuffer(body) ? parseJSON(body) : body;
+        const patterns = payload && payload.patterns;
         if (!Array.isArray(patterns) || patterns.some((p) => typeof p !== 'string')) {
           return json(res, 400, { error: 'patterns must be an array of strings' });
+        }
+        if (patterns.length > MAX_EXCLUSIONS) return json(res, 400, { error: 'too many patterns' });
+        for (const pattern of patterns) {
+          const message = validatePattern(pattern);
+          if (message) return json(res, 400, { error: message });
         }
         // As on the server: every backslash is stored as a slash.
         folder.exclusions = patterns.map((p) => p.replace(/\\/g, '/'));
@@ -640,6 +682,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     }
     if (rest === 'file/content' && m === 'GET') {
       const filePath = q.get('path') || '';
+      if (excludedOnContent(folder, filePath, req)) return json(res, 403, { error: 'excluded' });
       const versionId = q.get('version_id');
       let version;
       if (versionId) {
@@ -666,6 +709,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     }
     if (rest === 'file/preview' && m === 'GET') {
       const filePath = q.get('path') || '';
+      if (excludedOnContent(folder, filePath, req)) return json(res, 403, { error: 'excluded' });
       const versionId = q.get('version_id');
       const version = versionId
         ? (treeOf(folderId).files.get(filePath) || []).find((v) => String(v.id) === versionId)

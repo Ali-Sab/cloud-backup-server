@@ -20,6 +20,8 @@ const INVOKE = [
   ['linkFolder', 'folders:link', 2],
   ['unlinkFolder', 'folders:unlink', 1],
   ['getFolderLinks', 'folders:links', 0],
+  // The preload name differs from the CHANNELS key here (the fourth field).
+  ['previewExclusions', 'exclusions:preview', 1, 'exclusionsPreview'],
   ['setSkipFile', 'folders:skip', 3],
   ['readDirectory', 'local:read-directory', 1],
   ['openFile', 'local:open', 2],
@@ -67,12 +69,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 36 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 37 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(36);
+    expect(names).toHaveLength(37);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());

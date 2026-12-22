@@ -22,6 +22,7 @@ const CHANNELS = Object.freeze({
   linkFolder: 'folders:link',
   unlinkFolder: 'folders:unlink',
   getFolderLinks: 'folders:links',
+  exclusionsPreview: 'exclusions:preview',
   setSkipFile: 'folders:skip',
   readDirectory: 'local:read-directory',
   openFile: 'local:open',
@@ -57,10 +58,11 @@ const API_PREFIX = '/backup/api/';
 const MAX_API_PATH = 8192;
 const ID = '[1-9][0-9]*';
 const API_ROUTES = new Map([
-  ['GET', new RegExp(`^(session|devices|folders|history|import|folders/${ID}/(tree|files|search|file))$`)],
+  ['GET', new RegExp(`^(session|devices|folders|history|import|folders/${ID}/(tree|files|search|file|exclusions))$`)],
   ['POST', /^(folders|import)$/],
   ['PATCH', new RegExp(`^folders/${ID}$`)],
-  ['DELETE', new RegExp(`^(devices/${ID}|folders/${ID}|folders/${ID}/file|folders/${ID}/versions/${ID}|account/data)$`)],
+  ['PUT', new RegExp(`^folders/${ID}/exclusions$`)],
+  ['DELETE', new RegExp(`^(devices/${ID}|folders/${ID}|folders/${ID}/file|folders/${ID}/exclusions|folders/${ID}/versions/${ID}|account/data)$`)],
 ]);
 
 /** True only for a method and path on the API allow list. */
@@ -257,6 +259,8 @@ function createHandlers({
     },
 
     [CHANNELS.getFolderLinks]: async () => ({ links: appState.getFolderLinks() }),
+
+    [CHANNELS.exclusionsPreview]: async (folderId) => engine.previewExclusions(folderId),
 
     [CHANNELS.setSkipFile]: async (folderId, relPath, skipped) => {
       try {

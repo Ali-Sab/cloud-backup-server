@@ -614,6 +614,13 @@ if (typeof module !== 'undefined') {
       actions.appendChild(linkBtn);
     }
 
+    const exclusionsBtn = make('button', 'Exclusions', {
+      class: 'exclusions-folder-btn',
+      title: 'Rules for files that must never be backed up or restored',
+    });
+    exclusionsBtn.addEventListener('click', function () { handleEditExclusions(folder); });
+    actions.appendChild(exclusionsBtn);
+
     const removeBtn = make('button', 'Remove', { class: 'remove-folder-btn' });
     // Read the visible name at click time: an inline rename updates nameDiv.textContent,
     // so the modal title, typed-name rule and confirm_name use the live name.
@@ -1026,6 +1033,243 @@ if (typeof module !== 'undefined') {
     modal.actions.appendChild(deleteBtn);
     modal.actions.appendChild(cancelBtn);
     input.focus();
+  }
+
+  // ---- Exclusion rules -----------------------------------------------------
+
+  function handleEditExclusions(folder) {
+    showExclusionsModal(folder);
+  }
+
+  function showExclusionsModal(folder) {
+    const modal = makeModal('Exclusion rules for "' + folder.name + '"', 'exclusions-title');
+    modal.overlay.id = 'exclusions-modal';
+
+    // The rules as edited now, and the list the server holds.
+    let rules = [];
+    let saved = null; // null until a load succeeds; no PUT while it is null
+    let loadFailed = false;
+    let saving = false;
+    let loading = null;
+
+    const help = make('p',
+      'A file that matches a rule is never backed up or restored. '
+      + 'Use * for any characters in one part of the path, ** for any folders, '
+      + 'and ! at the start to include a file again.',
+      { class: 'exclusion-help' });
+    modal.body.appendChild(help);
+
+    const addRow = make('div', undefined, { class: 'exclusion-add-row' });
+    const input = make('input', undefined, {
+      type: 'text', class: 'exclusion-input', placeholder: 'e.g. *.tmp or **/cache/',
+    });
+    const addBtn = make('button', 'Add', { class: 'btn-secondary exclusion-add-btn', type: 'button' });
+    addRow.appendChild(input);
+    addRow.appendChild(addBtn);
+    modal.body.appendChild(addRow);
+
+    const list = make('ol', undefined, { class: 'exclusion-list' });
+    modal.body.appendChild(list);
+
+    const previewBtn = make('button', 'Preview', {
+      class: 'btn-secondary exclusion-preview-btn', type: 'button',
+    });
+    const previewSummary = make('div', undefined, { class: 'exclusion-preview-summary' });
+    const previewList = make('div', undefined, { class: 'exclusion-preview-list' });
+    modal.body.appendChild(previewBtn);
+    modal.body.appendChild(previewSummary);
+    modal.body.appendChild(previewList);
+
+    const errorEl = make('div', undefined, { class: 'exclusion-error' });
+    modal.body.appendChild(errorEl);
+    const retryBtn = make('button', 'Retry', {
+      class: 'exclusion-retry-btn btn-secondary', type: 'button',
+    });
+    retryBtn.hidden = true;
+    modal.body.appendChild(retryBtn);
+
+    const saveBtn = make('button', 'Save', {
+      class: 'modal-action-btn exclusion-save-btn', type: 'button',
+    });
+    const cancelBtn = make('button', 'Cancel', {
+      class: 'modal-action-btn exclusion-cancel-btn', type: 'button',
+    });
+    modal.actions.appendChild(saveBtn);
+    modal.actions.appendChild(cancelBtn);
+
+    function isDirty() {
+      if (saved === null) return rules.length > 0;
+      if (rules.length !== saved.length) return true;
+      return rules.some(function (rule, i) { return rule !== saved[i]; });
+    }
+
+    function updatePreviewButton() {
+      const noPath = typeof folder.path !== 'string' || folder.path === '';
+      const dirty = isDirty();
+      previewBtn.disabled = loadFailed || saved === null || noPath || dirty;
+      previewBtn.title = noPath ? 'This folder is not linked on this PC.'
+        : loadFailed ? 'The rules could not be loaded.'
+          : saved === null ? 'The rules are still loading.'
+            : dirty ? 'Save or discard your changes first.'
+              : 'List the files these rules would skip';
+    }
+
+    function render() {
+      list.textContent = '';
+      if (rules.length === 0) {
+        list.appendChild(make('li', 'No rules yet. Every file is backed up.',
+          { class: 'exclusion-empty' }));
+      }
+      rules.forEach(function (pattern, index) {
+        const row = make('li', undefined, { class: 'exclusion-rule' });
+        // A code element keeps the spaces of a pattern visible.
+        row.appendChild(make('code', pattern, { class: 'exclusion-pattern' }));
+
+        const buttons = make('div', undefined, { class: 'exclusion-rule-actions' });
+        const up = make('button', '↑', {
+          class: 'exclusion-up', type: 'button', title: 'Move up',
+        });
+        up.disabled = index === 0;
+        up.addEventListener('click', function () { moveRule(index, -1); });
+        const down = make('button', '↓', {
+          class: 'exclusion-down', type: 'button', title: 'Move down',
+        });
+        down.disabled = index === rules.length - 1;
+        down.addEventListener('click', function () { moveRule(index, 1); });
+        const remove = make('button', '✕', {
+          class: 'exclusion-remove', type: 'button', title: 'Remove this rule',
+        });
+        remove.addEventListener('click', function () {
+          rules.splice(index, 1);
+          render();
+        });
+        buttons.appendChild(up);
+        buttons.appendChild(down);
+        buttons.appendChild(remove);
+        row.appendChild(buttons);
+        list.appendChild(row);
+      });
+      saveBtn.disabled = saving || loadFailed || !isDirty();
+      addBtn.disabled = loadFailed;
+      updatePreviewButton();
+    }
+
+    function moveRule(index, delta) {
+      const to = index + delta;
+      if (to < 0 || to >= rules.length) return;
+      const moved = rules[index];
+      rules[index] = rules[to];
+      rules[to] = moved;
+      render();
+    }
+
+    addBtn.addEventListener('click', function () {
+      // The raw value: a pattern may need leading or trailing spaces.
+      const value = input.value;
+      if (value === '') return;
+      rules.push(value);
+      input.value = '';
+      render();
+      input.focus();
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); }
+    });
+
+    previewBtn.addEventListener('click', async function () {
+      previewSummary.textContent = '';
+      previewList.textContent = '';
+      previewBtn.disabled = true;
+      try {
+        const r = await electronAPI.previewExclusions(folder.id);
+        if (!r || !r.ok) {
+          previewSummary.textContent = 'Could not preview the excluded files.';
+          return;
+        }
+        const data = r.data || {};
+        const paths = Array.isArray(data.paths) ? data.paths : [];
+        const count = Number(data.count) || 0;
+        previewSummary.textContent = count + (count === 1 ? ' path' : ' paths')
+          + ' would be skipped'
+          + (data.truncated ? ' (showing the first ' + paths.length + ')' : '');
+        for (const p of paths) {
+          previewList.appendChild(make('div', p, { class: 'exclusion-preview-item' }));
+        }
+      } catch {
+        previewSummary.textContent = 'Could not preview the excluded files.';
+      } finally {
+        updatePreviewButton();
+      }
+    });
+
+    saveBtn.addEventListener('click', async function () {
+      if (saving) return;
+      saving = true;
+      errorEl.textContent = '';
+      render();
+      try {
+        // Rules added before the saved list arrived must not replace it.
+        if (loading) await loading;
+        // A failed load leaves saved null: nothing may be written over it.
+        if (saved === null) return;
+        let resp;
+        try {
+          resp = await window.API.putExclusions(folder.id, rules);
+        } catch {
+          errorEl.textContent = 'Could not save the rules.';
+          return;
+        }
+        if (!resp || !resp.ok) {
+          let data = null;
+          try { data = resp ? await resp.json() : null; } catch { data = null; }
+          errorEl.textContent = data && typeof data.error === 'string'
+            ? data.error : 'Could not save the rules.';
+          return;
+        }
+        modal.close();
+        window.UI.toast('Exclusion rules saved.', 'success');
+      } finally {
+        saving = false;
+        // A closed modal has nothing left to re-enable.
+        if (document.body.contains(modal.overlay)) render();
+      }
+    });
+
+    cancelBtn.addEventListener('click', modal.close);
+
+    async function loadRules() {
+      loadFailed = false;
+      try {
+        const resp = await window.API.getExclusions(folder.id);
+        if (!resp || !resp.ok) throw new Error('load failed');
+        const data = await resp.json();
+        const patterns = data && Array.isArray(data.patterns) ? data.patterns : [];
+        // Rules typed before the saved list arrived follow it in typed order,
+        // but a typed rule the server already holds is not added twice.
+        const typed = rules.filter(function (rule) { return !patterns.includes(rule); });
+        rules = patterns.concat(typed);
+        saved = patterns.slice();
+        errorEl.textContent = '';
+        retryBtn.hidden = true;
+      } catch {
+        loadFailed = true;
+        errorEl.textContent = 'Could not load the rules.';
+        retryBtn.hidden = false;
+      }
+      render();
+    }
+
+    retryBtn.addEventListener('click', function () {
+      if (loading && !loadFailed) return;
+      errorEl.textContent = '';
+      retryBtn.hidden = true;
+      loading = loadRules();
+    });
+
+    render();
+    input.focus();
+
+    loading = loadRules();
   }
 
   // ---- Helpers ------------------------------------------------------------

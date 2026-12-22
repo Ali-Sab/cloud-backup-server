@@ -266,6 +266,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 .btn-secondary,
 .open-folder-btn,
 .rename-folder-btn,
+.exclusions-folder-btn,
 .folder-cancel-btn {
   background: var(--color-surface);
   color: var(--color-text);
@@ -274,6 +275,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 .btn-secondary:hover,
 .open-folder-btn:hover,
 .rename-folder-btn:hover,
+.exclusions-folder-btn:hover,
 .folder-cancel-btn:hover {
   border-color: var(--color-primary);
   color: var(--color-primary);
@@ -1637,6 +1639,96 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   min-width: 80px;
   max-width: 220px;
 }
+
+/* ---- Source exclusion rules ---- */
+#exclusions-modal .modal-card { max-width: min(620px, calc(100vw - 32px)); }
+
+.exclusion-help {
+  margin: 0 0 12px;
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.exclusion-add-row { display: flex; gap: 8px; margin-bottom: 12px; }
+
+.exclusion-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.exclusion-add-btn,
+.exclusion-preview-btn { flex-shrink: 0; }
+.exclusion-preview-btn { margin-bottom: 8px; }
+
+.exclusion-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.exclusion-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.exclusion-pattern {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.exclusion-rule-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.exclusion-rule-actions button {
+  border-radius: 5px;
+  font-size: 0.8rem;
+  line-height: 1;
+  padding: 4px 7px;
+}
+
+.exclusion-empty {
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  font-style: italic;
+  padding: 4px 0;
+}
+
+.exclusion-preview-summary {
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  margin-bottom: 6px;
+}
+.exclusion-preview-summary:empty { display: none; }
+
+.exclusion-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.exclusion-preview-item {
+  color: var(--color-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+}
+
+.exclusion-error { color: var(--color-error); font-size: 0.82rem; }
+.exclusion-error:empty { display: none; }
 
 /* ---- #25 — Danger button in confirmation modal ---- */
 .modal-action-danger {

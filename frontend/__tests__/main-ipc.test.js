@@ -17,6 +17,7 @@ const ALLOWED = [
   ['GET', 'session'], ['GET', 'devices'], ['GET', 'folders'], ['GET', 'history'],
   ['GET', 'folders/1/tree'], ['GET', 'folders/12/files'], ['GET', 'folders/1700000000001/search'],
   ['GET', 'folders/1/file'],
+  ['GET', 'folders/7/exclusions'], ['PUT', 'folders/7/exclusions'], ['DELETE', 'folders/7/exclusions'],
   ['POST', 'folders'],
   ['PATCH', 'folders/10'],
   ['DELETE', 'devices/1'], ['DELETE', 'folders/1'], ['DELETE', 'folders/1/file'],
@@ -33,7 +34,11 @@ describe('isAllowedApiRequest', () => {
 
   test.each(['PUT', 'HEAD', 'OPTIONS', 'get', '', '__proto__', 'constructor', 'toString'])(
     'N1: refuses the method %j on every allowed path', (method) => {
-      for (const [, rest] of ALLOWED) expect(isAllowedApiRequest(method, A + rest)).toBe(false);
+      for (const [, rest] of ALLOWED) {
+        // PUT is allowed on the exclusions route only.
+        if (method === 'PUT' && rest === 'folders/7/exclusions') continue;
+        expect(isAllowedApiRequest(method, A + rest)).toBe(false);
+      }
     });
 
   test.each([
@@ -53,6 +58,10 @@ describe('isAllowedApiRequest', () => {
     ['DELETE', 'folders/1/tree'], ['DELETE', 'folders/1/versions'],
     ['GET', 'folders/'], ['GET', 'folders/1/tree/'], ['GET', 'folders/1/treex'], ['GET', 'xfolders'],
     ['GET', 'folders/1/file/x'], ['GET', 'session/x'],
+    ['POST', 'folders/7/exclusions'], ['PATCH', 'folders/7/exclusions'],
+    ['GET', 'folders/7/exclusions/'], ['GET', 'folders/7/exclusions/x'],
+    ['PUT', 'folders/7/exclusions/x'], ['DELETE', 'folders/7/exclusions/x'],
+    ['PUT', 'folders/7/exclusionsx'], ['DELETE', 'folders/7/exclusions/1'],
     ['GET', 'account/data'], ['POST', 'account/data'], ['PATCH', 'account/data'], ['PUT', 'account/data'],
     ['DELETE', 'import'], ['PATCH', 'import'], ['GET', 'import/x'], ['POST', 'import/x'],
   ])('N1: refuses %s %s', (method, rest) => {
@@ -72,6 +81,8 @@ describe('isAllowedApiRequest', () => {
     ['GET', A + 'bin/../folders'],
     ['GET', A + 'bin/%2e%2e/folders'],
     ['GET', A + 'bin/%2E%2E/session'],
+    ['GET', A + 'folders/7/exclusions/%2e%2e/tree'],
+    ['PUT', A + 'folders/7/exclusions/%2e%2e'],
     ['DELETE', A + 'bin/.%2e/folders/1'],
     ['GET', A + './folders'],
     ['GET', A + '%2e/folders'],
@@ -147,6 +158,7 @@ function makeDeps() {
     restore: jest.fn(async () => ({ status: 'restored', preserved: false })),
     localStatus: jest.fn(async () => ({ rootOk: true, complete: true, statuses: {}, cloudOnly: [] })),
     readServerPreview: jest.fn(async () => ({ buffer: new ArrayBuffer(2) })),
+    previewExclusions: jest.fn(async () => ({ count: 0, paths: [], truncated: false })),
   };
   const transport = {
     json: jest.fn(async () => ({ status: 200, body: { ok: 1 }, retryAfterMs: 5000 })),
@@ -535,6 +547,7 @@ describe('createHandlers', () => {
     ['getAppState', [], 'appState', 'getState', []],
     ['cancelSignIn', [], 'appState', 'cancelSignIn', []],
     ['linkFolder', [7, '/picked'], 'appState', 'linkFolder', [7, '/picked']],
+    ['exclusionsPreview', [7], 'engine', 'previewExclusions', [7]],
     ['readDirectory', [7], 'localFiles', 'readDirectory', [7]],
     ['openFile', [7, 'a.txt'], 'localFiles', 'openFile', [7, 'a.txt']],
     ['readFilePreview', [7, 'a.txt'], 'localFiles', 'readPreview', [7, 'a.txt']],

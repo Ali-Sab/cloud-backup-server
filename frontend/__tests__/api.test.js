@@ -44,6 +44,11 @@ const ROWS = [
   ['getFile', [7, AWKWARD], get('/folders/7/file?path=' + ENC)],
   ['deleteFile', [7, AWKWARD], del('/folders/7/file?path=' + ENC)],
   ['deleteVersion', [7, 12], del('/folders/7/versions/12')],
+  ['getExclusions', [7], get('/folders/7/exclusions')],
+  ['putExclusions', [7, ['a', 'b']], {
+    method: 'PUT', path: API_ + '/folders/7/exclusions', body: { patterns: ['a', 'b'] },
+  }],
+  ['deleteExclusions', [7], del('/folders/7/exclusions')],
   ['getBackupHistory', [], get('/history')],
   ['getBackupHistory', [{}], get('/history')],
   ['getBackupHistory', [{ folderId: 7 }], get('/history?folder_id=7')],
@@ -86,6 +91,8 @@ describe('API', () => {
     ['getFile', ['7/x', 'p'], '/folders/7%2Fx/file?path=p'],
     ['deleteFile', ['7/x', 'p'], '/folders/7%2Fx/file?path=p'],
     ['deleteVersion', ['7/x', '1/y'], '/folders/7%2Fx/versions/1%2Fy'],
+    ['getExclusions', ['7/x'], '/folders/7%2Fx/exclusions'],
+    ['deleteExclusions', ['7/x'], '/folders/7%2Fx/exclusions'],
     ['getBackupHistory', [{ folderId: '7&a', beforeId: undefined }], '/history?folder_id=7%26a'],
   ])('C3: %s encodes its ID segments', async (name, args, suffix) => {
     await API[name](...args);

@@ -101,6 +101,28 @@
         + '/versions/' + encodeURIComponent(versionId), { method: 'DELETE' });
     },
 
+    // ---- Exclusions ----
+
+    /** GET  /backup/api/folders/{id}/exclusions */
+    getExclusions(id) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id) + '/exclusions');
+    },
+
+    /** PUT  /backup/api/folders/{id}/exclusions with body {patterns} */
+    putExclusions(id, patterns) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id) + '/exclusions', {
+        method: 'PUT',
+        body: { patterns },
+      });
+    },
+
+    /** DELETE /backup/api/folders/{id}/exclusions */
+    deleteExclusions(id) {
+      return APIClient.request(BASE + '/folders/' + encodeURIComponent(id) + '/exclusions', {
+        method: 'DELETE',
+      });
+    },
+
     // ---- History ----
 
     /** Query keys are added only when the option is set. */

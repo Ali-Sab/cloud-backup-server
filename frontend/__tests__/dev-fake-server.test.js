@@ -251,6 +251,59 @@ describe('folder check and file dates', () => {
   });
 });
 
+describe('source exclusions', () => {
+  function putPatterns(patterns) {
+    return fetch(url('folders/' + folder.id + '/exclusions'), {
+      method: 'PUT',
+      headers: { authorization: 'Bearer ' + TOKEN },
+      body: JSON.stringify({ patterns }),
+    });
+  }
+
+  async function setPatterns(patterns) {
+    expect((await putPatterns(patterns)).status).toBe(200);
+  }
+
+  test('the server pattern checks give their fixed messages', async () => {
+    // A "[" is a literal character to the matcher, so the server accepts it.
+    expect((await putPatterns(['['])).status).toBe(200);
+    for (const [pattern, message] of [
+      ['a//b', 'pattern has an empty segment'],
+      ['!', 'pattern is required'],
+      ['a\nb', 'pattern contains a forbidden character'],
+    ]) {
+      const res = await putPatterns([pattern]);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe(message);
+    }
+  });
+
+  function get(route, filePath, headers = {}) {
+    return fetch(url('folders/' + folder.id + '/' + route + '?path=' + encodeURIComponent(filePath)), {
+      headers: { authorization: 'Bearer ' + TOKEN, ...headers },
+    });
+  }
+
+  test('an excluded path is refused on content and preview', async () => {
+    fake.addVersion(folder.id, 'old/session.lock', 'held');
+    fake.addVersion(folder.id, 'old/level.dat', 'level');
+    await setPatterns(['session.lock']);
+
+    expect((await get('file/content', 'old/session.lock')).status).toBe(403);
+    expect((await get('file/preview', 'old/session.lock')).status).toBe(403);
+    expect((await get('file/content', 'old/level.dat')).status).toBe(200);
+  });
+
+  test('an absent case header is insensitive, as the server documents', async () => {
+    fake.addVersion(folder.id, 'old/session.lock', 'held');
+    await setPatterns(['session.lock']);
+
+    // The stored name has another case, so only the match, not the lookup, can answer 403.
+    expect((await get('file/content', 'OLD/SESSION.LOCK')).status).toBe(403);
+    expect((await get('file/content', 'OLD/SESSION.LOCK', { 'x-exclusion-case': 'sensitive' })).status).toBe(404);
+  });
+});
+
 describe('devices and tokens', () => {
   test('GET devices lists both devices with one current and no token leak', async () => {
     const res = await fetch(url('devices'), { headers: { authorization: 'Bearer ' + TOKEN } });

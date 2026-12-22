@@ -426,5 +426,41 @@
     "path": "x/y/z",
     "isDir": false,
     "excluded": true
+  },
+  {
+    "patterns": [
+      "A"
+    ],
+    "caseInsensitive": true,
+    "path": "a",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "İ"
+    ],
+    "caseInsensitive": true,
+    "path": "i",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "ΟΣ"
+    ],
+    "caseInsensitive": true,
+    "path": "ος",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "Σ"
+    ],
+    "caseInsensitive": true,
+    "path": "Σ",
+    "isDir": false,
+    "excluded": true
   }
 ]

@@ -32,27 +32,58 @@ async function statEntry(absPath, { fs = require('fs') } = {}) {
   };
 }
 
-async function listNames(fs, absDir) {
-  const names = [];
-  const dir = await fs.promises.opendir(absDir);
-  for await (const dirent of dir) names.push(dirent.name);
-  return names;
+// The is*() methods that identify a non-directory dirent.
+const DIRENT_KINDS = ['isFile', 'isSymbolicLink', 'isBlockDevice', 'isCharacterDevice', 'isFIFO', 'isSocket'];
+
+/**
+ * On a filesystem that reports DT_UNKNOWN, every is*() is false, so "not a directory"
+ * may only mean "unknown". A minimal dirent that has no is*() beyond isDirectory()
+ * cannot report an unknown type, so it counts as known.
+ * @param {object} dirent @param {boolean} isDir @returns {boolean}
+ */
+function direntTypeKnown(dirent, isDir) {
+  if (isDir) return true;
+  let hasKindCheck = false;
+  for (const check of DIRENT_KINDS) {
+    if (typeof dirent[check] !== 'function') continue;
+    hasKindCheck = true;
+    if (dirent[check]()) return true;
+  }
+  return !hasKindCheck;
 }
+
+async function listEntries(fs, absDir) {
+  const items = [];
+  const dir = await fs.promises.opendir(absDir);
+  for await (const dirent of dir) {
+    const isDir = dirent.isDirectory();
+    items.push({ name: dirent.name, isDir, typeKnown: direntTypeKnown(dirent, isDir) });
+  }
+  return items;
+}
+
+// The number of excluded paths kept for the result preview.
+const MAX_EXCLUDED_PREVIEW = 500;
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
 /**
  * Every entry carries a kind: a file has its stat fields, a directory has only its path.
  * A directory is still queued for descent, so its children are listed too.
+ * excludedCount and excludedPaths are skipped items, not files: an excluded subtree counts
+ * once, so a pruned or descended excluded directory counts one and nothing under it counts
+ * again. excludedPaths is capped at MAX_EXCLUDED_PREVIEW.
  * @returns {Promise<{rootOk:boolean, complete:boolean,
  *   entries:({path:string,kind:'file',size:number,mtimeMs:number,ino:string|null}
  *     |{path:string,kind:'dir'})[],
  *   errors:{path:string,code:string}[],
- *   skipped:{path:string,reason:'symlink'|'unsupported_name'|'special'}[]}>}
+ *   skipped:{path:string,reason:'symlink'|'unsupported_name'|'special'}[],
+ *   excludedCount:number, excludedPaths:string[]}>}
  */
-async function scanFolder(rootPath, { fs = require('fs') } = {}) {
+async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, collectExcluded = false } = {}) {
   const badRoot = (code) => ({
     rootOk: false, complete: false, entries: [], errors: [{ path: '', code }], skipped: [],
+    excludedCount: 0, excludedPaths: [],
   });
 
   try {
@@ -65,13 +96,15 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
   const entries = [];
   const errors = [];
   const skipped = [];
-  const queue = [{ abs: rootPath, rel: '' }];
+  const excludedPaths = [];
+  let excludedCount = 0;
+  const queue = [{ abs: rootPath, rel: '', underExcluded: false }];
 
   while (queue.length > 0) {
     const dir = queue.shift();
-    let names;
+    let items;
     try {
-      names = await listNames(fs, dir.abs);
+      items = await listEntries(fs, dir.abs);
     } catch (err) {
       // A failure on the root means no list at all. Below the root, only that folder is missing.
       if (dir.rel === '') return badRoot(codeOf(err));
@@ -79,7 +112,7 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
       continue;
     }
 
-    for (const name of names) {
+    for (const { name, isDir, typeKnown } of items) {
       const rel = dir.rel === '' ? name : `${dir.rel}/${name}`;
 
       // Checked before lstat: a name with an unpaired surrogate may not reach the file system.
@@ -90,6 +123,29 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
       if (isIgnoredName(name)) continue;
 
       const absChild = path.join(dir.abs, name);
+      if (exclusions && exclusions.match(rel, isDir)) {
+        // An excluded subtree counts once: a descendant of a counted one does not count again.
+        if (!dir.underExcluded) {
+          excludedCount++;
+          if (collectExcluded && excludedPaths.length < MAX_EXCLUDED_PREVIEW) excludedPaths.push(rel);
+        }
+        // Nothing can re-include a child when no "!" rule exists, so an excluded dir is pruned.
+        if (exclusions.hasNegation) {
+          let descend = isDir;
+          if (!typeKnown) {
+            // DT_UNKNOWN: a real directory looks like a file, and it must still be descended
+            // or a re-included file under it would silently be lost from the backup.
+            try {
+              descend = (await statEntry(absChild, { fs })).kind === 'dir';
+            } catch (err) {
+              errors.push({ path: rel, code: codeOf(err) });
+              descend = false;
+            }
+          }
+          if (descend) queue.push({ abs: absChild, rel, underExcluded: true });
+        }
+        continue;
+      }
       let st;
       try {
         st = await statEntry(absChild, { fs });
@@ -114,7 +170,7 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
       }
       if (st.kind === 'dir') {
         entries.push({ path: rel, kind: 'dir' });
-        queue.push({ abs: absChild, rel });
+        queue.push({ abs: absChild, rel, underExcluded: dir.underExcluded });
       } else {
         entries.push({ path: rel, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino });
       }
@@ -139,7 +195,10 @@ async function scanFolder(rootPath, { fs = require('fs') } = {}) {
   kept.sort(byPath);
   errors.sort(byPath);
   skipped.sort(byPath);
-  return { rootOk: true, complete: errors.length === 0, entries: kept, errors, skipped };
+  return {
+    rootOk: true, complete: errors.length === 0, entries: kept, errors, skipped,
+    excludedCount, excludedPaths,
+  };
 }
 
 /**

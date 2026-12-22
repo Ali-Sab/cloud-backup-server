@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { scanFolder, hashFile, statEntry } = require('../src/main/scanner');
+const { compileExclusions } = require('../src/main/exclusions');
 const {
   makeTmp, cleanupTmp, write, sha256, fsWith, fsError, isRoot, onWindows,
 } = require('./helpers/tmp');
@@ -39,6 +40,21 @@ function memoryFs(root, tree, { failOpendir = {}, failLstat = {} } = {}) {
     const found = (tree[parent] || []).find(([name]) => name === r.slice(cut + 1));
     return found && found[1];
   };
+  // 'unknown-dir' is a real directory whose dirent reports no type at all (DT_UNKNOWN).
+  const onDisk = (kind) => (kind === 'unknown-dir' ? 'dir' : kind);
+  const direntFor = (name, kind) => {
+    if (kind !== 'unknown-dir') return { name, isDirectory: () => kind === 'dir' };
+    return {
+      name,
+      isDirectory: () => false,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      isBlockDevice: () => false,
+      isCharacterDevice: () => false,
+      isFIFO: () => false,
+      isSocket: () => false,
+    };
+  };
   const promises = {
     stat: async () => stats('dir'),
     lstat: async (p) => {
@@ -47,13 +63,13 @@ function memoryFs(root, tree, { failOpendir = {}, failLstat = {} } = {}) {
       if (failLstat[r]) throw fsError(failLstat[r]);
       const kind = kindOf(r);
       if (!kind) throw fsError('ENOENT');
-      return stats(kind);
+      return stats(onDisk(kind));
     },
     opendir: async (p) => {
       const r = rel(p);
       opendirCalls.push(r);
       if (failOpendir[r]) throw fsError(failOpendir[r]);
-      const items = (tree[r] || []).map(([name]) => ({ name }));
+      const items = (tree[r] || []).map(([name, kind]) => direntFor(name, kind));
       let i = 0;
       return {
         read: async () => (i < items.length ? items[i++] : null),
@@ -180,6 +196,7 @@ describe('scanFolder', () => {
   function expectBadRoot(result, code) {
     expect(result).toEqual({
       rootOk: false, complete: false, entries: [], errors: [{ path: '', code }], skipped: [],
+      excludedCount: 0, excludedPaths: [],
     });
   }
 
@@ -334,6 +351,117 @@ describe('scanFolder', () => {
     mem.fs.promises.lstat = async () => stats('file', { ino: 0n });
     const second = await scanFolder('/r', { fs: mem.fs });
     expect(second.entries[0].ino).toBeNull();
+  });
+});
+
+describe('scanFolder with exclusions', () => {
+  test('an excluded file has no entry and no lstat call', async () => {
+    const mem = memoryFs('/r', { '': [['skip.tmp', 'file'], ['keep.txt', 'file']] });
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions: compileExclusions(['*.tmp']) });
+    expect(paths(result.entries)).toEqual(['keep.txt']);
+    expect(mem.lstatCalls).toEqual(['keep.txt']);
+    expect(result.excludedCount).toBe(1);
+    expect(result.excludedPaths).toEqual([]);
+  });
+
+  test('an excluded dir without a ! rule is not descended and has no entry', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'dir'], ['a.txt', 'file']],
+      build: [['x.txt', 'file']],
+    });
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions: compileExclusions(['build/']) });
+    expect(paths(result.entries)).toEqual(['a.txt']);
+    expect(mem.opendirCalls).toEqual(['']);
+    expect(result.excludedCount).toBe(1);
+  });
+
+  test('a ! rule lets the scanner descend an excluded dir and re-include a child', async () => {
+    const mem = memoryFs('/r', {
+      '': [['build', 'dir']],
+      build: [['keep.txt', 'file'], ['drop.txt', 'file']],
+    });
+    const exclusions = compileExclusions(['build/', '!build/keep.txt']);
+    const result = await scanFolder('/r', { fs: mem.fs, exclusions });
+    expect(mem.opendirCalls).toEqual(['', 'build']);
+    expect(paths(result.entries)).toEqual(['build/keep.txt']);
+    expect(mem.lstatCalls).toEqual(['build/keep.txt']);
+    expect(result.excludedCount).toBe(1); // one skipped subtree, not one per descendant
+  });
+
+  test('a ! rule descends an excluded dir but the count stays one per subtree', async () => {
+    const tree = {
+      '': [['build', 'dir']],
+      build: [['drop.txt', 'file'], ['keep.txt', 'file']],
+    };
+    const prunedMem = memoryFs('/r', tree);
+    const pruned = await scanFolder('/r', {
+      fs: prunedMem.fs, exclusions: compileExclusions(['build/']),
+    });
+    const descendedMem = memoryFs('/r', tree);
+    const descended = await scanFolder('/r', {
+      fs: descendedMem.fs, exclusions: compileExclusions(['build/', '!build/keep.txt']),
+    });
+    expect(prunedMem.opendirCalls).toEqual(['']);
+    expect(descendedMem.opendirCalls).toEqual(['', 'build']);
+    expect(paths(descended.entries)).toEqual(['build/keep.txt']);
+    expect(pruned.excludedCount).toBe(1);
+    expect(descended.excludedCount).toBe(1);
+  });
+
+  test('an unknown-type dir is descended for a ! rule and pruned without one', async () => {
+    const tree = {
+      '': [['build', 'unknown-dir']],
+      build: [['drop.txt', 'file'], ['keep.txt', 'file']],
+    };
+    const prunedMem = memoryFs('/r', tree);
+    const pruned = await scanFolder('/r', {
+      fs: prunedMem.fs, exclusions: compileExclusions(['build']),
+    });
+    expect(prunedMem.opendirCalls).toEqual(['']);
+    expect(pruned.excludedCount).toBe(1);
+
+    const descendedMem = memoryFs('/r', tree);
+    const descended = await scanFolder('/r', {
+      fs: descendedMem.fs, exclusions: compileExclusions(['build', '!build/keep.txt']),
+    });
+    expect(descendedMem.opendirCalls).toEqual(['', 'build']);
+    expect(paths(descended.entries)).toEqual(['build/keep.txt']);
+    expect(descended.excludedCount).toBe(1);
+  });
+
+  test('collectExcluded caps the path preview at 500', async () => {
+    const files = [];
+    for (let i = 0; i < 501; i += 1) files.push([`f${String(i).padStart(3, '0')}.tmp`, 'file']);
+    const mem = memoryFs('/r', { '': files });
+    const result = await scanFolder('/r', {
+      fs: mem.fs, exclusions: compileExclusions(['*.tmp']), collectExcluded: true,
+    });
+    expect(result.entries).toEqual([]);
+    expect(result.excludedCount).toBe(501);
+    expect(result.excludedPaths).toHaveLength(500);
+    expect(result.excludedPaths[0]).toBe('f000.tmp');
+    expect(result.excludedPaths[499]).toBe('f499.tmp');
+  });
+
+  test('no exclusions gives the same result as before, with empty exclusion fields', async () => {
+    const mem = memoryFs('/r', {
+      '': [['a.txt', 'file'], ['sub', 'dir']],
+      sub: [['b.txt', 'file']],
+    });
+    const result = await scanFolder('/r', { fs: mem.fs });
+    expect(result).toEqual({
+      rootOk: true,
+      complete: true,
+      entries: [
+        { path: 'a.txt', kind: 'file', size: 1, mtimeMs: 1600000000000, ino: '42' },
+        { path: 'sub', kind: 'dir' },
+        { path: 'sub/b.txt', kind: 'file', size: 1, mtimeMs: 1600000000000, ino: '42' },
+      ],
+      errors: [],
+      skipped: [],
+      excludedCount: 0,
+      excludedPaths: [],
+    });
   });
 });
 

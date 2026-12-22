@@ -91,7 +91,7 @@ func Compile(patterns []string, caseInsensitive bool) *Matcher {
 	for _, raw := range patterns {
 		p := Normalize(raw)
 		if caseInsensitive {
-			p = strings.ToLower(p)
+			p = asciiLower(p)
 		}
 		r := rule{}
 		if strings.HasPrefix(p, "!") {
@@ -126,7 +126,7 @@ func (m *Matcher) Match(relPath string, isDir bool) bool {
 		return false
 	}
 	if m.caseInsensitive {
-		relPath = strings.ToLower(relPath)
+		relPath = asciiLower(relPath)
 	}
 	parts := strings.Split(relPath, "/")
 	excluded := false
@@ -227,6 +227,18 @@ func (m *Matcher) Count() int {
 // Normalize replaces every backslash with a forward slash.
 func Normalize(pattern string) string {
 	return strings.ReplaceAll(pattern, `\`, "/")
+}
+
+// asciiLower folds only A-Z, the same fold as the JS matcher; non-ASCII compares
+// exactly on both sides.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // ValidatePattern returns "" when pattern is valid, else one of the fixed messages.

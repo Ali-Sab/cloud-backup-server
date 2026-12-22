@@ -23,8 +23,8 @@ type fixtureCase struct {
 // loadCases reads the shared fixture from backend/testdata, two levels above this package
 // (backend/internal/exclude). runtime.Caller finds the source file, so the test also runs from
 // any working directory. The fixture stays under backend/ because make test-backend-pi mounts
-// only backend/ into the container; a symlink at the repo root keeps testdata/exclusions-cases.json
-// readable for the Jest suite.
+// only backend/ into the container. Jest reads backend/testdata directly, since a Windows
+// checkout may not materialize a symlink at the repo root.
 func loadCases(t *testing.T) []fixtureCase {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)

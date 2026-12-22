@@ -891,7 +891,7 @@ describe('skipped files', () => {
     const summary = await h.engine.backupFolder(ID);
 
     expect(h.hashedPaths()).toEqual(['b.txt']);
-    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.of('files')).toHaveLength(2); // the first list and the held re-read
     expect(h.server.sentEntries().map((e) => e.path).sort()).toEqual(['a.txt', 'b.txt']);
     expect(heldFor(h, 'a.txt')).toEqual({
       path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
@@ -933,7 +933,7 @@ describe('skipped files', () => {
 
     const summary = await h.engine.backupFolder(ID);
 
-    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.of('files')).toHaveLength(2); // the first list and the held re-read
     expect(h.server.sentEntries()).toEqual([{
       path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
     }]);
@@ -954,7 +954,7 @@ describe('skipped files', () => {
 
     const summary = await h.engine.backupFolder(ID);
 
-    expect(h.server.of('files')).toHaveLength(1);
+    expect(h.server.of('files')).toHaveLength(2); // the first list and the held re-read
     expect(h.server.of('entries').at(-1).body.entries).toEqual([{
       path: 'a.txt', sha256: current.sha256, size: current.size, mtime_ms: current.mtime_ms,
     }]);
@@ -976,7 +976,7 @@ describe('skipped files', () => {
 
     const summary = await h.engine.backupFolder(ID);
 
-    expect(h.server.of('files')).toHaveLength(2);
+    expect(h.server.of('files')).toHaveLength(4); // two runs, each with a held re-read
     expect(h.server.of('entries').at(-1).body.entries).toEqual([{
       path: 'a.txt', sha256: v2.sha256, size: v2.size, mtime_ms: v2.mtime_ms,
     }]);
@@ -1096,6 +1096,41 @@ describe('skipped files', () => {
     expect(heldFor(h, 'only.txt')).toEqual({
       path: 'only.txt', sha256: serverOnly.sha256, size: serverOnly.size, mtime_ms: serverOnly.mtime_ms,
     });
+  });
+
+  test('E-skip-15: a skipped server row changed meanwhile is sent with the new sha, size and mtime', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    h.server.addVersion('a.txt', 'old');
+    skip(h, ['a.txt']);
+    let fresh;
+    h.server.on('files', (call, next) => {
+      const res = next();
+      if (call.n === 1) fresh = h.server.addVersion('a.txt', 'new content', { mtime_ms: 1700000000000 });
+      return res;
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(heldFor(h, 'a.txt')).toEqual({
+      path: 'a.txt', sha256: fresh.sha256, size: fresh.size, mtime_ms: fresh.mtime_ms,
+    });
+    expect(summary).toMatchObject({ state: 'done' });
+  });
+
+  test('E-skip-16: a skipped server row binned meanwhile gets no entry', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    h.server.addVersion('a.txt', 'old');
+    skip(h, ['a.txt']);
+    h.server.on('files', (call, next) => {
+      const res = next();
+      if (call.n === 1) h.server.files.delete('a.txt');
+      return res;
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(heldFor(h, 'a.txt')).toBeUndefined();
+    expect(summary).toMatchObject({ state: 'done' });
   });
 
   test('E-skip-11: single-file actions still work on a skipped path', async () => {
@@ -1272,10 +1307,11 @@ describe('source exclusions', () => {
   });
 
   test.each([
-    ['darwin', 'sensitive'],
-    ['win32', 'insensitive'],
-  ])('a preview download on %s sends X-Exclusion-Case: %s', async (platform, mode) => {
-    const h = makeHarness({ platform });
+    ['darwin', 'sensitive', { realpath: async () => { throw fsError('ENOENT'); } }],
+    ['darwin', 'insensitive', { realpath: async (p) => String(p).toLowerCase() }],
+    ['win32', 'insensitive', {}],
+  ])('a preview download on %s sends X-Exclusion-Case: %s', async (platform, mode, overrides) => {
+    const h = makeHarness({ platform, fs: fsWith(overrides) });
     const v = h.server.addVersion('a.txt', 'data');
     const dest = path.join(h.outside, 'clip');
 
@@ -1298,6 +1334,146 @@ describe('source exclusions', () => {
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'done', complete: true });
 
     expect(h.indexKeys()).toEqual(['keep.txt', 'session.lock']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The volume's case mode, probed once per root.
+// ---------------------------------------------------------------------------
+
+describe('volume case', () => {
+  const rules = (h, patterns) => h.server.setExclusions(ID, patterns);
+  // A realpath that folds case, as on a macOS volume.
+  const folding = () => {
+    const realpath = jest.fn(async (p) => String(p).toLowerCase());
+    return { realpath, fs: fsWith({ realpath }) };
+  };
+
+  test('the volume is probed once per root and cached', async () => {
+    const { realpath, fs } = folding();
+    const h = makeHarness({ platform: 'darwin', fs });
+
+    await expect(h.engine.exclusionCase(ID)).resolves.toBe('insensitive');
+    await expect(h.engine.exclusionCase(ID)).resolves.toBe('insensitive');
+    expect(realpath).toHaveBeenCalledTimes(2);
+  });
+
+  test('a failed probe is not cached, so the next call probes again', async () => {
+    let calls = 0;
+    const realpath = jest.fn(async (p) => {
+      calls += 1;
+      if (calls === 1) throw fsError('EIO');
+      return String(p).toLowerCase();
+    });
+    const h = makeHarness({ platform: 'darwin', fs: fsWith({ realpath }) });
+
+    await expect(h.engine.exclusionCase(ID)).resolves.toBe('sensitive');
+    await expect(h.engine.exclusionCase(ID)).resolves.toBe('insensitive');
+    expect(realpath).toHaveBeenCalledTimes(3);
+  });
+
+  test('the matcher uses the probed case mode', async () => {
+    const { fs } = folding();
+    const h = harnessWith({ 'a.tmp': 'x' }, { platform: 'darwin', fs });
+    rules(h, ['*.TMP']);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'done', excluded: 1 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Held rows are re-read after the first list and before they are sent.
+// ---------------------------------------------------------------------------
+
+describe('held rows are re-read before they are sent', () => {
+  const rules = (h, patterns) => h.server.setExclusions(ID, patterns);
+  const heldFor = (h, rel) => h.server.sentEntries().find((e) => e.path === rel);
+  // Runs fn after the first response of a route is built, so the row is already in it.
+  const afterFirst = (h, route, fn) => h.server.on(route, (call, next) => {
+    const res = next();
+    if (call.n === 1) fn();
+    return res;
+  });
+
+  test('a held file whose server row changed is sent with the new sha, size and mtime', async () => {
+    const h = makeHarness();
+    h.server.addVersion('saves/w/session.lock', 'old');
+    rules(h, ['session.lock']);
+    let fresh;
+    afterFirst(h, 'files', () => {
+      fresh = h.server.addVersion('saves/w/session.lock', 'new content', { mtime_ms: 1700000000000 });
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(heldFor(h, 'saves/w/session.lock')).toEqual({
+      path: 'saves/w/session.lock', sha256: fresh.sha256, size: fresh.size, mtime_ms: fresh.mtime_ms,
+    });
+    expect(h.server.of('files')).toHaveLength(2);
+    expect(summary).toMatchObject({ state: 'done' });
+  });
+
+  test('a held file binned after the first list is not sent', async () => {
+    const h = makeHarness();
+    h.server.addVersion('saves/w/session.lock', 'old');
+    rules(h, ['session.lock']);
+    afterFirst(h, 'files', () => h.server.files.delete('saves/w/session.lock'));
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(heldFor(h, 'saves/w/session.lock')).toBeUndefined();
+    expect(summary).toMatchObject({ state: 'done' });
+  });
+
+  test('a held dir row deleted after the first list is not sent', async () => {
+    const h = makeHarness();
+    h.server.addDir('saves/old');
+    rules(h, ['saves/old']);
+    afterFirst(h, 'dirs', () => {
+      h.server.dirs = h.server.dirs.filter((d) => d.path !== 'saves/old');
+    });
+
+    await h.engine.backupFolder(ID);
+
+    expect(h.server.sentEntries()).not.toContainEqual({ path: 'saves/old', kind: 'dir' });
+  });
+
+  test('a held dir only marked missing is still sent', async () => {
+    const h = makeHarness();
+    h.server.addDir('saves/old');
+    rules(h, ['saves/old']);
+    afterFirst(h, 'dirs', () => { h.server.dirs[0].missing_since = 123; });
+
+    await h.engine.backupFolder(ID);
+
+    expect(h.server.sentEntries()).toContainEqual({ path: 'saves/old', kind: 'dir' });
+  });
+
+  test('getExclusions waits for the folder queue behind a running backup', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    rules(h, ['*.log']);
+    const gate = deferred();
+    h.server.on('entries', async (call, next) => {
+      await gate.promise;
+      return next();
+    });
+
+    const run = h.engine.backupFolder(ID);
+    await waitFor(() => h.server.of('entries').length === 1);
+    expect(h.server.of('exclusions')).toHaveLength(1);
+
+    const queued = h.engine.getExclusions(ID);
+    await delay(10);
+    expect(h.server.of('exclusions')).toHaveLength(1);
+
+    gate.resolve();
+    await run;
+    await queued;
+    expect(h.server.of('exclusions')).toHaveLength(2);
+    const routes = h.server.routes();
+    expect(routes.lastIndexOf('exclusions')).toBeGreaterThan(routes.lastIndexOf('finish'));
   });
 });
 

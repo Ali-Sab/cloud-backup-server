@@ -174,7 +174,7 @@ async function backupLocal(engine, link, relPath, h) {
 
 async function backupFileUnlocked(engine, id, relPath, link) {
   if (!isUploadablePath(relPath)) throw new EngineError('unsupported_path');
-  const exclusions = await engine.getExclusions(id);
+  const exclusions = await engine._getExclusionsUnlocked(id);
   if (exclusions.match(relPath, false)) throw new EngineError('excluded');
   const h = await engine._hashLocal(await engine._confineOrThrow(link.root, relPath));
   const index = engine._indexFor(id, link);

@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('path');
 const { EngineError } = require('./errors');
 const { codeOf } = require('./error-code');
 
@@ -94,9 +95,38 @@ function indexEntry(stat, sha256) {
   return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino, sha256 };
 }
 
+/**
+ * True when the volume holding root folds case: flipping the case of root's last
+ * component still resolves to the same real path. A name with no letters, or a flipped
+ * name that does not exist, falls back to sensitive. When root itself cannot be
+ * resolved, it rejects, so the caller can retry instead of caching "sensitive".
+ */
+async function caseInsensitiveRoot(root, { fs = require('fs') } = {}) {
+  const abs = path.resolve(root);
+  const parts = abs.split(path.sep);
+  for (let i = parts.length - 1; i >= 1; i -= 1) {
+    const base = parts[i];
+    const flipped = [...base]
+      .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join('');
+    if (flipped === base) continue;
+    const other = [...parts.slice(0, i), flipped, ...parts.slice(i + 1)].join(path.sep) || path.sep;
+    // An unresolvable root is not an answer: the volume may be absent right now.
+    const a = await fs.promises.realpath(abs);
+    let b;
+    try {
+      b = await fs.promises.realpath(other);
+    } catch { /* this component has no counterpart: try the parent */
+      continue;
+    }
+    return a === b;
+  }
+  return false;
+}
+
 module.exports = {
   BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
   MAX_CONSECUTIVE_UPLOAD_FAILURES, DEFAULT_PREVIEW_BYTES, SHA256_HEX, RUN_STATES,
   isSafeId, toId, bodyError, isTemporary, isAuthDown, isSessionFailure, isVersionShape, isUploadShape,
   checkDetails, pickTarget, codeOf, isRunState, hashError, uploadHeaders, indexEntry,
+  caseInsensitiveRoot,
 };

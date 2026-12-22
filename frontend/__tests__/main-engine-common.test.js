@@ -6,7 +6,7 @@ const common = require('../src/main/engine-common');
 const engine = require('../src/main/engine');
 const { EngineError } = require('../src/main/errors');
 const { reply, authDown, busy, bodyTimeout, unauthorized, inBinFolder, notFound } = require('./helpers/fake-server');
-const { sha256, fsError } = require('./helpers/tmp');
+const { sha256, fsWith, fsError } = require('./helpers/tmp');
 
 const SHA = sha256('x');
 const version = (extra = {}) => ({ id: 3, version: 1, size: 0, sha256: SHA, ...extra });
@@ -136,6 +136,32 @@ describe('errors and headers', () => {
   });
 });
 
+describe('caseInsensitiveRoot', () => {
+  test('a folding volume is insensitive', async () => {
+    const realpath = jest.fn(async (p) => String(p).toLowerCase());
+    await expect(common.caseInsensitiveRoot('/r/root', { fs: fsWith({ realpath }) })).resolves.toBe(true);
+  });
+
+  test('a flipped name that does not exist means sensitive', async () => {
+    const realpath = jest.fn(async (p) => {
+      if (String(p).endsWith('ROOT')) throw fsError('ENOENT');
+      return String(p);
+    });
+    await expect(common.caseInsensitiveRoot('/r/root', { fs: fsWith({ realpath }) })).resolves.toBe(false);
+  });
+
+  test('both names that exist as different paths mean sensitive', async () => {
+    const realpath = jest.fn(async (p) => String(p));
+    await expect(common.caseInsensitiveRoot('/r/root', { fs: fsWith({ realpath }) })).resolves.toBe(false);
+  });
+
+  test('a last component with no letters probes the parent', async () => {
+    const realpath = jest.fn(async (p) => String(p).toLowerCase());
+    await expect(common.caseInsensitiveRoot('/data/123', { fs: fsWith({ realpath }) })).resolves.toBe(true);
+    expect(realpath).toHaveBeenCalledWith('/DATA/123');
+  });
+});
+
 describe('constants', () => {
   const NUMBERS = ['BATCH_SIZE', 'UPLOAD_CONCURRENCY', 'MAX_ATTEMPTS', 'DEFAULT_RETRY_MS', 'MAX_RETRY_MS',
     'MAX_CONSECUTIVE_UPLOAD_FAILURES', 'DEFAULT_PREVIEW_BYTES'];
@@ -148,6 +174,7 @@ describe('constants', () => {
   test('the module exports the agreed names', () => {
     expect(Object.keys(common).sort()).toEqual([...NUMBERS, 'SHA256_HEX', 'RUN_STATES', 'isSafeId', 'toId',
       'bodyError', 'isTemporary', 'isAuthDown', 'isSessionFailure', 'isVersionShape', 'isUploadShape',
-      'checkDetails', 'pickTarget', 'codeOf', 'isRunState', 'hashError', 'uploadHeaders', 'indexEntry'].sort());
+      'checkDetails', 'pickTarget', 'codeOf', 'isRunState', 'hashError', 'uploadHeaders', 'indexEntry',
+      'caseInsensitiveRoot'].sort());
   });
 });

@@ -251,8 +251,9 @@ the server match them with the same rules: one implementation in JavaScript
 | `!pattern` | re-includes a path |
 
 Rules are tested in order and the last match wins. Case is folded for A-Z only: the desktop app
-folds it on Windows and not on macOS or Linux, and the server folds it unless the request sends
-`X-Exclusion-Case: sensitive` (the web page sends nothing, so it matches case-insensitively).
+folds it on Windows, and on any volume that folds case (probed once per folder root with a case
+flip of the root's last component), and not otherwise. The server folds it unless the request
+sends `X-Exclusion-Case: sensitive` (the web page sends nothing, so it matches case-insensitively).
 Matching treats a backslash as `/` and ignores empty path segments. Patterns and paths are compared
 after Unicode NFC normalization, so a rule typed in composed form matches a name stored decomposed
 (as macOS does). Case folding is ASCII only and happens after it.
@@ -262,7 +263,9 @@ after Unicode NFC normalization, so a rule typed in composed form matches a name
 - The desktop app skips excluded paths on backup, preview and restore, and single-file actions
   refuse them. Restore uses the folder's current rules, not the rules of the version's scan.
 - A server path that is excluded is held: the app sends the server's own row for it, so finish
-  keeps it live and does not mark it missing. Held means kept, not deleted.
+  keeps it live and does not mark it missing. The held rows are read from the server again after
+  the hashed entries and before they are sent, so a row that changed or was deleted meanwhile is
+  not sent stale. Held means kept, not deleted.
 - The server refuses to send the bytes of an excluded file on the download and preview routes
   (403 `excluded`). The file stays on the server and is served again when the rule is removed.
 

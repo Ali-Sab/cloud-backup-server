@@ -12,7 +12,7 @@ const {
   BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
   MAX_CONSECUTIVE_UPLOAD_FAILURES, DEFAULT_PREVIEW_BYTES, SHA256_HEX,
   isSafeId, toId, bodyError, isTemporary, isAuthDown, checkDetails, pickTarget, codeOf, isRunState,
-  hashError, indexEntry,
+  hashError, indexEntry, caseInsensitiveRoot,
 } = require('./engine-common');
 const { uploadAll, backupFileUnlocked } = require('./engine-upload');
 const { restoreUnlocked, download } = require('./engine-restore');
@@ -149,6 +149,8 @@ class BackupEngine {
     // Compiled exclusion rules are reused inside one folder operation only.
     this._ruleTurns = new Set();
     this._ruleCache = new Map();
+    // Probed case mode of each folder root, as promises.
+    this._caseCache = new Map();
   }
 
   /** @returns {Promise<BackupSummary>} */
@@ -237,10 +239,15 @@ class BackupEngine {
     return this._withFolder(id, () => this._localStatusUnlocked(id, { exclusions }));
   }
 
-  /** The folder's compiled exclusion rules. @returns {Promise<CompiledExclusions>} */
-  async getExclusions(folderId) {
+  /** The folder's compiled exclusion rules. Runs in the folder queue. */
+  getExclusions(folderId) {
     const id = toId(folderId);
-    if (id === null) throw new EngineError('invalid_argument');
+    if (id === null) return Promise.reject(new EngineError('invalid_argument'));
+    return this._withFolder(id, () => this._getExclusionsUnlocked(id));
+  }
+
+  /** The rules for a turn that already owns the folder queue. */
+  async _getExclusionsUnlocked(id) {
     const key = String(id);
     const cached = this._ruleTurns.has(key) ? this._ruleCache.get(key) : undefined;
     if (cached) return cached;
@@ -250,10 +257,33 @@ class BackupEngine {
       return this.transport.json('GET', this._url(id, 'exclusions'));
     }, 200, (b) => Boolean(b && Array.isArray(b.patterns) && b.patterns.every((p) => typeof p === 'string')),
     'server_unavailable', link);
-    const compiled = compileExclusions(body.patterns, { platform: this.platform });
+    const compiled = compileExclusions(body.patterns, { caseInsensitive: await this.caseInsensitiveFor(link.root) });
     // Nested work in one operation (a restore's uploads) uses the same rules without a new fetch.
     if (this._ruleTurns.has(key)) this._ruleCache.set(key, compiled);
     return compiled;
+  }
+
+  /** True when the folder's volume folds case. Probed once per root and cached. */
+  caseInsensitiveFor(root) {
+    if (this.platform === 'win32') return Promise.resolve(true);
+    const key = String(root);
+    if (!this._caseCache.has(key)) {
+      // Only a definitive answer is kept: after an error the next turn probes again,
+      // so a volume that mounts later is still seen.
+      const probe = caseInsensitiveRoot(root, { fs: this.fs }).catch(() => {
+        this._caseCache.delete(key);
+        return false;
+      });
+      this._caseCache.set(key, probe);
+    }
+    return this._caseCache.get(key);
+  }
+
+  /** The X-Exclusion-Case value for a folder's downloads, from its volume. */
+  async exclusionCase(folderId) {
+    const link = this._link(toId(folderId));
+    if (!link) return 'sensitive';
+    return (await this.caseInsensitiveFor(link.root)) ? 'insensitive' : 'sensitive';
   }
 
   /** @returns {Promise<{count:number, paths:string[], truncated:boolean}>} */
@@ -262,7 +292,7 @@ class BackupEngine {
     if (id === null) throw new EngineError('invalid_argument');
     return this._withFolder(id, async () => {
       const link = this._linkOrThrow(id);
-      const exclusions = await this.getExclusions(id);
+      const exclusions = await this._getExclusionsUnlocked(id);
       const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions, collectExcluded: true });
       if (!scan.rootOk) throw new EngineError('unavailable');
       return {
@@ -628,7 +658,7 @@ class BackupEngine {
   async _runFolder(run) {
     const { id, link, summary } = run;
     this.emit({ folderId: id, phase: 'scanning', done: 0, total: 0 });
-    run.matcher = await this.getExclusions(id);
+    run.matcher = await this._getExclusionsUnlocked(id);
     const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions: run.matcher });
     // A skipped path's read failure is the run's choice to ignore.
     summary.errors = scan.errors.filter((e) => !run.skip.has(e.path));
@@ -769,10 +799,18 @@ class BackupEngine {
   }
 
   async _sendBatches(run) {
+    await this._sendBatchList(run, run.hashed);
+    // Held rows are re-read after the hashed batches, so a row that changed meanwhile is not sent stale.
+    if (run.held.length > 0) {
+      await this._refreshHeld(run);
+      await this._sendBatchList(run, run.held);
+    }
+  }
+
+  async _sendBatchList(run, list) {
     const { id, summary, index } = run;
-    const all = run.hashed.concat(run.held);
-    for (let start = 0; start < all.length; start += BATCH_SIZE) {
-      const batch = all.slice(start, start + BATCH_SIZE);
+    for (let start = 0; start < list.length; start += BATCH_SIZE) {
+      const batch = list.slice(start, start + BATCH_SIZE);
       // A held entry is exactly the server's own row: no restore marker is added.
       // A directory entry carries only its path and kind.
       const entries = batch.map((h) => {
@@ -807,6 +845,30 @@ class BackupEngine {
         delete index.pendingRestore[h.path];
       }
     }
+  }
+
+  // A held row is only safe while it is still the server's row: a stale file row could
+  // revert or resurrect a version, and a deleted dir row would be recreated. A dir that
+  // is only missing is still held, as before.
+  async _refreshHeld(run) {
+    const { id } = run;
+    const files = new Map();
+    if (run.held.some((h) => h.kind !== 'dir')) {
+      for (const f of await this._listAllFiles(id)) if (f.current) files.set(f.path, f.current);
+    }
+    const dirs = run.held.some((h) => h.kind === 'dir')
+      ? new Set((await this._listAllDirs(id)).map((d) => d.path)) : null;
+    const kept = [];
+    for (const h of run.held) {
+      if (h.kind === 'dir') {
+        if (dirs.has(h.path)) kept.push(h);
+        continue;
+      }
+      const cur = files.get(h.path);
+      if (!cur) continue; // binned or deleted: an entry could resurrect it
+      kept.push({ path: h.path, sha256: cur.sha256, size: cur.size, mtimeMs: cur.mtime_ms });
+    }
+    run.held = kept;
   }
 
   _saveFolderIndex(run) {
@@ -858,7 +920,7 @@ class BackupEngine {
   // changed and its size equals the server's. Files that stay unhashed leave no index entry.
   async _localStatusUnlocked(id, { cheap = false, exclusions = null } = {}) {
     const link = this._linkOrThrow(id);
-    const ex = exclusions || await this.getExclusions(id);
+    const ex = exclusions || await this._getExclusionsUnlocked(id);
     const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions: ex });
     if (!scan.rootOk) {
       return { rootOk: false, complete: false, statuses: {}, cloudOnly: [], skippedPaths: [...this._skipSet(id)] };

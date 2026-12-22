@@ -21,6 +21,12 @@ describe('compileExclusions shared fixture', () => {
 });
 
 describe('compileExclusions properties', () => {
+  test('an explicit caseInsensitive overrides the platform rule', () => {
+    expect(compileExclusions(['A.TXT'], { caseInsensitive: true }).match('a.txt', false)).toBe(true);
+    expect(compileExclusions(['A.TXT'], { platform: 'linux' }).match('a.txt', false)).toBe(false);
+    expect(compileExclusions(['A.TXT'], { platform: 'win32' }).match('a.txt', false)).toBe(true);
+  });
+
   test('hasDirOnly is true only when a rule ends with a slash', () => {
     expect(compileExclusions(['build/']).hasDirOnly).toBe(true);
     expect(compileExclusions(['build']).hasDirOnly).toBe(false);

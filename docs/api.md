@@ -143,10 +143,10 @@ failure answers 400 with its message.
 ### Case on content and preview
 
 `GET` and `HEAD` on `.../file/content`, and `GET` on `.../file/preview`, take an optional
-`X-Exclusion-Case` header with `sensitive` or `insensitive`. The desktop app sends it from its
-platform: `insensitive` on Windows, `sensitive` on macOS and Linux. The web page sends nothing, and
-the server then matches without case. An absent or unknown value means `insensitive`. An excluded
-path answers 403 `excluded`, and no stored content is opened.
+`X-Exclusion-Case` header with `sensitive` or `insensitive`. The desktop app sends the folder
+volume's real case mode in `X-Exclusion-Case`; the web page sends nothing, and the server then
+matches without case. An absent or unknown value means `insensitive`. An excluded path answers
+403 `excluded`, and no stored content is opened.
 
 ---
 

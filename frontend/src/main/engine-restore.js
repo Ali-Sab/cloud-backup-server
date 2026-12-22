@@ -70,7 +70,7 @@ async function download(engine, id, relPath, target, dest, notFound, link = null
       return engine.transport.download(url, dest, {
         maxBytes: target.size,
         signal,
-        headers: { 'X-Exclusion-Case': engine.platform === 'win32' ? 'insensitive' : 'sensitive' },
+        headers: { 'X-Exclusion-Case': await engine.exclusionCase(id) },
       });
     }, signal);
   } catch (err) {
@@ -165,7 +165,7 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     throw new EngineError('not_linked');
   }
   if (!isUploadablePath(relPath)) throw new EngineError('invalid_local_name');
-  const ex = exclusions || await engine.getExclusions(id);
+  const ex = exclusions || await engine._getExclusionsUnlocked(id);
   if (ex.match(relPath, false)) throw new EngineError('excluded');
   const abs = await engine._confineOrThrow(link.root, relPath);
 

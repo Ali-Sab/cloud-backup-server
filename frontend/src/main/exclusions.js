@@ -147,11 +147,11 @@ function ruleMatches(rule, parts, isDir) {
 /**
  * Compiles once; match() builds no RegExp.
  * @param {string[]} patterns
- * @param {{platform?:string}} [opts]
+ * @param {{platform?:string, caseInsensitive?:boolean}} [opts]
  * @returns {CompiledExclusions}
  */
-function compileExclusions(patterns, { platform = process.platform } = {}) {
-  const caseInsensitive = platform === 'win32';
+function compileExclusions(patterns, { platform = process.platform,
+  caseInsensitive = platform === 'win32' } = {}) {
   const rules = [];
 
   for (const raw of patterns) {

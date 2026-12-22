@@ -39,14 +39,10 @@ func loadCases(t *testing.T) []fixtureCase {
 }
 
 // TestSharedCases runs the one table that the Go and the JS matcher must both satisfy.
-// Both sides normalize before matching: a backslash is a separator on every OS.
+// Both matchers normalize internally: a backslash is a separator and empty segments are ignored.
 func TestSharedCases(t *testing.T) {
 	for i, tc := range loadCases(t) {
-		patterns := make([]string, len(tc.Patterns))
-		for j, p := range tc.Patterns {
-			patterns[j] = Normalize(p)
-		}
-		got := Compile(patterns, tc.CaseInsensitive).Match(Normalize(tc.Path), tc.IsDir)
+		got := Compile(tc.Patterns, tc.CaseInsensitive).Match(tc.Path, tc.IsDir)
 		require.Equal(t, tc.Excluded, got,
 			"case %d: patterns %q path %q isDir %v", i, tc.Patterns, tc.Path, tc.IsDir)
 	}

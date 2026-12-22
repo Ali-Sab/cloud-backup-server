@@ -5,6 +5,8 @@ package exclude
 import (
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -89,7 +91,7 @@ type Matcher struct {
 func Compile(patterns []string, caseInsensitive bool) *Matcher {
 	m := &Matcher{caseInsensitive: caseInsensitive}
 	for _, raw := range patterns {
-		p := Normalize(raw)
+		p := canonical(raw)
 		if caseInsensitive {
 			p = asciiLower(p)
 		}
@@ -121,14 +123,22 @@ func Compile(patterns []string, caseInsensitive bool) *Matcher {
 }
 
 // Match reports whether relPath is excluded, after the last matching rule.
+// A backslash counts as "/" and empty segments are ignored, like the JS matcher.
 func (m *Matcher) Match(relPath string, isDir bool) bool {
-	if m == nil || len(m.rules) == 0 || relPath == "" {
+	if len(m.rules) == 0 || relPath == "" {
 		return false
 	}
+	relPath = canonical(relPath)
 	if m.caseInsensitive {
 		relPath = asciiLower(relPath)
 	}
-	parts := strings.Split(relPath, "/")
+	raw := strings.Split(relPath, "/")
+	parts := raw[:0]
+	for _, p := range raw {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
 	excluded := false
 	for _, r := range m.rules {
 		if r.matches(parts, isDir) {
@@ -217,12 +227,11 @@ func matchAnchored(segs []*seg, parts []string, maxPrefix int) bool {
 }
 
 // Count returns the number of compiled rules.
-func (m *Matcher) Count() int {
-	if m == nil {
-		return 0
-	}
-	return len(m.rules)
-}
+func (m *Matcher) Count() int { return len(m.rules) }
+
+// canonical is the one form both matchers compare: "/" separators and NFC.
+// macOS stores names decomposed (NFD), while a rule is typed composed (NFC).
+func canonical(s string) string { return norm.NFC.String(Normalize(s)) }
 
 // Normalize replaces every backslash with a forward slash.
 func Normalize(pattern string) string {

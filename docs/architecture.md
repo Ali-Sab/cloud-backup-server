@@ -253,6 +253,9 @@ the server match them with the same rules: one implementation in JavaScript
 Rules are tested in order and the last match wins. Case is folded for A-Z only: the desktop app
 folds it on Windows and not on macOS or Linux, and the server folds it unless the request sends
 `X-Exclusion-Case: sensitive` (the web page sends nothing, so it matches case-insensitively).
+Matching treats a backslash as `/` and ignores empty path segments. Patterns and paths are compared
+after Unicode NFC normalization, so a rule typed in composed form matches a name stored decomposed
+(as macOS does). Case folding is ASCII only and happens after it.
 
 - A scan copies the folder's rules into `scans.rules`. This copy is audit only: it records the
   rules that produced the scan, and a later change of the list does not change an old scan.

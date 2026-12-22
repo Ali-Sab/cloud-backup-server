@@ -124,7 +124,10 @@ on every OS:
 A rule that matches a folder also matches everything under it, so `cache/` excludes
 `cache/a/b.txt`. A rule that matches nothing excludes nothing.
 
-Case-insensitive matching folds ASCII letters (A-Z) only; other characters compare exactly.
+Case-insensitive matching folds ASCII letters (A-Z) only; other characters compare exactly. Matching
+treats a backslash as `/` and ignores empty path segments. Patterns and paths are compared after
+Unicode NFC normalization, so a rule typed in composed form matches a name stored decomposed (as
+macOS does). Case folding is ASCII only and happens after it.
 
 - `GET /backup/api/folders/{id}/exclusions` returns `{"patterns":[...]}` in order. An empty list is `[]`.
 - `PUT /backup/api/folders/{id}/exclusions` with `{"patterns":[...]}` replaces the list and returns

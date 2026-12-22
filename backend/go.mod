@@ -6,6 +6,7 @@ require (
 	github.com/go-chi/chi/v5 v5.0.11
 	github.com/golang-jwt/jwt/v5 v5.2.2
 	github.com/stretchr/testify v1.9.0
+	golang.org/x/text v0.45.0
 	modernc.org/sqlite v1.50.1
 )
 

@@ -5,9 +5,17 @@
  *   CompiledExclusions
  */
 
-/** Replaces every backslash with a forward slash. @param {string} value @returns {string} */
+/**
+ * Replaces every backslash with a forward slash. A backslash is a separator and
+ * empty segments are ignored, in Go too. @param {string} value @returns {string}
+ */
 function toSlashes(value) {
   return value.replace(/\\/g, '/');
+}
+
+/** The one form both matchers compare: "/" separators and NFC. @param {string} value @returns {string} */
+function canonical(value) {
+  return toSlashes(value).normalize('NFC');
 }
 
 // Folds only A-Z, like asciiLower in backend/internal/exclude. Full Unicode case
@@ -147,7 +155,7 @@ function compileExclusions(patterns, { platform = process.platform } = {}) {
   const rules = [];
 
   for (const raw of patterns) {
-    let p = toSlashes(raw);
+    let p = canonical(raw);
     if (caseInsensitive) p = asciiLower(p);
 
     const rule = { negated: false, dirOnly: false, segs: [] };
@@ -179,7 +187,7 @@ function compileExclusions(patterns, { platform = process.platform } = {}) {
     hasNegation,
     match(relPath, isDir) {
       if (count === 0 || relPath === '') return false;
-      let p = toSlashes(relPath);
+      let p = canonical(relPath);
       if (caseInsensitive) p = asciiLower(p);
       const parts = p.split('/').filter((s) => s !== '');
       let excluded = false;

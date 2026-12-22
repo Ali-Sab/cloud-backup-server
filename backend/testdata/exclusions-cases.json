@@ -462,5 +462,95 @@
     "path": "Σ",
     "isDir": false,
     "excluded": true
+  },
+  {
+    "patterns": [
+      "a/b.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "a\\b.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/b.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "a//b.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "b.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "/a//b.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "a/b/c.txt"
+    ],
+    "caseInsensitive": false,
+    "path": "a//b/c.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "caf\u00e9"
+    ],
+    "caseInsensitive": false,
+    "path": "cafe\u0301",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "cafe\u0301"
+    ],
+    "caseInsensitive": false,
+    "path": "caf\u00e9",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "caf\u00e9/*.TXT"
+    ],
+    "caseInsensitive": true,
+    "path": "cafe\u0301/a.txt",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "caf\u00e9"
+    ],
+    "caseInsensitive": false,
+    "path": "cafe",
+    "isDir": false,
+    "excluded": false
+  },
+  {
+    "patterns": [
+      "E\u0301"
+    ],
+    "caseInsensitive": true,
+    "path": "\u00c9",
+    "isDir": false,
+    "excluded": true
+  },
+  {
+    "patterns": [
+      "\u00c9"
+    ],
+    "caseInsensitive": true,
+    "path": "E\u0301",
+    "isDir": false,
+    "excluded": true
   }
 ]

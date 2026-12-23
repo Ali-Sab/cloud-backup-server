@@ -10,6 +10,7 @@ const { EngineError, TransportError, AppError } = require('./errors');
 const { SignInError } = require('./signin');
 const { isPlainObject } = require('./file-util');
 const { toId } = require('./engine-common');
+const { UNSUPPORTED_STATE } = require('./updater');
 
 const CHANNELS = Object.freeze({
   getAppState: 'app:get-state',
@@ -43,6 +44,11 @@ const CHANNELS = Object.freeze({
   getDownload: 'download:state',
   changesGet: 'changes:get',
   changesRefresh: 'changes:refresh',
+  getUpdateState: 'updates:get-state',
+  checkForUpdates: 'updates:check',
+  downloadUpdate: 'updates:download',
+  installUpdate: 'updates:install',
+  openReleasePage: 'updates:release-page',
 });
 
 const EVENTS = Object.freeze({
@@ -52,6 +58,7 @@ const EVENTS = Object.freeze({
   BACKUP_SCHEDULER_STATE: 'backup-scheduler-state',
   DOWNLOAD_PROGRESS: 'download-progress',
   FOLDER_CHANGES: 'folder-changes',
+  UPDATE_STATE: 'update-state',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -149,6 +156,15 @@ const NO_CHANGE_SCAN = Object.freeze({
   snapshot: () => ({}),
 });
 
+// Updates are off unless the app passes a real updater.
+const NO_UPDATER = Object.freeze({
+  state: () => UNSUPPORTED_STATE,
+  check() {},
+  download() {},
+  install() {},
+  openReleasePage: () => ({}),
+});
+
 /** Starts a scan of one folder without waiting for it; its failure is ignored. */
 function refreshChanges(changeScan, folderId) {
   if (folderId === null) return;
@@ -173,7 +189,7 @@ function refreshAllChanges(changeScan, maxAgeMs) {
 function createHandlers({
   appState, localFiles, engine, scheduler, transport, dialog, getWindow, media,
   loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
-  changeScan = NO_CHANGE_SCAN,
+  changeScan = NO_CHANGE_SCAN, updater = NO_UPDATER,
 }) {
   // Single-file downloads that run now. A cancel, a sign-out or an account change aborts them.
   const restores = new Map();
@@ -406,6 +422,17 @@ function createHandlers({
       refreshChanges(changeScan, id);
       return {};
     },
+
+    // The updater takes no argument from the renderer: only fixed actions.
+    [CHANNELS.getUpdateState]: async () => updater.state(),
+
+    [CHANNELS.checkForUpdates]: async () => updater.check(),
+
+    [CHANNELS.downloadUpdate]: async () => updater.download(),
+
+    [CHANNELS.installUpdate]: async () => updater.install(),
+
+    [CHANNELS.openReleasePage]: async () => updater.openReleasePage(),
   };
 }
 

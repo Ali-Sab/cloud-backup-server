@@ -1591,3 +1591,82 @@ describe('the change scan in the main process', () => {
     await waitFor(() => fake.trays[0].tooltip === 'Automatic backup is off \u00b7 2 files to back up');
   });
 });
+
+describe('updates', () => {
+  const INJECTED = {
+    phase: 'available', version: '2.0.0', percent: null, errorCode: null,
+    canInstall: true, currentVersion: '1.0.0',
+  };
+
+  /** A stand-in for createUpdater's API, so a test can see each call. */
+  function fakeUpdater() {
+    return {
+      start: jest.fn(() => true),
+      stop: jest.fn(),
+      state: jest.fn(() => INJECTED),
+      check: jest.fn(),
+      download: jest.fn(),
+      install: jest.fn(),
+      openReleasePage: jest.fn(),
+    };
+  }
+
+  test('the factory gets send, app and openExternal', async () => {
+    const updater = fakeUpdater();
+    const updaterFactory = jest.fn(() => updater);
+    const fake = await boot({}, { updaterFactory });
+
+    expect(updaterFactory).toHaveBeenCalledTimes(1);
+    const [deps] = updaterFactory.mock.calls[0];
+    expect(Object.keys(deps).sort()).toEqual(['app', 'openExternal', 'send']);
+    expect(deps.app).toBe(fake.electron.app);
+
+    deps.send('probe', { a: 1 });
+    expect(fake.windows[0].webContents.send).toHaveBeenCalledWith('probe', { a: 1 });
+
+    await deps.openExternal('https://example.com/page');
+    expect(fake.electron.shell.openExternal).toHaveBeenCalledWith('https://example.com/page');
+  });
+
+  test('the updater starts once, and before-quit stops it', async () => {
+    const updater = fakeUpdater();
+    const fake = await boot({}, { updaterFactory: () => updater });
+
+    expect(updater.start).toHaveBeenCalledTimes(1);
+    expect(updater.stop).not.toHaveBeenCalled();
+    fake.electron.app.emit('before-quit');
+    expect(updater.stop).toHaveBeenCalledTimes(1);
+  });
+
+  test('getUpdateState returns the injected state', async () => {
+    const updater = fakeUpdater();
+    const fake = await boot({}, { updaterFactory: () => updater });
+
+    await expect(fake.invoke('getUpdateState')).resolves.toStrictEqual({ ok: true, data: INJECTED });
+    expect(updater.state).toHaveBeenCalledTimes(1);
+  });
+
+  test('with no updater options the state is unsupported', async () => {
+    const fake = await boot();
+    await expect(fake.invoke('getUpdateState'))
+      .resolves.toMatchObject({ ok: true, data: { phase: 'unsupported' } });
+  });
+
+  test('a packaged app with electron-updater gets a working updater', async () => {
+    const autoUpdater = new EventEmitter();
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.checkForUpdates = jest.fn(async () => {});
+    autoUpdater.downloadUpdate = jest.fn(async () => []);
+    autoUpdater.quitAndInstall = jest.fn();
+
+    const fake = await boot({ packaged: true }, { electronUpdater: { autoUpdater } });
+    await expect(fake.invoke('getUpdateState'))
+      .resolves.toMatchObject({ ok: true, data: { phase: 'idle' } });
+    expect(autoUpdater.autoDownload).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+
+    await fake.invoke('checkForUpdates');
+    expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+});

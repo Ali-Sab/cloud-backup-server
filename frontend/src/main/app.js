@@ -24,6 +24,7 @@ const { createFailureNotifier } = require('./failure-notifier');
 const { createLoginItem } = require('./login-item');
 const { createDownloader } = require('./download-all');
 const { createChangeScan } = require('./change-scan');
+const { createUpdater } = require('./updater');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 const { APP_ID } = require('./app-identity');
 
@@ -33,7 +34,7 @@ const PERMITTED = 'clipboard-sanitized-write';
 async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
   keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {}, noticeWindowMs,
-  loginItem = null, startHidden = false,
+  loginItem = null, startHidden = false, electronUpdater = null, updaterFactory = null,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
 
@@ -132,6 +133,8 @@ async function startApp(electron, {
     getConfig: () => appState.getConfig(),
     shell,
   });
+  // One opener for the server link and the update page.
+  const openExternal = (url) => shell.openExternal(url);
   const appState = createAppState({
     configPath,
     indexDir,
@@ -139,7 +142,7 @@ async function startApp(electron, {
     getTransport: () => transport,
     startSignIn,
     postJson,
-    openExternal: (url) => shell.openExternal(url),
+    openExternal,
     hostname,
     onAuthExpired: () => {
       send(EVENTS.AUTH_EXPIRED);
@@ -269,14 +272,26 @@ async function startApp(electron, {
   });
   session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
 
+  // Updates are optional: the factory (tests) or electron-updater, or nothing.
+  const updater = updaterFactory
+    ? updaterFactory({ send, app, openExternal })
+    : createUpdater({
+      autoUpdater: electronUpdater ? electronUpdater.autoUpdater : null,
+      app,
+      send,
+      openExternal,
+    });
+
   const handlers = createHandlers({
     appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
     loginItem: loginItem || createLoginItem({ app }),
     trackRun: scheduler.trackRun,
     downloader,
     changeScan: changeScanForIpc,
+    updater,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
+  updater.start();
 
   if (seedToken) {
     // Harness-only: start from a known token, so the scheduler runs before the
@@ -375,6 +390,7 @@ async function startApp(electron, {
   app.on('before-quit', () => {
     scheduler.stop();
     changeScan.stop();
+    updater.stop();
   });
   // Synchronous: the process can exit before an async removal ends.
   app.on('will-quit', () => {

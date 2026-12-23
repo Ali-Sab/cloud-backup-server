@@ -22,6 +22,7 @@ require('./main/app').startApp(electron, {
   keepAlive: true,
   // The login entry passes this flag.
   startHidden: process.argv.includes('--hidden'),
+  electronUpdater: require('electron-updater'),
 }).catch((err) => {
   console.error('[main] start failed:', err && (err.code || err.name));
   electron.app.quit();

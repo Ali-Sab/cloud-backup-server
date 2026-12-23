@@ -1243,3 +1243,64 @@ describe('cancel of a single-file download', () => {
     expect(calls[0].signal.aborted).toBe(true);
   });
 });
+
+describe('the update channels', () => {
+  const STATE = {
+    phase: 'available', version: '2.0.0', percent: 12, errorCode: null,
+    canInstall: true, currentVersion: '1.0.0',
+  };
+  const MARKERS = {
+    state: STATE, check: 'checked', download: 'downloaded', install: 'installed',
+    openReleasePage: 'opened',
+  };
+
+  /** Handlers over a fake updater that returns a fixed marker per method. */
+  function withUpdater() {
+    const updater = {
+      state: jest.fn(() => MARKERS.state),
+      check: jest.fn(() => MARKERS.check),
+      download: jest.fn(() => MARKERS.download),
+      install: jest.fn(() => MARKERS.install),
+      openReleasePage: jest.fn(() => MARKERS.openReleasePage),
+    };
+    const handlers = createHandlers({ ...makeDeps(), updater });
+    return { updater, handlers };
+  }
+
+  test('the channel and event names are pinned', () => {
+    expect(CHANNELS).toMatchObject({
+      getUpdateState: 'updates:get-state',
+      checkForUpdates: 'updates:check',
+      downloadUpdate: 'updates:download',
+      installUpdate: 'updates:install',
+      openReleasePage: 'updates:release-page',
+    });
+    expect(EVENTS.UPDATE_STATE).toBe('update-state');
+  });
+
+  test.each([
+    ['getUpdateState', 'state'],
+    ['checkForUpdates', 'check'],
+    ['downloadUpdate', 'download'],
+    ['installUpdate', 'install'],
+    ['openReleasePage', 'openReleasePage'],
+  ])('%s returns the marker of %s, and the arguments cannot change it', async (name, method) => {
+    const { updater, handlers } = withUpdater();
+    const hostile = ['https://evil.example/app.exe', '/etc/passwd', { version: '9.9.9' }];
+    await expect(handlers[CHANNELS[name]](...hostile)).resolves.toBe(MARKERS[method]);
+    // The updater takes no argument from the renderer.
+    expect(updater[method].mock.calls).toEqual([[]]);
+  });
+
+  test('without an updater the state is unsupported and each action does nothing', async () => {
+    const handlers = createHandlers(makeDeps());
+    await expect(handlers[CHANNELS.getUpdateState]()).resolves.toStrictEqual({
+      phase: 'unsupported', version: null, percent: null, errorCode: null,
+      canInstall: false, currentVersion: '',
+    });
+    // No rejection: an argument from the renderer is ignored.
+    for (const name of ['checkForUpdates', 'downloadUpdate', 'installUpdate', 'openReleasePage']) {
+      await handlers[CHANNELS[name]]('https://evil.example');
+    }
+  });
+});

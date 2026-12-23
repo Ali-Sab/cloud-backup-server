@@ -20,11 +20,34 @@
   // Only the old, renderer-side key. Migration reads and removes it once.
   const LEGACY_AUTO_BACKUP_KEY = 'settings_auto_backup';
 
+  // The update phases the main process can send, and the text each shows.
+  const UPDATE_PHASES = new Set(['unsupported','idle','checking','available','downloading','downloaded','not-available','error']);
+  const UPDATE_TEXT = {
+    unsupported: 'Updates are not available in this build.',
+    idle: 'Check for the newest version.',
+    checking: 'Checking for updates…',
+    available: 'A new version is ready to download.',
+    downloading: 'Downloading the update…',
+    downloaded: 'The update is ready to install.',
+    'not-available': 'Cloud Backup is up to date.',
+    error: 'Could not check for updates.',
+  };
+  // A version is shown as text, so it may hold only these characters.
+  const UPDATE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
+  const MAX_UPDATE_VERSION = 64;
+  // The fixed error codes the main process can send.
+  const UPDATE_ERROR_CODES = new Set(['network', 'signature', 'checksum', 'update_failed']);
+
   let _returnToFiles = false;
   // The last auto-backup value the main process confirmed, for rollback on a failed write.
   let _autoBackupSaved = false;
   let _notificationsSaved = true;
   let _startAtLoginSaved = false;
+  // The last update state shown, and the unsubscribe of the pushed states.
+  let _updateState = null;
+  let _updateOff = null;
+  // Counts every render, so an awaited reply cannot replace a newer pushed state.
+  let _updateGeneration = 0;
 
   // The applied theme lives on documentElement, not in a stored key: a boot
   // theme from prefers-color-scheme is already applied there.
@@ -114,6 +137,17 @@
             <p class="settings-row-hint settings-restart-note">${SERVER_WARNING}</p>
           </div>
         </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">Updates</h3>
+          <div class="settings-row settings-row--column">
+            <div class="settings-row-label">
+              <span id="update-title">Cloud Backup</span>
+              <span class="settings-row-hint" id="update-status" role="status" aria-live="polite"></span>
+            </div>
+            <button id="update-action-btn" class="settings-save-btn" type="button" disabled>Check for updates</button>
+          </div>
+        </section>
       </div>
     `;
 
@@ -173,6 +207,7 @@
       });
     }
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
+    document.getElementById('update-action-btn').addEventListener('click', runUpdateAction);
   }
 
   /** The saved server URL, or null when none is set or the state is unreadable. */
@@ -219,6 +254,160 @@
     if (r.data.changed) window.Auth.checkSession();
   }
 
+  // ---- Updates ---------------------------------------------------------------
+
+  /** A version the main process sent, or null when it is not a plain version. */
+  function cleanVersion(value) {
+    if (typeof value !== 'string' || value.length > MAX_UPDATE_VERSION) return null;
+    return UPDATE_VERSION.test(value) ? value : null;
+  }
+
+  // Keep only the fixed fields; the main process can send anything.
+  function cleanUpdateState(raw) {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    let percent = null;
+    if (typeof s.percent === 'number' && Number.isFinite(s.percent)) {
+      percent = Math.min(100, Math.max(0, Math.round(s.percent)));
+    }
+    return {
+      phase: UPDATE_PHASES.has(s.phase) ? s.phase : 'error',
+      version: cleanVersion(s.version),
+      percent,
+      errorCode: UPDATE_ERROR_CODES.has(s.errorCode) ? s.errorCode : null,
+      canInstall: s.canInstall === true,
+      currentVersion: cleanVersion(s.currentVersion) || '',
+    };
+  }
+
+  // The button for the current state: { label, run }, or null for none.
+  function updateAction(state) {
+    if (!state) return null;
+    const bridge = window.electronAPI;
+    switch (state.phase) {
+      case 'unsupported':
+        return null;
+      case 'checking':
+        return { label: 'Checking…', run: null };
+      case 'downloading':
+        return { label: 'Downloading…', run: null };
+      case 'available':
+        return state.canInstall
+          ? { label: 'Download', run: () => bridge.downloadUpdate() }
+          : { label: 'Open release page', run: () => bridge.openReleasePage() };
+      case 'downloaded':
+        return state.canInstall
+          ? { label: 'Install and restart', run: () => bridge.installUpdate() }
+          : { label: 'Open release page', run: () => bridge.openReleasePage() };
+      case 'error':
+        return { label: 'Try again', run: () => bridge.checkForUpdates() };
+      default:
+        return { label: 'Check for updates', run: () => bridge.checkForUpdates() };
+    }
+  }
+
+  /** The hint under the title: the phase text, plus the version or progress. */
+  function updateStatusText(state) {
+    if (state.phase === 'downloading') {
+      return `Downloading… ${state.percent === null ? 0 : state.percent}%`;
+    }
+    let text = UPDATE_TEXT[state.phase] || UPDATE_TEXT.error;
+    if (state.version && (state.phase === 'available' || state.phase === 'downloaded')) {
+      const verb = state.phase === 'available' ? 'download' : 'install';
+      text += ` Version ${state.version} is ready to ${verb}.`;
+    }
+    if (state.phase === 'error' && state.errorCode === 'network') {
+      text += ' Check your connection.';
+    }
+    return text;
+  }
+
+  // Writes the title, status and button from a state.
+  function renderUpdate(raw) {
+    _updateGeneration += 1;
+    // Another view hid Settings: the pushed states must stop too.
+    const panel = document.getElementById('settings');
+    if (panel && panel.classList.contains('hidden')) {
+      stopUpdate();
+      return;
+    }
+    const state = cleanUpdateState(raw);
+    _updateState = state;
+    const title = document.getElementById('update-title');
+    const status = document.getElementById('update-status');
+    const btn = document.getElementById('update-action-btn');
+    if (title) {
+      title.textContent = 'Cloud Backup' + (state.currentVersion ? ' ' + state.currentVersion : '');
+    }
+    if (status) status.textContent = updateStatusText(state);
+    if (!btn) return;
+    const action = updateAction(state);
+    if (!action) {
+      btn.hidden = true;
+      btn.disabled = true;
+      return;
+    }
+    btn.hidden = false;
+    btn.textContent = action.label;
+    btn.disabled = !action.run;
+  }
+
+  /** Runs the current button, disabled while it waits, and renders the result. */
+  async function runUpdateAction() {
+    const btn = document.getElementById('update-action-btn');
+    const action = updateAction(_updateState);
+    if (!btn || !action || !action.run) return;
+    btn.disabled = true;
+    const generation = _updateGeneration;
+    let r;
+    try {
+      r = await action.run();
+    } catch {
+      r = null;
+    }
+    // Settings was closed or reopened: this result belongs to an older view.
+    if (_updateGeneration !== generation) return;
+    if (!r || !r.ok) {
+      window.UI.toast('Could not reach the updater.', 'error');
+      renderUpdate(_updateState);
+      return;
+    }
+    renderUpdate(r.data && r.data.phase ? r.data : _updateState);
+  }
+
+  // Subscribes to pushed states, then reads the current one.
+  async function loadUpdate() {
+    stopUpdate();
+    const bridge = window.electronAPI;
+    if (bridge && typeof bridge.onUpdateState === 'function') {
+      _updateOff = bridge.onUpdateState(renderUpdate);
+    }
+    const generation = _updateGeneration;
+    let r;
+    try {
+      r = await bridge.getUpdateState();
+    } catch {
+      r = null;
+    }
+    // A pushed state arrived while waiting: it is newer than this reply.
+    if (_updateGeneration !== generation) return;
+    renderUpdate(r && r.ok ? r.data : null);
+  }
+
+  // Unsubscribes from pushed states.
+  function stopUpdate() {
+    if (typeof _updateOff === 'function') {
+      try {
+        _updateOff();
+      } catch {
+        // Already gone: nothing to release.
+      }
+    }
+    _updateOff = null;
+    // No stale action may run while the next state loads.
+    _updateState = null;
+    _updateGeneration += 1;
+  }
+
   // ---- Public interface ------------------------------------------------------
 
   async function show() {
@@ -242,6 +431,7 @@
     render(autoBackupOn, notificationsOn, startAtLogin);
     document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
+    loadUpdate();
   }
 
   /**
@@ -288,6 +478,7 @@
   }
 
   function hide() {
+    stopUpdate();
     document.getElementById('settings').classList.add('hidden');
     const cur = window.Files.getCurrent();
     if (_returnToFiles && cur.folderId != null) {

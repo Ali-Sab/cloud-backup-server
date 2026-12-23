@@ -18,6 +18,7 @@ const { startApp } = require('../../src/main/app');
 const { registerMediaScheme } = require('../../src/main/media');
 const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
+const { createFakeUpdater } = require('./fake-updater');
 const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
   PHONE_FILES, SERVER_DAY_FILES } = require('./consts');
 
@@ -49,6 +50,8 @@ const PHONE_IMPORT = process.env.HARNESS_PHONE_IMPORT === '1';
 const PHONE_FOLDERS = process.env.HARNESS_PHONE_FOLDERS === '1';
 // A short retry delay, so a flow can see a backup fail twice in a row.
 const FAST_RETRY = process.env.HARNESS_FAST_RETRY === '1';
+// Turns on the fake updater, so a flow can check, download and install.
+const FAKE_UPDATER = process.env.HARNESS_FAKE_UPDATER === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
 const AGED_TEXT = 'Seeded ten days ago, so the dashboard shows an aged folder.\n';
@@ -303,6 +306,9 @@ async function main() {
       path.join(ROOT, 'notifications.log'), JSON.stringify(notice) + '\n',
     ),
     schedulerOpts: FAST_RETRY ? { retryDelaysMs: [500] } : {},
+    updaterFactory: FAKE_UPDATER
+      ? ({ send }) => createFakeUpdater({ root: ROOT, send })
+      : null,
   });
   if (TRAY_PROBE && handles) startTrayProbe(handles);
 

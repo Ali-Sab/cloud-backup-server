@@ -70,9 +70,9 @@ const METHODS = [
 const device = (extra) => ({ created_at: 1690000000000, last_used_at: 1700000000000, current: false, ...extra });
 
 function deferred() {
-  let resolve;
-  const promise = new Promise((r) => { resolve = r; });
-  return { promise, resolve };
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 }
 
 /**
@@ -162,6 +162,27 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.getSchedulerState = jest.fn(async () => ok({
     started: true, held: false, enabled: true, running: [], queued: [], linked: [], states: {},
   }));
+  // The updater bridge: pushed states go through the listeners a test can call.
+  env.updateListeners = [];
+  env.updateUnsubscribes = [];
+  bridge.onUpdateState = jest.fn((cb) => {
+    env.updateListeners.push(cb);
+    const off = jest.fn(() => {
+      env.updateListeners = env.updateListeners.filter((fn) => fn !== cb);
+    });
+    env.updateUnsubscribes.push(off);
+    return off;
+  });
+  env.pushUpdate = (state) => { for (const cb of [...env.updateListeners]) cb(state); };
+  env.updateState = {
+    phase: 'idle', version: null, percent: null, errorCode: null,
+    canInstall: true, currentVersion: '0.1.0',
+  };
+  bridge.getUpdateState = jest.fn(async () => ok({ ...env.updateState }));
+  bridge.checkForUpdates = jest.fn(async () => ok({ ...env.updateState }));
+  bridge.downloadUpdate = jest.fn(async () => ok({ ...env.updateState }));
+  bridge.installUpdate = jest.fn(async () => ok({ ...env.updateState }));
+  bridge.openReleasePage = jest.fn(async () => ok({ ...env.updateState }));
   // The change scan of the main process. `options.changesApi: false` is a build
   // without it. env.changes is what getChanges reports; env.folderChanges is a push.
   env.changes = {};
@@ -1545,6 +1566,217 @@ describe('settings', () => {
     env.bridge.setSettings.mockRejectedValue(new Error('ipc down'));
     await click(startToggle());
     expect(startToggle().checked).toBe(true);
+  });
+
+  // ---- Updates ---------------------------------------------------------
+
+  describe('updates', () => {
+    const update = (extra) => ({
+      phase: 'idle', version: null, percent: null, errorCode: null,
+      canInstall: true, currentVersion: '0.1.0', ...extra,
+    });
+    // The action button, or null when it is hidden from the user.
+    const action = () => {
+      const btn = $('#update-action-btn');
+      if (!btn) return null;
+      if (btn.hidden || btn.classList.contains('hidden') || btn.style.display === 'none') return null;
+      return btn;
+    };
+    const status = () => text($('#update-status'));
+    // Every status UPDATE_TEXT can hold; a hostile phase must fall back to one.
+    const KNOWN_STATUS = [
+      'Updates are not available in this build.',
+      'Check for the newest version.',
+      'Checking for updates…',
+      'A new version is ready to download.',
+      'Downloading the update…',
+      'The update is ready to install.',
+      'Cloud Backup is up to date.',
+      'Could not check for updates.',
+    ];
+
+    test('S1: Settings names the version and offers a check', async () => {
+      const env = await openSettings();
+      expect(text($('#update-title'))).toContain('Cloud Backup');
+      expect(text($('#update-title'))).toContain('0.1.0');
+      expect(status()).toBe('Check for the newest version.');
+      expect(text(action())).toBe('Check for updates');
+      expect(env.bridge.getUpdateState).toHaveBeenCalledTimes(1);
+    });
+
+    test('S2: Check calls the bridge, and a checking result disables the button', async () => {
+      const env = await openSettings();
+      env.bridge.checkForUpdates.mockResolvedValue(ok(update({ phase: 'checking' })));
+      await click(action());
+      expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+      expect(status()).toBe('Checking for updates…');
+      expect($('#update-action-btn').disabled).toBe(true);
+    });
+
+    test('S3: an available update offers Download and calls it', async () => {
+      const env = await openSettings();
+      env.bridge.checkForUpdates.mockResolvedValue(ok(update({ phase: 'available', version: '9.9.9' })));
+      await click(action());
+      expect(text(action())).toBe('Download');
+      expect(status()).toContain('9.9.9');
+      env.bridge.downloadUpdate.mockResolvedValue(ok(update({ phase: 'downloading', percent: 0 })));
+      await click(action());
+      expect(env.bridge.downloadUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    test('S4: on macOS (canInstall false) the release page replaces Download', async () => {
+      const env = await openSettings();
+      env.bridge.checkForUpdates.mockResolvedValue(
+        ok(update({ phase: 'available', version: '9.9.9', canInstall: false })),
+      );
+      await click(action());
+      expect(text(action())).toBe('Open release page');
+      await click(action());
+      expect(env.bridge.openReleasePage).toHaveBeenCalledTimes(1);
+      expect(env.bridge.downloadUpdate).not.toHaveBeenCalled();
+    });
+
+    test('S5: progress from the event shows Downloading… 42%', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'downloading', version: '9.9.9', percent: 42 }));
+      expect(status()).toContain('Downloading… 42%');
+      expect($('#update-action-btn').disabled).toBe(true);
+    });
+
+    test('S6: a downloaded update installs', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'downloaded', version: '9.9.9', percent: 100 }));
+      expect(text(action())).toBe('Install and restart');
+      await click(action());
+      expect(env.bridge.installUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    test('S7: an error offers Try again, with the connection note for a network code', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'error', errorCode: 'network' }));
+      expect(text(action())).toBe('Try again');
+      expect(status()).toContain('Could not check for updates.');
+      expect(status()).toContain('Check your connection.');
+      await click(action());
+      expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+
+      env.pushUpdate(update({ phase: 'error', errorCode: 'signature' }));
+      expect(status()).toContain('Could not check for updates.');
+      expect(status()).not.toContain('Check your connection.');
+    });
+
+    test('S8: unsupported says so with no button', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'unsupported', canInstall: false, currentVersion: '' }));
+      expect(status()).toBe('Updates are not available in this build.');
+      expect(action()).toBeNull();
+    });
+
+    test('S9: a hostile pushed state renders the fallback, with no injected element and no 9999', async () => {
+      const env = await openSettings();
+      env.pushUpdate({
+        phase: 'evil', version: XSS, percent: 9999, errorCode: XSS,
+        canInstall: true, currentVersion: XSS,
+      });
+      expect($('#settings').querySelectorAll('img')).toHaveLength(0);
+      expect($('#update-title').querySelector('*')).toBeNull();
+      expect($('#update-status').querySelector('*')).toBeNull();
+      expect(text($('#settings'))).not.toContain('9999');
+      // The unknown phase falls back to one of the fixed texts, never its own.
+      expect(KNOWN_STATUS.some((known) => status().includes(known))).toBe(true);
+      expect(status()).not.toContain('evil');
+    });
+
+    test('S10: closing Settings unsubscribes', async () => {
+      const env = await openSettings();
+      expect(env.bridge.onUpdateState).toHaveBeenCalledTimes(1);
+      expect(env.updateUnsubscribes).toHaveLength(1);
+      await click($('#settings-close-btn'));
+      expect(env.updateUnsubscribes[0]).toHaveBeenCalledTimes(1);
+    });
+
+    test('S11: a rejected request toasts and re-enables', async () => {
+      const env = await openSettings();
+      const gate = deferred();
+      env.bridge.checkForUpdates.mockReturnValue(gate.promise);
+      action().click();
+      await settle();
+      expect($('#update-action-btn').disabled).toBe(true);
+      gate.reject(new Error('ipc down'));
+      await settle();
+      expect(toasts(env)).toContain('Could not reach the updater.');
+      expect($('#update-action-btn').disabled).toBe(false);
+    });
+
+    // ---- LOGIC-3: the pushed state is cleaned before it is shown ----------
+
+    test('LOGIC-3: the download percent is clamped to 0–100', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'downloading', percent: 9999 }));
+      expect(status()).toContain('Downloading… 100%');
+      env.pushUpdate(update({ phase: 'downloading', percent: -5 }));
+      expect(status()).toContain('Downloading… 0%');
+      env.pushUpdate(update({ phase: 'downloading', percent: 'x' }));
+      expect(status()).toContain('Downloading… 0%');
+    });
+
+    test('LOGIC-3: a version that is not a plain version is dropped', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'available', version: XSS, currentVersion: XSS }));
+      expect(text($('#update-title'))).toBe('Cloud Backup');
+      expect(status()).not.toContain('onerror');
+    });
+
+    test('LOGIC-3: an unknown phase falls back to the error text', async () => {
+      const env = await openSettings();
+      env.pushUpdate({ phase: 'constructor' });
+      expect(text(action())).toBe('Try again');
+      expect(status()).toContain('Could not check for updates.');
+    });
+
+    test('LOGIC-3: canInstall must be exactly true to offer Download', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'available', version: '9.9.9', canInstall: 'yes' }));
+      expect(text(action())).toBe('Open release page');
+    });
+
+    test('LOGIC-3: not-available offers another check', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'not-available' }));
+      expect(text(action())).toBe('Check for updates');
+    });
+
+    // ---- LOGIC-1: a late reply never replaces a newer pushed state --------
+
+    test('LOGIC-1: a pushed state is not replaced by an older getUpdateState reply', async () => {
+      const env = load({ signedIn: true, account: 'jane.doe' });
+      const gate = deferred();
+      env.bridge.getUpdateState.mockReturnValue(gate.promise);
+      window.Settings.show();
+      await settle();
+
+      // The push is newer than the reply that is still in flight.
+      env.pushUpdate(update({ phase: 'available', version: '9.9.9' }));
+      expect(text(action())).toBe('Download');
+
+      gate.resolve(ok(update({ phase: 'idle' })));
+      await settle();
+      expect(status()).toContain('9.9.9');
+      expect(text(action())).toBe('Download');
+    });
+
+    test('LOGIC-1: a rejected getUpdateState does not throw and offers a retry', async () => {
+      const env = load({ signedIn: true, account: 'jane.doe' });
+      env.bridge.getUpdateState.mockRejectedValue(new Error('ipc down'));
+      window.Settings.show();
+      await settle();
+
+      expect(isHidden('settings')).toBe(false);
+      expect(status()).toContain('Could not check for updates.');
+      expect(text(action())).toBe('Try again');
+      await click(action());
+      expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+    });
   });
 
 });

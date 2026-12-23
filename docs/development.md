@@ -150,6 +150,9 @@ The app keeps its files in the user data folder of Electron:
 Jest tests are in `frontend/__tests__/`. The Electron app is not started in the tests. The
 `__mocks__/electron.js` file replaces Electron.
 
+The installer configuration is the `build` field of `frontend/package.json`. The app icon
+`frontend/assets/icon.png` is generated from the tray mark with `node scripts/dev/make-icon.js`.
+
 ---
 
 ## Project layout

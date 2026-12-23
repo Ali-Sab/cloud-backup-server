@@ -2,6 +2,10 @@
 
 const electron = require('electron');
 const path = require('path');
+const { pinUserDataPath } = require('./main/app-identity');
+
+// First, so every later read of userData gets the pinned folder.
+pinUserDataPath(electron.app);
 
 if (!electron.app.isPackaged && process.env.NODE_ENV === 'development') {
   require('electron-reload')(__dirname, {

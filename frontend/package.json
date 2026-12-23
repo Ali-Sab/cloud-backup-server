@@ -1,7 +1,9 @@
 {
   "name": "cloud-backup-client",
+  "productName": "Cloud Backup",
   "version": "0.1.0",
   "description": "Cloud Backup desktop client built with Electron",
+  "author": "Alison Sabuwala <alison.sabuwala1024@gmail.com>",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -9,7 +11,10 @@
     "harness": "electron scripts/dev/run.js",
     "smoke": "node scripts/dev/smoke/run-suite.js",
     "test": "jest",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac --universal",
+    "dist:win": "electron-builder --win"
   },
   "keywords": [
     "cloud",
@@ -19,8 +24,19 @@
   "license": "GPL-3.0",
   "devDependencies": {
     "electron": "45.5.0",
+    "electron-builder": "26.18.0",
     "electron-reload": "^2.0.0-alpha.1",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0"
+  },
+  "build": {
+    "appId": "io.github.alisab.cloudbackup",
+    "directories": { "output": "dist" },
+    "files": ["src/**/*", "assets/**/*"],
+    "mac": { "target": ["dmg", "zip"], "category": "public.app-category.utilities", "identity": null, "icon": "assets/icon.png" },
+    "dmg": { "title": "Cloud Backup ${version}" },
+    "win": { "target": ["nsis"], "icon": "assets/icon.png" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "createStartMenuShortcut": true },
+    "publish": [{ "provider": "github", "owner": "Ali-Sab", "repo": "cloud-backup-server", "releaseType": "draft" }]
   }
 }

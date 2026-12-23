@@ -7,6 +7,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
 const { startApp, isSamePage } = require('../src/main/app');
+const { APP_ID } = require('../src/main/app-identity');
 const { BackupEngine } = require('../src/main/engine');
 const { CHANNELS } = require('../src/main/ipc');
 const { makeTmp, cleanupTmp, delay, deferred, waitFor, listTree, sha256 } = require('./helpers/tmp');
@@ -1070,11 +1071,12 @@ describe('failure notices', () => {
   });
 
   test.each([
-    ['win32', [[process.execPath]]],
-    ['linux', []],
-  ])('on %s, the app user model ID is set as Windows needs it', async (platform, calls) => {
+    ['win32', false, [[process.execPath]]],
+    ['win32', true, [[APP_ID]]],
+    ['linux', false, []],
+  ])('on %s (packaged %s), the app user model ID is set as Windows needs it', async (platform, packaged, calls) => {
     Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
-    const fake = fakeElectron();
+    const fake = fakeElectron({ packaged });
     fake.electron.app.setAppUserModelId = jest.fn();
     await startApp(fake.electron);
     expect(fake.electron.app.setAppUserModelId.mock.calls).toStrictEqual(calls);
@@ -1187,6 +1189,15 @@ describe('main.js', () => {
 
   test('a start at sign-in passes --hidden on as startHidden', () => {
     expect(source()).toMatch(/startHidden:\s*process\.argv\.includes\(\s*'--hidden'\s*\)/);
+  });
+
+  test('the data folder is pinned before the app module starts', () => {
+    const text = source();
+    const pinned = text.indexOf('pinUserDataPath(');
+    const started = text.indexOf('startApp(');
+    expect(pinned).toBeGreaterThanOrEqual(0);
+    expect(started).toBeGreaterThanOrEqual(0);
+    expect(pinned).toBeLessThan(started);
   });
 });
 

@@ -13,9 +13,10 @@ const { createLoginItem, WIN_NAME, MAC_LABEL } = require('../src/main/login-item
 
 afterEach(() => cleanupTmp());
 
-function fakeApp({ home = null, appPath = '/apps/cloud backup' } = {}) {
+function fakeApp({ home = null, appPath = '/apps/cloud backup', packaged = false } = {}) {
   const app = {
     appPath,
+    isPackaged: packaged,
     getAppPath: jest.fn(() => app.appPath),
     getPath: jest.fn((name) => {
       if (name !== 'home' || home === null) throw new Error('unexpected path ' + name);
@@ -66,6 +67,26 @@ describe('Windows', () => {
       .toStrictEqual([[{ openAtLogin: open, name: 'Cloud Backup', ...target }]]);
   });
 
+  test('packaged: set writes the executable with only --hidden', () => {
+    const app = fakeApp({ appPath: APP, packaged: true });
+    build(app).set(true);
+    expect(app.setLoginItemSettings.mock.calls).toStrictEqual([[{
+      openAtLogin: true, name: 'Cloud Backup', path: `"${EXEC}"`, args: ['--hidden'],
+    }]]);
+    expect(app.getAppPath).not.toHaveBeenCalled();
+  });
+
+  test('packaged: isEnabled asks for the same target', () => {
+    const app = fakeApp({ appPath: APP, packaged: true });
+    app.getLoginItemSettings.mockReturnValue({
+      openAtLogin: false, launchItems: [entry({ name: 'Other' }), entry()],
+    });
+    expect(build(app).isEnabled()).toBe(true);
+    expect(app.getLoginItemSettings.mock.calls).toStrictEqual([[{
+      path: `"${EXEC}"`, args: ['--hidden'],
+    }]]);
+  });
+
   test('the program path defaults to this process', () => {
     const app = fakeApp({ appPath: APP });
     createLoginItem({ app, platform: 'win32' }).set(true);
@@ -104,9 +125,9 @@ describe('macOS', () => {
   const EXEC = '/Users/jo/My Apps/a&b <c> "d" \'e\'/Electron';
   const APP = '/Users/jo/cloud backup & <more> &amp; "q" \'s\'/frontend';
 
-  function mac({ appPath = APP, execPath = EXEC, fsImpl } = {}) {
+  function mac({ appPath = APP, execPath = EXEC, packaged = false, fsImpl } = {}) {
     const home = makeTmp();
-    const app = fakeApp({ home, appPath });
+    const app = fakeApp({ home, appPath, packaged });
     const dir = path.join(home, 'Library', 'LaunchAgents');
     const file = path.join(dir, 'com.cloud-backup.desktop.plist');
     const make = (extra = {}) => createLoginItem({
@@ -154,6 +175,29 @@ describe('macOS', () => {
     expect(dict.ProcessType.textContent).toBe('Interactive');
     // eslint-disable-next-line no-bitwise
     expect(fs.statSync(file).mode & 0o733).toBe(0o600);
+  });
+
+  test('packaged: the plist holds only the executable and --hidden, and isEnabled follows it', () => {
+    const { item, file } = mac({ packaged: true });
+    expect(item.isEnabled()).toBe(false);
+    item.set(true);
+    const args = [...plistDict(fs.readFileSync(file, 'utf8')).ProgramArguments.children]
+      .map((el) => el.textContent);
+    expect(args).toEqual([EXEC, '--hidden']);
+    expect(item.isEnabled()).toBe(true);
+
+    item.set(false);
+    expect(item.isEnabled()).toBe(false);
+  });
+
+  test('packaged: an unpackaged plist is off, as the list is compared exactly', () => {
+    const { item, app, file } = mac();
+    item.set(true);
+    expect([...plistDict(fs.readFileSync(file, 'utf8')).ProgramArguments.children]
+      .map((el) => el.textContent)).toEqual([EXEC, APP, '--hidden']);
+
+    app.isPackaged = true;
+    expect(item.isEnabled()).toBe(false);
   });
 
   test('on, then off: only the one file comes and goes', () => {

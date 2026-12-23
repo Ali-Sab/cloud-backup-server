@@ -25,6 +25,7 @@ const { createLoginItem } = require('./login-item');
 const { createDownloader } = require('./download-all');
 const { createChangeScan } = require('./change-scan');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
+const { APP_ID } = require('./app-identity');
 
 const PERMITTED = 'clipboard-sanitized-write';
 
@@ -70,9 +71,10 @@ async function startApp(electron, {
   });
 
   await app.whenReady();
-  // Windows needs an ID to show notices from an unpackaged app.
+  // Windows needs an ID to show notices. A packaged app uses the installed ID;
+  // an unpackaged one has no install, so the executable is the ID.
   if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
-    app.setAppUserModelId(process.execPath);
+    app.setAppUserModelId(app.isPackaged ? APP_ID : process.execPath);
   }
 
   const userData = app.getPath('userData');

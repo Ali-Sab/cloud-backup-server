@@ -40,6 +40,7 @@ html, body {
 }
 
 .app-header {
+  position: relative;
   display: flex;
   align-items: center;
   padding: 18px 28px;
@@ -2675,16 +2676,22 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 /* ---- Theme picker ----
    The panel is a popover in the header. An id scopes each rule above the
    generic button rules, which are more specific than a class alone. */
-.theme-menu { position: relative; display: flex; align-items: center; }
+.theme-menu { position: static; display: flex; align-items: center; }
 
 #theme-panel {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  /* Anchored to the header, not the button: the button sits near the left edge, so
+     right:0 pushed the panel's left half off-screen. left:8px always fits, because
+     the width is capped to the viewport. */
+  left: 8px;
+  right: auto;
   z-index: 1100;
   display: grid;
   gap: 12px;
-  width: min(420px, calc(100vw - 32px));
+  width: min(420px, calc(100vw - 16px));
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
   padding: 14px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);

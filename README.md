@@ -119,6 +119,12 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   the switch on again. On macOS the switch writes
   `~/Library/LaunchAgents/com.cloud-backup.desktop.plist`; delete that file to remove the entry by
   hand. macOS can tell you that a background item was added.
+- **Install:** get the installer from the Releases page. On macOS, open the DMG and drag the app to
+  Applications. On Windows, run the NSIS setup. The macOS build is unsigned, so the first open needs
+  Control-click → Open. If macOS says the app is damaged, run `xattr -cr "/Applications/Cloud Backup.app"`.
+- **Updates:** Settings → Updates checks for a new version. On Windows, the app downloads and installs
+  it. On macOS it opens the Releases page (button **Open release page**), where you can download the
+  new DMG, because the build is unsigned.
 - To run a program or script, use the file manager.
 
 ---

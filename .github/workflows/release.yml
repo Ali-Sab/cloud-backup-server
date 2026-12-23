@@ -1,0 +1,65 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: macOS (DMG + ZIP)
+            os: macos-latest
+            command: npm run dist:mac -- --publish always
+          - name: Windows (NSIS)
+            os: windows-latest
+            command: npm run dist:win -- --publish always
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Check that the tag matches the version
+        working-directory: frontend
+        shell: bash
+        run: |
+          git fetch origin main --quiet
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "The tagged commit is not on main. Make a release only from main."
+            exit 1
+          fi
+          node scripts/dev/release.js
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+      - name: Build and publish
+        working-directory: frontend
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ${{ matrix.command }}
+
+      - name: Check that the updater is in the package
+        working-directory: frontend
+        shell: bash
+        run: |
+          p=$(find dist -name app.asar -print -quit)
+          test -n "$p"
+          npx --no-install asar list "$p" > "$RUNNER_TEMP/asar.txt"
+          grep -qE 'node_modules[\\/]electron-updater[\\/]out[\\/]AppUpdater\.js' "$RUNNER_TEMP/asar.txt"

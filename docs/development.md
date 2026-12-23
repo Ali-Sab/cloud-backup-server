@@ -113,12 +113,13 @@ generation. `memory.peak` is the cgroup peak, and it includes that generation an
 
 ## CI
 
-The workflow in `.github/workflows/ci.yml` runs these steps:
+The workflows in `.github/workflows/ci.yml` and `.github/workflows/release.yml` run these steps:
 
 | Job | Steps |
 |-----|-------|
 | `backend-unit` | `gofmt -l .` must print nothing; `go vet ./...`; `go test -race` with coverage |
 | `frontend-unit` | `npm ci`; `npm test -- --ci`; `ELECTRON_SKIP_BINARY_DOWNLOAD=1` is set |
+| Release | in `release.yml`, on a `v*` tag: `npm ci`; the tag must equal the package version; `dist:mac` and `dist:win` publish a draft release |
 
 Run the same commands locally before you push.
 
@@ -150,8 +151,28 @@ The app keeps its files in the user data folder of Electron:
 Jest tests are in `frontend/__tests__/`. The Electron app is not started in the tests. The
 `__mocks__/electron.js` file replaces Electron.
 
+---
+
+## Packaging and releases
+
 The installer configuration is the `build` field of `frontend/package.json`. The app icon
 `frontend/assets/icon.png` is generated from the tray mark with `node scripts/dev/make-icon.js`.
+
+`npm run dist:mac` needs macOS, and `npm run dist:win` needs Windows or Wine. Neither runs on the
+Pi.
+
+A release is a `vX.Y.Z` tag equal to the package version, pushed from `main`. The tag starts
+`.github/workflows/release.yml`. It builds both installers and publishes a **draft** release.
+Publish the draft by hand on the Releases page. The feed files `latest.yml` (Windows) and
+`latest-mac.yml` (macOS) must ship with the installers. Without them the app cannot find an update.
+`latest-mac.yml` points at the ZIP, so the ZIP must ship with it, not only the DMG.
+
+The builds are unsigned. On macOS the first open needs Control-click → Open. On Windows SmartScreen
+may warn. An update on macOS opens the Releases page (button **Open release page**) instead of
+installing itself, because the build is unsigned.
+
+The data folder stays `cloud-backup-client`, so an update keeps the settings, the device token and
+the local index.
 
 ---
 

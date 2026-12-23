@@ -64,7 +64,6 @@ async function listEntries(fs, absDir) {
 
 // The number of excluded paths kept for the result preview.
 const MAX_EXCLUDED_PREVIEW = 500;
-
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
 /**
@@ -72,7 +71,8 @@ const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
  * A directory is still queued for descent, so its children are listed too.
  * excludedCount and excludedPaths are skipped items, not files: an excluded subtree counts
  * once, so a pruned or descended excluded directory counts one and nothing under it counts
- * again. excludedPaths is capped at MAX_EXCLUDED_PREVIEW.
+ * again. excludedPaths is capped by collectExcluded: true keeps MAX_EXCLUDED_PREVIEW, a
+ * number is that cap (Infinity for a status list).
  * @returns {Promise<{rootOk:boolean, complete:boolean,
  *   entries:({path:string,kind:'file',size:number,mtimeMs:number,ino:string|null}
  *     |{path:string,kind:'dir'})[],
@@ -97,6 +97,9 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
   const errors = [];
   const skipped = [];
   const excludedPaths = [];
+  // true keeps the preview cap; a number is an explicit cap (Infinity for a status list).
+  const excludedCap = collectExcluded === true ? MAX_EXCLUDED_PREVIEW
+    : (typeof collectExcluded === 'number' ? collectExcluded : 0);
   let excludedCount = 0;
   const queue = [{ abs: rootPath, rel: '', underExcluded: false }];
 
@@ -135,7 +138,7 @@ async function scanFolder(rootPath, { fs = require('fs'), exclusions = null, col
         // An excluded subtree counts once: a descendant of a counted one does not count again.
         if (!dir.underExcluded) {
           excludedCount++;
-          if (collectExcluded && excludedPaths.length < MAX_EXCLUDED_PREVIEW) excludedPaths.push(rel);
+          if (excludedCap > 0 && excludedPaths.length < excludedCap) excludedPaths.push(rel);
         }
         // Nothing can re-include a child when no "!" rule exists, so an excluded dir is pruned.
         if (exclusions.hasNegation) {

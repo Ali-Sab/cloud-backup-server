@@ -1182,6 +1182,17 @@ describe('source exclusions', () => {
     expect(h.server.of('exclusions')).toHaveLength(1);
   });
 
+  test('an excluded local file is reported as skipped, so its folder is not "not backed up"', async () => {
+    const h = harnessWith({ 'saves/w/session.lock': 'lock', 'saves/w/level.dat': 'world' });
+    rules(h, ['session.lock']);
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.skippedPaths).toContain('saves/w/session.lock');
+    expect(result.skippedPaths).not.toContain('saves/w/level.dat');
+    expect(result.statuses['saves/w/session.lock']).toBeUndefined();
+  });
+
   test('a server file at an excluded path with no local copy is held, not dropped', async () => {
     const h = makeHarness();
     const held = h.server.addVersion('saves/w/session.lock', 'server lock');

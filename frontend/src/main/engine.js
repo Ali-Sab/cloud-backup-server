@@ -921,7 +921,9 @@ class BackupEngine {
   async _localStatusUnlocked(id, { cheap = false, exclusions = null } = {}) {
     const link = this._linkOrThrow(id);
     const ex = exclusions || await this._getExclusionsUnlocked(id);
-    const scan = await this.scanFolder(link.root, { fs: this.fs, exclusions: ex });
+    const scan = await this.scanFolder(link.root, {
+      fs: this.fs, exclusions: ex, collectExcluded: Number.MAX_SAFE_INTEGER,
+    });
     if (!scan.rootOk) {
       return { rootOk: false, complete: false, statuses: {}, cloudOnly: [], skippedPaths: [...this._skipSet(id)] };
     }
@@ -989,7 +991,10 @@ class BackupEngine {
     }
     if (indexChanged) this._save(id, index);
 
-    if (cheap) return { rootOk: true, complete, statuses, cloudOnly: [], skippedPaths: [...skip] };
+    // Excluded paths are not backed up on purpose, so the tree must not count them as
+    // unbacked (a file with no status made its folder read "Not backed up").
+    const skippedPaths = [...skip, ...(scan.excludedPaths || [])];
+    if (cheap) return { rootOk: true, complete, statuses, cloudOnly: [], skippedPaths };
 
     const localPaths = new Set(scan.entries.map((e) => e.path));
     const blocked = new Set([...scan.errors.map((e) => e.path), ...scan.skipped.map((s) => s.path)]);
@@ -999,7 +1004,7 @@ class BackupEngine {
       && !isUnder(f.path, blocked)
       && !ex.match(f.path, false));
 
-    return { rootOk: true, complete, statuses, cloudOnly, skippedPaths: [...skip] };
+    return { rootOk: true, complete, statuses, cloudOnly, skippedPaths };
   }
 }
 

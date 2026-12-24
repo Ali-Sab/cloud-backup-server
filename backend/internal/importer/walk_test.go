@@ -16,13 +16,13 @@ import (
 
 func TestIgnoredName(t *testing.T) {
 	for _, name := range []string{".stfolder", ".stversions", ".stignore", ".syncthing.IMG_1.JPG.tmp", ".syncthing."} {
-		require.True(t, ignoredName(name), name)
+		require.True(t, IgnoredName(name), name)
 	}
 	for _, name := range []string{
 		"IMG_1.JPG", ".hidden", ".DS_Store", ".stfolder.bak", "a.stignore", "x.syncthing.tmp",
 		"a.sync-conflict-20200101-000000-ABCDEFG.jpg",
 	} {
-		require.False(t, ignoredName(name), name)
+		require.False(t, IgnoredName(name), name)
 	}
 }
 

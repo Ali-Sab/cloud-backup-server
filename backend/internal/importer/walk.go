@@ -92,8 +92,8 @@ func within(p, parent string) (bool, error) {
 	}
 }
 
-// ignoredName reports whether the name belongs to the sync tool. A conflict copy is a normal file.
-func ignoredName(name string) bool {
+// IgnoredName reports whether the name belongs to the sync tool. A conflict copy is a normal file.
+func IgnoredName(name string) bool {
 	switch name {
 	case ".stfolder", ".stversions", ".stignore":
 		return true
@@ -127,7 +127,7 @@ func (i *Importer) list(ctx context.Context, root *os.Root) ([]staged, error) {
 		for _, e := range entries {
 			rel := path.Join(dir, e.Name())
 			switch {
-			case ignoredName(e.Name()) || (!e.IsDir() && !e.Type().IsRegular()):
+			case IgnoredName(e.Name()) || (!e.IsDir() && !e.Type().IsRegular()):
 				i.update(func(s *Status) { s.Ignored++ })
 			case e.IsDir():
 				if err := walk(rel); err != nil {

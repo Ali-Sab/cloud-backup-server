@@ -33,7 +33,7 @@ const (
 	exitRefused = 2
 )
 
-const usage = "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore | import --dry-run --staging <dir> --folder <id>]"
+const usage = "usage: server [serve | verify [--hash] [--quarantine] | export --folder <id> --to <dir> | after-restore | import --dry-run --staging <dir> --folder <id> | prune --staging <dir> --folder <id> [--apply]]"
 
 // wrapSource wraps each file that a tool reads. A test replaces it to cancel during a read.
 var wrapSource = func(r io.Reader) io.Reader { return r }
@@ -66,6 +66,8 @@ func command(ctx context.Context, args []string, getenv func(string) string, std
 		return runAfterRestore(ctx, rest, getenv, stdout, stderr)
 	case "import":
 		return runImport(ctx, rest, getenv, stdout, stderr)
+	case "prune":
+		return runPrune(ctx, rest, getenv, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", name)
 		fmt.Fprintln(stderr, usage)

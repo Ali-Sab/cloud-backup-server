@@ -77,6 +77,10 @@ newest 7. Three commands help you recover: `verify` checks the stored files, `ex
 folder to a readable directory, and `after-restore` prepares a restored database. Run them with
 `docker compose run --rm backend <command>`. See [Recovery](docs/architecture.md#recovery).
 
+After a phone import, `prune --staging <dir> --folder <id>` reports which staging files the
+server already holds, and `--apply` deletes them. The server container mounts the staging
+directory read-only, so run prune in a container that mounts it read-write.
+
 ---
 
 ## Desktop app

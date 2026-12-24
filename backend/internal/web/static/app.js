@@ -874,6 +874,8 @@
 
   // The nav links and Sign out need a session. Hide them while signed out so
   // the page cannot offer both "Sign out" and "You are signed out".
+  var hadSession = false;
+
   function setSignedIn(on) {
     nav.hidden = !on;
   }
@@ -899,6 +901,10 @@
       throw err;
     }).then(function (res) {
       dropMedia();
+      if (res.status === 200 || res.status === 201 || res.status === 204) {
+        hadSession = true;
+        remember(sessionStorage, 'cb-auto-sign-in', null);
+      }
       if (res.status === 204) {
         setSignedIn(true);
         return null;
@@ -953,7 +959,41 @@
     var p = el('p');
     p.textContent = 'You are signed out.';
     view.appendChild(p);
-    view.appendChild(link('/backup/oauth/start', 'Sign in'));
+    var again = link('/backup/oauth/start', 'Sign in');
+    again.addEventListener('click', function () {
+      remember(localStorage, 'cb-signed-out', null);
+    });
+    view.appendChild(again);
+    // Account manager signs in a known session by itself, so start that when the
+    // page opens. A session that ends during use keeps the user's place. One try
+    // for each tab stops a loop, and Sign out must stay signed out.
+    if (!hadSession && !recall(localStorage, 'cb-signed-out') && !recall(sessionStorage, 'cb-auto-sign-in')) {
+      if (remember(sessionStorage, 'cb-auto-sign-in', '1')) {
+        location.replace('/backup/oauth/start');
+      }
+    }
+  }
+
+  // Storage can be blocked. Then nothing is remembered and nothing starts by itself.
+  function recall(store, key) {
+    try {
+      return store.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function remember(store, key, value) {
+    try {
+      if (value === null) {
+        store.removeItem(key);
+      } else {
+        store.setItem(key, value);
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   function askDialog(opts) {
@@ -1192,6 +1232,7 @@
       addText(view, attention === 0 ? 'All folders checked or updated in the last 7 days' :
         attention + (attention === 1 ? ' folder needs attention' : ' folders need attention'),
         'p', attention === 0 ? 'meta' : 'warn');
+      var cards = [];
       folders.forEach(function (f) {
         var row = el('div');
         row.className = 'row tap folder-card';
@@ -1199,28 +1240,84 @@
         name.className = 'name';
         row.appendChild(name);
         if (f.missing_file_count > 0) {
-          var badge = link(typeHash(f.id, 'missing'), f.missing_file_count + ' not on computer');
+          var badge = link(typeHash(f.id, 'missing'), f.missing_file_count.toLocaleString() + ' not on computer');
           badge.className = 'badge';
           row.appendChild(badge);
         }
         var status = backupStatus(f, now);
         var facts = el('div');
         facts.className = 'facts';
-        addFact(facts, 'Files', String(f.file_count));
+        addFact(facts, 'Files', Number(f.file_count || 0).toLocaleString());
         addFact(facts, 'Size', fmtBytes(f.total_bytes));
         addFact(facts, 'Last backup', status.text, status.attention ? 'warn' : '');
         if (f.newest_file_at) {
           addFact(facts, 'Newest file', 'dated ' + dayLabel(dayOf('', f.newest_file_at)));
         }
         row.appendChild(facts);
-        view.appendChild(row);
+        cards.push({row: row, matches: {
+          all: true,
+          attention: status.attention,
+          missing: f.missing_file_count > 0
+        }});
       });
+      addFolderCards(cards);
     }).catch(function (err) {
       if (token !== routeToken) {
         return;
       }
       showError(view, err);
     });
+  }
+
+  var folderFilter = 'all';
+  var folderFilters = [
+    {key: 'all', label: 'All'},
+    {key: 'attention', label: 'Needs attention'},
+    {key: 'missing', label: 'Missing files'}
+  ];
+
+  // The chips show only when they can narrow the list.
+  function addFolderCards(cards) {
+    function count(key) {
+      return cards.filter(function (c) {
+        return c.matches[key];
+      }).length;
+    }
+    var useful = cards.length > 1 && (count('attention') > 0 || count('missing') > 0);
+    if (!useful || count(folderFilter) === 0) {
+      folderFilter = 'all';
+    }
+    var chips = el('div');
+    chips.className = 'types filters';
+    var list = el('div');
+    function render() {
+      list.textContent = '';
+      cards.forEach(function (c) {
+        if (c.matches[folderFilter]) {
+          list.appendChild(c.row);
+        }
+      });
+    }
+    folderFilters.forEach(function (filter) {
+      var chip = el('button');
+      chip.type = 'button';
+      chip.textContent = filter.label + ' (' + count(filter.key).toLocaleString() + ')';
+      chip.disabled = count(filter.key) === 0;
+      chip.setAttribute('aria-pressed', String(filter.key === folderFilter));
+      chip.addEventListener('click', function () {
+        folderFilter = filter.key;
+        Array.prototype.forEach.call(chips.children, function (other) {
+          other.setAttribute('aria-pressed', String(other === chip));
+        });
+        render();
+      });
+      chips.appendChild(chip);
+    });
+    if (useful) {
+      view.appendChild(chips);
+    }
+    view.appendChild(list);
+    render();
   }
 
   function breadcrumb(id, dir, name) {
@@ -2292,6 +2389,7 @@
 
   document.getElementById('nav-signout').addEventListener('click', function () {
     api('POST', '/auth/logout').then(function () {
+      remember(localStorage, 'cb-signed-out', '1');
       viewSignIn();
     }).catch(function () {
       viewSignIn();

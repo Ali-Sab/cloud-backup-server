@@ -135,6 +135,19 @@ module.exports = {
     if (js(state.warn) !== js(['Nothing backed up yet'])) t.fail('Never used reads ' + js(state));
     if (state.text.includes('Newest file')) t.fail('an empty folder reads ' + js(state.text));
     await summaryIs(t, '2 folders need attention');
+
+    // --- The chips narrow the cards and come back.
+    const chips = "Array.from(document.querySelectorAll('.filters button'))";
+    const cardNames = () => t.eval("Array.from(document.querySelectorAll('#view a.name')).map((a) => a.textContent).sort()");
+    const choose = (label) => t.eval(`${chips}.find((b) => b.textContent.startsWith(${js(label)})).click(); true`);
+    const every = await cardNames();
+    await choose('Needs attention');
+    if (js(await cardNames()) !== js(['Never used', 'Old'])) t.fail('Needs attention lists ' + js(await cardNames()));
+    await choose('Missing files');
+    if (js(await cardNames()) !== js(['Camera', 'Old'])) t.fail('Missing files lists ' + js(await cardNames()));
+    await choose('All');
+    if (js(await cardNames()) !== js(every)) t.fail('All lists ' + js(await cardNames()));
+
     if (/all backed up/i.test(await pageText(t))) t.fail('the page says all is backed up');
     await t.shot('web-folders-status');
 
@@ -228,5 +241,21 @@ module.exports = {
     // --- A folder with nothing missing says so.
     await t.eval(`location.hash = ${js('#/f/' + papersId + '/type?kind=missing')}; true`);
     await t.wait(`Array.from(document.querySelectorAll('#view p')).some((p) => p.textContent === ${js(EMPTY_MISSING)})`);
+
+    // --- A page that opens without a session starts sign-in by itself, once.
+    const home = await t.eval("location.origin + '/backup/'");
+    const open = async () => { await t.cdp.send('Page.navigate', { url: home }); };
+    const signedOut = "((document.querySelector('#view') || {}).textContent || '').startsWith('You are signed out.')";
+    await t.cdp.send('Network.deleteCookies', { name: 'cb_session', url: home });
+    await open();
+    await t.wait("location.pathname === '/backup/oauth/start'");
+    await open();
+    await t.wait(`location.pathname === '/backup/' && ${signedOut}`);
+    // After Sign out it waits for the click, also in a new tab.
+    await t.eval("sessionStorage.clear(); localStorage.setItem('cb-signed-out', '1'); true");
+    await open();
+    await t.wait(signedOut);
+    await new Promise((r) => setTimeout(r, 500));
+    if (await t.eval('location.pathname') !== '/backup/') t.fail('sign-in started after Sign out');
   },
 };

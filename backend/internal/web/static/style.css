@@ -439,6 +439,20 @@ p.day {
   font-weight: 600;
 }
 
+.filters button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: var(--text-sm);
+}
+
+.filters button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
 @media (max-width: 479px) {
   .types {
     display: grid;

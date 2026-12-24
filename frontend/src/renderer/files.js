@@ -816,7 +816,9 @@ if (typeof module !== 'undefined') {
     }
 
     _folderUnavailable = false;
-    allEntries = Array.isArray(r.data && r.data.entries) ? r.data.entries : [];
+    // A download in progress is not one of the user's files. Same name as TEMP_MARK in main/paths.js.
+    allEntries = (Array.isArray(r.data && r.data.entries) ? r.data.entries : [])
+      .filter((e) => !/\.cbtmp-[0-9a-f]{8}$/.test(e.name));
     _listingComplete = !(r.data && r.data.complete === false);
     renderView();
     return true;
@@ -922,7 +924,7 @@ if (typeof module !== 'undefined') {
   }
 
   function fileCount(n) {
-    return n + (n === 1 ? ' file' : ' files');
+    return new Intl.NumberFormat().format(n) + (n === 1 ? ' file' : ' files');
   }
 
   function updateDownloadButton() {

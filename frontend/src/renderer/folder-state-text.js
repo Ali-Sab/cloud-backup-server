@@ -56,7 +56,7 @@ function folderLiveLine(record, progress) {
 const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function plural(count, word) {
-  return count + ' ' + word + (count === 1 ? '' : 's');
+  return count.toLocaleString() + ' ' + word + (count === 1 ? '' : 's');
 }
 
 function timeAgo(ms) {

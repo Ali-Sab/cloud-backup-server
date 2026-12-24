@@ -12,7 +12,7 @@ const IMPORT_ERROR_TEXT = {
 };
 
 /** @param {number} n @returns {string} '1 file' | 'N files' */
-function countFiles(n) { return n + (n === 1 ? ' file' : ' files'); }
+function countFiles(n) { return new Intl.NumberFormat().format(n) + (n === 1 ? ' file' : ' files'); }
 
 /** Words for the status line.
  *  @param {{running:boolean, started_at:number|null, finished_at:number|null, ingested:number,

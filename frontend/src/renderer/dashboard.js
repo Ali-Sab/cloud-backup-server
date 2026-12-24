@@ -565,7 +565,7 @@ if (typeof module !== 'undefined') {
     const statsEl = make('div', undefined, { class: 'folder-card-stats', id: 'folder-stats-' + folder.id });
     const count = folder.file_count || 0;
     statsEl.appendChild(document.createTextNode(
-      formatSize(folder.total_bytes || 0) + ' · ' + count + ' file' + (count === 1 ? '' : 's'),
+      formatSize(folder.total_bytes || 0) + ' · ' + new Intl.NumberFormat().format(count) + ' file' + (count === 1 ? '' : 's'),
     ));
     info.appendChild(statsEl);
 
@@ -1291,7 +1291,7 @@ if (typeof module !== 'undefined') {
   }
 
   function missingLabel(count) {
-    return count + ' item' + (count === 1 ? '' : 's') + ' not on this computer';
+    return new Intl.NumberFormat().format(count) + ' item' + (count === 1 ? '' : 's') + ' not on this computer';
   }
 
   function lastSegment(path) {

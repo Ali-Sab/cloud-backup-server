@@ -6213,14 +6213,15 @@ describe('device list subgrid', () => {
 });
 
 describe('header avatar contrast tokens', () => {
-  test('HC1: the avatar fills with the darker primary token and white text', () => {
+  test('HC1: the avatar fills with the primary fill token and the text colour made for it', () => {
     const styles = sourceOf('styles.css');
     // White on --color-primary (#4f8ef7, dark) is 3.2:1 — the audit's
     // number. The avatar is 0.78rem small text, so it must stay on the
-    // fill token (4.74:1 dark, 5.17:1 light). The flow measures the
+    // fill token. Each theme scheme sets the fill to its accent, some of them
+    // pale, so the text takes --on-accent, not white. The flow measures the
     // rendered values in both themes; this pin keeps the mechanism.
     expect(styles).toMatch(/\.header-avatar\s*\{[^}]*background\s*:\s*var\(--color-primary-fill\)/);
-    expect(styles).toMatch(/\.header-avatar\s*\{[^}]*color\s*:\s*#fff/);
+    expect(styles).toMatch(/\.header-avatar\s*\{[^}]*color\s*:\s*var\(--on-accent, #fff\)/);
     expect(styles).toMatch(/:root\s*\{[^}]*--color-primary-fill\s*:\s*#2f6fdc/);
     expect(styles).toMatch(
       /html\[data-theme="light"\]\s*\{[^}]*--color-primary-fill\s*:\s*#2563eb/,

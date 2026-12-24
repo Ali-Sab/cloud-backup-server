@@ -868,7 +868,7 @@ input.input-error:focus {
   height: 32px;
   border-radius: 50%;
   background: var(--color-primary-fill);
-  color: #fff;
+  color: var(--on-accent, #fff);
   font-size: 0.78rem;
   font-weight: 700;
   display: flex;

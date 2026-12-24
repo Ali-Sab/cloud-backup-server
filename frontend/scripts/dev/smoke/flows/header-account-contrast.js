@@ -6,7 +6,7 @@
 // (4.74:1 dark, 5.17:1 light) and UI-DR-17 darkened the light success token
 // (the "This device" pill reads 5.48:1 light, 8.53:1 dark). Those values
 // must not regress: the flow measures every rest-state text pair in the
-// header and the Account panel, flips the real theme toggle, and measures
+// header and the Account panel, picks the other theme, and measures
 // the other theme. The boot theme is the host's preference (light under
 // xvfb), so the flow reads it and requires the two sweeps to differ.
 
@@ -25,7 +25,7 @@ const PAIRS = [
   ["document.querySelector('#header-avatar')", 'avatar initials', 4.5],
   ["document.querySelector('#logo-btn')", 'brand title', 4.5],
   ["document.querySelector('.header-activity-btn')", 'Activity button', 4.5],
-  ["document.querySelector('#theme-toggle-btn')", 'theme toggle icon', 3],
+  ["document.querySelector('#theme-btn')", 'theme button icon', 3],
   ["document.querySelector('.view-title')", 'Account title', 4.5],
   ["document.querySelector('.view-back-btn')", 'Back button', 4.5],
   ["document.querySelector('.account-info-label')", 'Signed-in label', 4.5],
@@ -112,13 +112,18 @@ module.exports = {
     await sweep(t, first, PAIRS);
     await t.shot('header-account-' + first);
 
-    // --- Flip through the real toggle and sweep the other theme.
-    await t.click('#theme-toggle-btn');
+    // --- Pick the other family in the real theme panel.
+    const other = first === 'paper' ? 'aurora' : 'paper';
+    await t.click('#theme-btn');
+    await t.wait("!document.getElementById('theme-panel').classList.contains('hidden')");
+    await t.click('.theme-card[data-theme="' + other + '"]');
     await t.wait(`(document.documentElement.getAttribute('data-theme') || 'dark') !== '`
       + first + `'`);
+    await t.click('#theme-btn');
+    await t.wait("document.getElementById('theme-panel').classList.contains('hidden')");
     const second = await t.eval(
       "(document.documentElement.getAttribute('data-theme') || 'dark')");
-    if (second === first) t.fail('the theme toggle did not change the theme');
+    if (second === first) t.fail('the theme panel did not change the theme');
     // The theme change starts the buttons' 0.15 s colour transitions; the
     // text is still mid-fade for a moment and reads dimmer than it settles.
     // Poll the real transitions out before measuring. Only transitions count:

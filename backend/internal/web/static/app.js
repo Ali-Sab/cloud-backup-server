@@ -1670,19 +1670,18 @@
       if (mk === todayMonth && map[todayDay]) {
         rovingD = todayDay;
       }
-      var grid = el('div', 'cal-month');
+      var monthBox = el('div', 'cal-month');
+      monthBox.setAttribute('data-month', mk);
+      var grid = el('div', 'cal-grid');
       grid.setAttribute('role', 'grid');
       grid.setAttribute('data-month', mk);
       grid.setAttribute('aria-label', monthLong(mk) + ', ' + entries.length + ' days backed up');
       var mhead = el('div', 'cal-mhead');
-      mhead.setAttribute('role', 'presentation');
       var mname = el('span', 'cal-mname', monthLong(mk));
-      mname.setAttribute('role', 'presentation');
       var mcount = el('span', 'cal-mcount', entries.length + ' days');
-      mcount.setAttribute('role', 'presentation');
       mhead.appendChild(mname);
       mhead.appendChild(mcount);
-      grid.appendChild(mhead);
+      monthBox.appendChild(mhead);
       var dow = el('div', 'cal-row');
       dow.setAttribute('role', 'row');
       var dows = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -1728,7 +1727,8 @@
         });
         grid.appendChild(row);
       }
-      monthsWrap.appendChild(grid);
+      monthBox.appendChild(grid);
+      monthsWrap.appendChild(monthBox);
     });
     panel.appendChild(monthsWrap);
     var legend = el('p', 'cal-legend');
@@ -4374,6 +4374,17 @@
     });
   });
 
+  function updateThemeColor() {
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      return;
+    }
+    var root = document.documentElement;
+    var family = root.dataset.theme;
+    var scheme = root.dataset.scheme;
+    meta.setAttribute('content', family === 'aurora' ? '#0a0e19' : scheme === 'forest' ? '#f5faf5' : '#f7f5f0');
+  }
+
   (function initTheme() {
     var btn = document.getElementById('themeBtn');
     var panel = document.getElementById('themePanel');
@@ -4381,6 +4392,7 @@
     if (!btn || !panel || !apiTheme) {
       return;
     }
+    updateThemeColor();
     btn.addEventListener('click', function () {
       setThemeOpen(panel.hidden);
     });
@@ -4406,6 +4418,7 @@
       }
     });
     window.addEventListener('homelabthemechange', function () {
+      updateThemeColor();
       if (panel.hidden) {
         return;
       }

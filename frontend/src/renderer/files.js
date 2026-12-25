@@ -1565,7 +1565,7 @@ if (typeof module !== 'undefined') {
     const toggle = make('button', undefined, {
       class: 'tree-toggle', 'aria-label': isOpen ? 'Collapse' : 'Expand',
     });
-    setIconButton(toggle, isOpen ? 'chevron-down' : 'chevron-right', 'sm', isOpen ? '▼' : '▶');
+    setIconButton(toggle, isOpen ? 'chevron-down' : 'chevron-right', 'md', isOpen ? '▼' : '▶');
     li.appendChild(toggle);
     li.appendChild(make('span', '📁', { class: 'file-icon' }));
 
@@ -1606,7 +1606,7 @@ if (typeof module !== 'undefined') {
     toggle.addEventListener('click', function () {
       const open = !childUl.classList.contains('hidden');
       childUl.classList.toggle('hidden', open);
-      setIconButton(toggle, open ? 'chevron-right' : 'chevron-down', 'sm', open ? '▶' : '▼');
+      setIconButton(toggle, open ? 'chevron-right' : 'chevron-down', 'md', open ? '▶' : '▼');
       toggle.setAttribute('aria-label', open ? 'Expand' : 'Collapse');
       if (open) expandedPaths.delete(relPath);
       else expandedPaths.add(relPath);

@@ -9,6 +9,9 @@
 //     row (UI-DR-21: the actions do not shrink, so the body collapsed and the
 //     buttons cut through the stats at 560 px);
 //   - the folder name still has width (it elided to nothing when squeezed);
+//   - a folder view's title and search box stay readable and do not overlap
+//     the sort control (at 320 px the title elided and the search box was
+//     squeezed beside it);
 //   - a device row's last-used meta does not run under the Revoke button and
 //     is not clipped (UI-DR-20: the meta track can shrink to zero).
 //
@@ -84,6 +87,48 @@ module.exports = [
       if (box.right > window.innerWidth + 1) throw new Error('the overall line leaves the window');
       return { stats: stats.length, overall: line.textContent };
     })()` },
+
+  // ---- Folder view: the title and the search box stay readable ----
+  { click: '.folder-card .open-folder-btn' },
+  { wait: "document.querySelector('#file-list li.file-item')" },
+  { eval: `(() => {
+      ${round}
+      ${overlaps}
+      const area = document.querySelector('.file-browser-header .breadcrumb-area');
+      const title = document.querySelector('.breadcrumb-root');
+      const search = document.getElementById('file-search-input');
+      const select = document.getElementById('file-sort-select');
+      if (!area || !title || !search || !select) {
+        throw new Error('folder header or controls are missing');
+      }
+      if (area.scrollWidth > area.clientWidth + 1) {
+        throw new Error('folder title overflows its area: ' + area.scrollWidth
+          + ' > ' + area.clientWidth);
+      }
+      const t = title.getBoundingClientRect();
+      const a = area.getBoundingClientRect();
+      if (t.width < 120) throw new Error('folder title is squeezed to ' + round(t.width) + ' px');
+      if (t.right > a.right + 1) {
+        throw new Error('folder title ends at ' + round(t.right) + ' px, past its area at '
+          + round(a.right));
+      }
+      const s = search.getBoundingClientRect();
+      const minSearch = window.innerWidth <= 400 ? 200 : 240;
+      if (s.width < minSearch) {
+        throw new Error('folder search box is ' + round(s.width) + ' px wide, expected at least '
+          + minSearch);
+      }
+      if (overlaps(s, select.getBoundingClientRect())) {
+        throw new Error('folder search box overlaps the sort control');
+      }
+      if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+        throw new Error('the page scrolls sideways: ' + document.documentElement.scrollWidth
+          + ' > ' + window.innerWidth);
+      }
+      return { title: round(t.width), search: round(s.width) };
+    })()` },
+  { click: '#all-folders-btn' },
+  { wait: "document.querySelector('.folder-card')" },
 
   // ---- Account: device rows ----
   { click: '#header-avatar' },

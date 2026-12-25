@@ -22,13 +22,13 @@ const allSources = () => SCRIPTS.map(sourceOf).join('\n');
 
 const childClasses = (row) => [...row.children].map((el) => el.className);
 
-// Every `@media (max-width: 600px)` block in the stylesheet, braces balanced,
-// with its start offset. There are two such blocks, and one holds both the
-// activity and device rules, so tests select a block by the selectors it
-// contains.
-function mediaBlocksOf(css) {
+// Every `@media (max-width: <px>)` block in the stylesheet, braces balanced,
+// with its start offset. At 600 px there are two such blocks, and one holds
+// both the activity and device rules, so tests select a block by the selectors
+// it contains.
+function mediaBlocksOf(css, px = 600) {
   const blocks = [];
-  const re = /@media\s*\(\s*max-width\s*:\s*600px\s*\)\s*\{/g;
+  const re = new RegExp(`@media\\s*\\(\\s*max-width\\s*:\\s*${px}px\\s*\\)\\s*\\{`, 'g');
   let m;
   while ((m = re.exec(css))) {
     const open = css.indexOf('{', m.index);
@@ -5041,6 +5041,40 @@ describe('file tree subgrid', () => {
     expect(mediaAt).toBeGreaterThan(actionsPinAt);
   });
 
+  test('S4b: the stylesheet declares the chevron box, right-aligned tooltips and the 400 px title/search stack', () => {
+    const styles = sourceOf('styles.css');
+
+    // The tree chevron is a 20px box in full text colour, not muted.
+    const treeToggle = /\.tree-toggle\s*\{([^}]*)\}/.exec(styles);
+    expect(treeToggle).toBeTruthy();
+    expect(treeToggle[1]).toMatch(/color\s*:\s*var\(--color-text\)/);
+    expect(treeToggle[1]).toMatch(/width\s*:\s*20px/);
+    expect(treeToggle[1]).toMatch(/height\s*:\s*20px/);
+    expect(treeToggle[1]).not.toMatch(/var\(--color-muted\)/);
+
+    // Tooltips on the row's last columns align to the right edge instead of
+    // spilling past the list.
+    const actionTooltip = /\.file-actions\s+\[data-tooltip\]::after\s*\{([^}]*)\}/.exec(styles);
+    expect(actionTooltip).toBeTruthy();
+    expect(actionTooltip[1]).toMatch(/left\s*:\s*auto/);
+    expect(actionTooltip[1]).toMatch(/right\s*:\s*0\b/);
+    expect(actionTooltip[1]).toMatch(/transform\s*:\s*none/);
+
+    // At 400 px and below the folder title row and the search box each take a
+    // full line, and the rule sits after the base .file-search-wrap rule so
+    // the cascade lets it win.
+    const narrow400 = mediaBlocksOf(styles, 400);
+    const hasSearch = (b) => /\.file-search-wrap\s*\{[^}]*flex\s*:\s*1\s+1\s+100%/.test(b.body);
+    const hasArea = (b) => /\.file-browser-header\s+\.breadcrumb-area\s*\{[^}]*flex\s*:\s*1\s+1\s+100%/.test(b.body);
+    expect(narrow400.some(hasSearch)).toBe(true);
+    expect(narrow400.some(hasArea)).toBe(true);
+    const folderNarrow = narrow400.find((b) => hasSearch(b) && hasArea(b));
+    expect(folderNarrow).toBeTruthy();
+    const baseSearchAt = styles.search(/\.file-search-wrap\s*\{/);
+    expect(baseSearchAt).toBeGreaterThanOrEqual(0);
+    expect(folderNarrow.start).toBeGreaterThan(baseSearchAt);
+  });
+
   test('S5: the folder name is keyboard operable — click, Enter and Space all open the folder', async () => {
     const env = load({});
     env.bridge.readDirectory.mockResolvedValue(nestedEntries());
@@ -5829,11 +5863,17 @@ describe('file tree chevron toggle', () => {
 
     expect(toggle().textContent).toBe('');
     expect(toggle().getAttribute('aria-label')).toBe('Expand');
+    const svg = toggle().querySelector('svg.icon');
+    expect(svg.getAttribute('width')).toBe('16');
+    expect(svg.getAttribute('height')).toBe('16');
     expect(togglePath()).toBe(ICONS['chevron-right']);
 
     await click(toggle());
     expect(toggle().textContent).toBe('');
     expect(toggle().getAttribute('aria-label')).toBe('Collapse');
+    const openSvg = toggle().querySelector('svg.icon');
+    expect(openSvg.getAttribute('width')).toBe('16');
+    expect(openSvg.getAttribute('height')).toBe('16');
     expect(togglePath()).toBe(ICONS['chevron-down']);
 
     await click(toggle());

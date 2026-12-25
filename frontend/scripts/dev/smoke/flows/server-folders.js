@@ -12,12 +12,14 @@ const GONE = '2026-03-16/IMG_0002.jpg';
 const INDENT_PX = 20;
 
 /**
- * Each row of the open tree has its depth indent, its arrow is on top and clear
- * of the icon, and the actions keep one right edge. `rows` is [label, page JS,
- * depth, has an arrow]; the first row is at depth 0.
+ * Each row of the open tree has its depth indent, its arrow is 16x16, uses the
+ * body text colour, is on top and clear of the icon, and the actions keep one
+ * right edge. `rows` is [label, page JS, depth, has an arrow]; the first row is
+ * at depth 0.
  */
 async function treeGeometry(t, rows) {
   const boxes = [];
+  const textColor = await t.eval("getComputedStyle(document.body).color");
   for (const [label, rowJs, depth, isDir] of rows) {
     const box = await t.eval(`(() => {
       const row = ${rowJs};
@@ -34,6 +36,7 @@ async function treeGeometry(t, rows) {
         const hit = document.elementFromPoint(arrow.left + arrow.width / 2, arrow.top + arrow.height / 2);
         out.arrow = {
           left: arrow.left, width: arrow.width, height: arrow.height,
+          color: getComputedStyle(toggle).color,
           onTop: !!hit && toggle.contains(hit),
           gap: out.icon - arrow.right,
         };
@@ -59,6 +62,12 @@ async function treeGeometry(t, rows) {
     if (!arrow) continue;
     if (!(arrow.width > 0 && arrow.height > 0 && arrow.onTop && arrow.gap >= 0)) {
       t.fail(box.label + ' arrow is not visible: ' + js(arrow));
+    }
+    if (Math.abs(arrow.width - 16) > 0.5 || Math.abs(arrow.height - 16) > 0.5) {
+      t.fail(box.label + ' arrow is ' + arrow.width + 'x' + arrow.height + ', expected 16x16');
+    }
+    if (arrow.color !== textColor) {
+      t.fail(box.label + ' arrow colour is ' + arrow.color + ', expected the text colour ' + textColor);
     }
     if (!near(arrow.left - top.arrow.left, indent)) {
       t.fail(box.label + ' arrow indent is ' + (arrow.left - top.arrow.left) + ' px, expected ' + indent);

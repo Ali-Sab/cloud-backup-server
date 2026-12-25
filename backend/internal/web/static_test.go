@@ -42,6 +42,7 @@ func requireInOrder(t *testing.T, src, first, second string) {
 func TestAppJSAssignsNoHTMLFromData(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 	require.NotRegexp(t, `innerHTML\s*=\s*[^'"\x60]`, src)
+	require.NotContains(t, src, "innerHTML")
 	require.NotContains(t, src, "insertAdjacentHTML")
 	require.NotRegexp(t, `document\.write`, src)
 	require.NotRegexp(t, `outerHTML\s*=`, src)
@@ -86,12 +87,12 @@ func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
 		// PLAN-35 delete-forever warnings.
 		"'Items from this folder that are listed separately in the bin are deleted too.'",
 		"'Items that are listed separately in the bin are deleted too.'",
-		// One-shot notice after an automatic file-to-bin move.
-		"'The file went to the bin.'",
-		"setNotice(",
+		// Delete outcomes are a toast that names what moved.
+		"'Moved ' + name + ' to the bin.'",
+		"'Moved ' + folder.name + ' to the bin.'",
 		// Restore provenance is a version number, never the version row id.
-		"'restored from v '",
-		"'restored from an earlier version'",
+		"'Restored from v' + src.version",
+		"'Restored from an earlier version'",
 		// Endpoints and request fields.
 		"confirm_name",
 		"'/account/data'",
@@ -99,19 +100,21 @@ func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
 		"'/bin/'",
 		"'/restore'",
 		"'/auth/logout'",
+		"'/file/content?path='",
+		"'/file/preview?path='",
 	} {
 		require.Contains(t, src, want)
 	}
 }
 
 // TestAppJSRestoreProvenanceUsesVersionNumber pins the wiring, not just the wording:
-// the version row that is looked up by id supplies the number printed after "v ".
+// the version row that is looked up by id supplies the number printed after "v".
 func TestAppJSRestoreProvenanceUsesVersionNumber(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 	require.Contains(t, src, "byID.get(v.restored_from_version_id)")
-	require.Contains(t, src, "'restored from v ' + src.version")
-	// A raw version id printed after "v " would pass the literal scan but be wrong.
-	require.NotRegexp(t, `'restored from v '\s*\+\s*v\.`, src)
+	require.Contains(t, src, "'Restored from v' + src.version")
+	// A raw version id printed after "v" would pass the literal scan but be wrong.
+	require.NotRegexp(t, `'Restored from v'\s*\+\s*v\.`, src)
 }
 
 // TestAppJSTypedConfirmsMatchTheirRequests asserts that each fixed-phrase confirmation
@@ -119,15 +122,12 @@ func TestAppJSRestoreProvenanceUsesVersionNumber(t *testing.T) {
 func TestAppJSTypedConfirmsMatchTheirRequests(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 
-	account := appSection(t, src, "deleteAllButton.addEventListener('click'", "actions.appendChild(deleteAllButton)")
-	// The input label says what to type, so there is no second line with it.
-	require.NotContains(t, account, "warn:")
-	require.Regexp(t, `expected:\s*'DELETE ALL'[\s\S]*api\('DELETE', '/account/data', \{confirm: 'DELETE ALL'\}\)`, account)
+	account := appSection(t, src, "deleteAllButton.addEventListener('click'", "panel.appendChild(deleteAllButton)")
+	require.Regexp(t, `field:\s*\{confirm:\s*'DELETE ALL'\}[\s\S]*api\('DELETE', '/account/data', \{confirm: 'DELETE ALL'\}\)`, account)
 	require.NotContains(t, account, "EMPTY BIN")
 
-	empty := appSection(t, src, "emptyButton.addEventListener('click'", "actions.appendChild(emptyButton)")
-	require.NotContains(t, empty, "warn:")
-	require.Regexp(t, `expected:\s*'EMPTY BIN'[\s\S]*api\('DELETE', '/bin', \{confirm: 'EMPTY BIN'\}\)`, empty)
+	empty := appSection(t, src, "emptyButton.addEventListener('click'", "danger.appendChild(emptyButton)")
+	require.Regexp(t, `field:\s*\{confirm:\s*'EMPTY BIN'\}[\s\S]*api\('DELETE', '/bin', \{confirm: 'EMPTY BIN'\}\)`, empty)
 	require.NotContains(t, empty, "DELETE ALL")
 }
 
@@ -135,39 +135,74 @@ func TestAppJSTypedConfirmsMatchTheirRequests(t *testing.T) {
 // dialog checks, so the folder name cannot be dropped from either side.
 func TestAppJSFolderDeleteConfirmsWithTypedName(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	block := appSection(t, src, "deleteButton.addEventListener('click'", "function viewTree(")
-	require.Regexp(t, `expected:\s*folder\.name[\s\S]*api\('DELETE', '/folders/' \+ id, \{confirm_name: folder\.name\}\)`, block)
+	block := appSection(t, src, "deleteButton.addEventListener('click'", "function loadDayInto(")
+	require.Regexp(t, `field:\s*\{confirm:\s*folder\.name\}[\s\S]*api\('DELETE', '/folders/' \+ id, \{confirm_name: folder\.name\}\)`, block)
 	// This flow is confirmed by the typed folder name, not a fixed phrase.
-	require.NotRegexp(t, `expected:\s*'`, block)
+	require.NotRegexp(t, `confirm:\s*'`, block)
 }
 
 // TestAppJSTypedConfirmLabelsTheInput pins the label that says what to type, the trimmed
 // comparison, and the button state that follows the input.
 func TestAppJSTypedConfirmLabelsTheInput(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	require.Contains(t, src, `'Type "' + expected + '" to confirm'`)
-	require.Contains(t, src, "straightQuotes(value.trim()) === straightQuotes(expected)")
+	require.Contains(t, src, "fill(label, ['Type ', codeEl(opts.field.confirm), ' to confirm'])")
+	require.Contains(t, src, "straightQuotes(value.trim()) === straightQuotes(opts.field.confirm)")
 
-	dialog := appSection(t, src, "function askDialog(", "function ask(opts)")
-	require.Regexp(t, `getElementById\('confirm-label'\)\.textContent = opts\.label \|\| ''`, dialog)
+	dialog := appSection(t, src, "function askDialog(", "/* ---------- folder cache")
+	require.Contains(t, dialog, "getElementById('dialog')")
+	require.Contains(t, dialog, "title.id = 'dlgTitle'")
+	require.Contains(t, dialog, "desc.id = 'dlgDesc'")
+	require.Contains(t, dialog, "input.id = 'dlgInput'")
+	require.Contains(t, dialog, "err.id = 'dlgErr'")
 	require.Contains(t, dialog, "addEventListener('input', update)")
 	require.Contains(t, dialog, "removeEventListener('input', update)")
-	require.Contains(t, dialog, "okButton.disabled = false")
+	require.Contains(t, dialog, "ok.disabled = !result.ok")
 	// The button is only a hint: the click handler still checks the value.
-	require.Regexp(t, `function onOk\(\)[\s\S]*!opts\.confirm\(value\)`, dialog)
+	require.Regexp(t, `function onOkClick\(\)[\s\S]*var result = validate\(\)[\s\S]*if \(!result\.ok\)`, dialog)
+	// Typed text fields are not capitalised or corrected by phone keyboards.
+	for _, want := range []string{"input.autocomplete = 'off'", "setAttribute('autocapitalize', 'none')", "setAttribute('autocorrect', 'off')", "input.spellcheck = false"} {
+		require.Contains(t, dialog, want)
+	}
 
 	css := readStatic(t, "static/style.css")
-	// A long folder name must wrap in the message too, not only in the label.
-	require.Regexp(t, `#confirm-msg p\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
-	require.Regexp(t, `#confirm-input-row label\s*\{[^}]*display:\s*block`, css)
-	require.Regexp(t, `#confirm-input-row label\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+	// A long folder name must wrap in the message and the label too.
+	require.Regexp(t, `\.dlg-desc\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+	require.Regexp(t, `\.dlg-field label\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+	require.Regexp(t, `\.dlg-title\s*\{[^}]*overflow-wrap:\s*anywhere`, css)
+	// The dialog becomes a bottom sheet on a phone.
+	require.Regexp(t, `@media \(max-width: 600px\)[\s\S]*\.dlg\s*\{[^}]*border-radius:\s*22px 22px 0 0`, css)
 }
 
 func TestIndexHTMLConfirmInput(t *testing.T) {
 	src := readStatic(t, "static/index.html")
-	require.Contains(t, src, `<label for="confirm-input" id="confirm-label"></label>`)
-	// A phone keyboard must not capitalise or correct a name that must match exactly.
-	for _, want := range []string{`autocapitalize="none"`, `autocorrect="off"`, `spellcheck="false"`} {
+	require.Contains(t, src, `<dialog class="dlg" id="dialog" aria-labelledby="dlgTitle" aria-describedby="dlgDesc"></dialog>`)
+	app := readStatic(t, "static/app.js")
+	require.Contains(t, app, "input.id = 'dlgInput'")
+	require.Contains(t, app, "aria-label")
+}
+
+// TestIndexHTMLShell pins the accessible shell landmarks the design depends on.
+func TestIndexHTMLShell(t *testing.T) {
+	src := readStatic(t, "static/index.html")
+	for _, want := range []string{
+		`<a class="skip" href="#view">Skip to content</a>`,
+		`id="topbar"`,
+		`id="mainNav"`,
+		`aria-label="Main"`,
+		`id="themeBtn"`,
+		`aria-expanded="false"`,
+		`aria-controls="themePanel"`,
+		`id="signoutBtn"`,
+		`id="themePanel"`,
+		`<main id="view" tabindex="-1"></main>`,
+		`id="tabbar"`,
+		`aria-labelledby="dlgTitle"`,
+		`aria-describedby="dlgDesc"`,
+		`id="toast"`,
+		`role="status"`,
+		`id="announcer"`,
+		`viewport-fit=cover`,
+	} {
 		require.Contains(t, src, want)
 	}
 }
@@ -176,52 +211,55 @@ func TestIndexHTMLConfirmInput(t *testing.T) {
 // folder, off the pages of its subfolders.
 func TestAppJSFolderActionsOnlyAtTheTop(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	require.Regexp(t, `dir === ''\)\s*\{\s*addFolderActions\(`, src)
+	require.Regexp(t, `if \(isTop\) \{[\s\S]*manageFolderPanel\(token, id, folder\)`, src)
 	// The definition and the one guarded call: no other path can add the buttons.
-	require.Equal(t, 2, strings.Count(src, "addFolderActions("))
+	require.Equal(t, 2, strings.Count(src, "manageFolderPanel("))
 
-	tree := appSection(t, src, "function renderTree(", "function addFolderActions(")
+	tree := appSection(t, src, "function renderTreeInto(", "function manageFolderPanel(")
 	require.NotContains(t, tree, "'Rename'")
-	require.NotContains(t, tree, "'Delete from server'")
+	require.NotContains(t, tree, "'Delete from server")
 
-	actions := appSection(t, src, "function addFolderActions(", "function getFolder(")
+	actions := appSection(t, src, "function manageFolderPanel(", "function loadDayInto(")
 	require.Contains(t, actions, "'Rename'")
-	require.Contains(t, actions, "'Delete from server'")
-	require.Contains(t, actions, `'Move all of "' + folder.name + '" (' + count + ') to the bin?'`)
+	require.Contains(t, actions, "'Delete from server\\u2026'")
+	require.Contains(t, actions, "The folder and its ")
 	require.Contains(t, actions, "folder.file_count === 1 ? '1 file'")
+	require.Contains(t, actions, "'Move to bin'")
 	require.NotContains(t, actions, "warn:")
 
-	rename := appSection(t, src, "function askRename(", "function route()")
-	require.Contains(t, rename, `'Rename "' + currentName + '"'`)
-	require.Contains(t, rename, "label: 'Folder name'")
+	rename := appSection(t, src, "renameButton.addEventListener('click'", "deleteButton.addEventListener('click'")
+	require.Contains(t, rename, "title: 'Rename folder'")
+	require.Contains(t, rename, "label: ['Folder name']")
+	require.Contains(t, rename, "'Enter a name of 1 to 100 characters.'")
+	require.NotContains(t, rename, "route()")
 }
 
 // TestAppJSDeleteVersionWarnsAndRequestsVersionDelete proves the PLAN-30 warning is
-// referenced in the delete-version flow too, and that the untyped confirm guards the
-// version request rather than the file request.
+// referenced in the delete-version flow too, and that the stale-route guard is before
+// the version request.
 func TestAppJSDeleteVersionWarnsAndRequestsVersionDelete(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	block := appSection(t, src, "function deleteVersion(", "function renderSearchResults(")
+	block := appSection(t, src, "function deleteVersion(", "function viewSearch(")
 
 	require.Contains(t, block, "'This is the only remaining version. The whole file goes to the bin.'")
 	// The current version gets the warning that fits the devices of all the versions.
 	require.Regexp(t, `file\.current\.id === v\.id[\s\S]*warns\.push\(computerWarning\(versions\)\)`, block)
 
 	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
-	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
+	requireInOrder(t, block, "token !== routeToken", "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
 	// Untyped confirmation: a fixed phrase here would need typed input.
 	require.NotContains(t, block, "{confirm:")
 }
 
 // TestAppJSDeleteFileWarnsAndRequestsFileDelete pins the still-on-a-computer warning to
-// the file delete flow and the untyped confirm to the file request.
+// the file delete flow and the stale-route guard to the file request.
 func TestAppJSDeleteFileWarnsAndRequestsFileDelete(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 	block := appSection(t, src, "deleteFileButton.addEventListener('click'", "function deleteVersion(")
 
 	require.Regexp(t, `file\.missing_since === null[\s\S]*warns\.push\(computerWarning\(versions\)\)`, block)
 	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
-	requireInOrder(t, block, "expected: null", "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
+	requireInOrder(t, block, "token !== routeToken", "api('DELETE', '/folders/' + id + '/file?path=' + encodeURIComponent(file.path))")
 	require.NotContains(t, block, "/versions/")
 }
 
@@ -235,24 +273,34 @@ func TestAppJSPhoneImportWarningNeedsEveryVersion(t *testing.T) {
 	require.Contains(t, block, "versions.every(")
 	require.Contains(t, block, "v.device_name === 'phone import'")
 	require.Contains(t, block, "return imported ? phoneImportWarning : stillOnComputerWarning;")
-	// The page matches the name that the importer stores on its versions.
 	require.Equal(t, "phone import", importer.DeviceName)
 }
 
-// TestAppJSBinRestoreAndPurgeWiring pairs each bin request with its own untyped confirm
-// and rejects a restore that would delete or a purge that would hit the restore route.
+// TestAppJSBinRestoreAndPurgeWiring pairs each bin request with its own action: Restore is
+// direct (no dialog), and Delete forever still goes through a dialog and the purge route.
 func TestAppJSBinRestoreAndPurgeWiring(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 
-	restore := appSection(t, src, "restoreButton.addEventListener('click'", "row.appendChild(restoreButton)")
+	restore := appSection(t, src, "restoreButton.addEventListener('click'", "acts.appendChild(restoreButton)")
 	require.Contains(t, restore, "api('POST', '/bin/' + item.id + '/restore')")
-	requireInOrder(t, restore, "expected: null", "api('POST', '/bin/' + item.id + '/restore')")
+	requireInOrder(t, restore, "token !== routeToken", "api('POST', '/bin/' + item.id + '/restore')")
 	require.NotContains(t, restore, "api('DELETE'")
+	require.NotContains(t, restore, "askDialog(")
 
-	purge := appSection(t, src, "purgeButton.addEventListener('click'", "row.appendChild(purgeButton)")
+	purge := appSection(t, src, "purgeButton.addEventListener('click'", "acts.appendChild(purgeButton)")
 	require.Contains(t, purge, "api('DELETE', '/bin/' + item.id)")
-	requireInOrder(t, purge, "expected: null", "api('DELETE', '/bin/' + item.id)")
+	requireInOrder(t, purge, "token !== routeToken", "api('DELETE', '/bin/' + item.id)")
 	require.NotContains(t, purge, "/restore")
+	require.Contains(t, purge, "askDialog(")
+}
+
+// TestAppJSEmptyBinGuarded proves the Empty bin panel is only built when items exist.
+func TestAppJSEmptyBinGuarded(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	bin := appSection(t, src, "function viewBin(", "/* ---------- global events")
+	requireInOrder(t, bin, "if (items.length === 0) {", "var emptyButton = el('button', 'btn danger')")
+	require.Contains(t, bin, "'The bin is empty'")
+	require.Contains(t, bin, "'Empty the bin'")
 }
 
 // TestAppJSDestructiveFlowsGuardAgainstStaleRoute proves each destructive continuation
@@ -271,7 +319,7 @@ func TestAppJSDestructiveFlowsGuardAgainstStaleRoute(t *testing.T) {
 		{
 			"folder delete",
 			"deleteButton.addEventListener('click'",
-			"function viewTree(",
+			"function loadDayInto(",
 			"api('DELETE', '/folders/' + id, {confirm_name: folder.name})",
 		},
 		{
@@ -283,7 +331,7 @@ func TestAppJSDestructiveFlowsGuardAgainstStaleRoute(t *testing.T) {
 		{
 			"version delete",
 			"function deleteVersion(",
-			"function renderSearchResults(",
+			"function viewSearch(",
 			"api('DELETE', '/folders/' + id + '/versions/' + v.id)",
 		},
 		{
@@ -295,19 +343,19 @@ func TestAppJSDestructiveFlowsGuardAgainstStaleRoute(t *testing.T) {
 		{
 			"delete all",
 			"deleteAllButton.addEventListener('click'",
-			"actions.appendChild(deleteAllButton)",
+			"panel.appendChild(deleteAllButton)",
 			"api('DELETE', '/account/data', {confirm: 'DELETE ALL'})",
 		},
 		{
 			"empty bin",
 			"emptyButton.addEventListener('click'",
-			"actions.appendChild(emptyButton)",
+			"danger.appendChild(emptyButton)",
 			"api('DELETE', '/bin', {confirm: 'EMPTY BIN'})",
 		},
 		{
 			"purge",
 			"purgeButton.addEventListener('click'",
-			"row.appendChild(purgeButton)",
+			"acts.appendChild(purgeButton)",
 			"api('DELETE', '/bin/' + item.id)",
 		},
 	}
@@ -330,22 +378,21 @@ func TestAppJSNavigateReusesRouteForSameHash(t *testing.T) {
 	require.Contains(t, block, "location.hash === hash")
 	requireInOrder(t, block, "location.hash === hash", "route()")
 	requireInOrder(t, block, "route()", "location.hash = hash")
-	// The equal branch must return, so it cannot fall through and assign the hash too.
 	require.Regexp(t, `location\.hash === hash\)\s*\{\s*route\(\);\s*return;\s*\}`, block)
 }
 
-// TestAppJSTreeDirShowsMissingBadge pins the label on a missing directory in the tree,
-// after the missing_since guard and on the textContent sink that addText provides.
+// TestAppJSTreeDirShowsMissingBadge pins the label on a missing directory row and on the
+// textContent sink that addText provides.
 func TestAppJSTreeDirShowsMissingBadge(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	dirBranch := appSection(t, src, "if (entry.type === 'dir') {", "} else {")
+	dirRow := appSection(t, src, "function dirRowNode(", "function fileRowNode(")
 
-	require.Contains(t, dirBranch, "entry.missing_since !== null")
-	require.Contains(t, dirBranch, "entry.missing_since !== undefined")
-	requireInOrder(t, dirBranch, "entry.missing_since !== undefined", "addText(row, 'Not on computer', 'span', 'badge')")
-	require.NotRegexp(t, `innerHTML`, dirBranch, "the badge text is never HTML")
+	require.Contains(t, dirRow, "entry.missing_since !== null")
+	require.Contains(t, dirRow, "entry.missing_since !== undefined")
+	requireInOrder(t, dirRow, "entry.missing_since !== undefined", "Not on computer")
+	require.NotRegexp(t, `innerHTML`, dirRow, "the badge text is never HTML")
 
-	sink := appSection(t, src, "function addText(", "function clearView(")
+	sink := appSection(t, src, "function el(tag", "function link(")
 	require.Contains(t, sink, "node.textContent = text;")
 }
 
@@ -356,7 +403,7 @@ func TestAppJSNotOnComputerWording(t *testing.T) {
 	require.Contains(t, src, "missing: {title: 'Not on computer', one: 'File', empty: 'No files are missing from the computer. Empty folders may be.'}")
 	require.NotContains(t, src, "addText(row, 'missing', 'span', 'badge')", "every badge says Not on computer")
 	// The count line of that list, and the folder badge, count files only.
-	require.Contains(t, src, "noun = (rows.length === 1 ? 'file' : 'files') + ' not on computer';")
+	require.Contains(t, src, "(rows.length === 1 ? 'file' : 'files') + ' not on computer'")
 	require.Contains(t, src, "if (f.missing_file_count > 0) {")
 	require.NotContains(t, src, "f.missing_count", "missing_count includes dirs, which the list does not show")
 }
@@ -384,14 +431,17 @@ func TestIndexHTMLIsStatic(t *testing.T) {
 
 func TestAppJSTogglesNavWithSession(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	// The nav starts hidden in index.html and is shown only after a successful
-	// API call, so a signed-out page cannot offer Sign out and Sign in together.
-	require.Contains(t, readStatic(t, "static/index.html"), `<nav id="main-nav" hidden>`)
-	require.Contains(t, src, "nav.hidden = !on")
+	index := readStatic(t, "static/index.html")
+	// The nav containers start empty and are rendered from the session state, so a
+	// signed-out page cannot offer Sign out and Sign in together.
+	require.Contains(t, index, `<nav class="navpills" id="mainNav" aria-label="Main"></nav>`)
+	require.Contains(t, index, `<nav class="tabbar" id="tabbar" aria-label="Main"></nav>`)
+	require.Contains(t, src, "function setSignedIn(on)")
+	require.Contains(t, src, "nav.textContent = '';")
 	requireInOrder(t, src, "function viewSignIn()", "setSignedIn(false)")
-	requireInOrder(t, src, "setSignedIn(false)", "You are signed out.")
+	requireInOrder(t, src, "setSignedIn(false)", "'You are signed out.'")
 	requireInOrder(t, src, "res.status === 200", "setSignedIn(true)")
-	require.Contains(t, readStatic(t, "static/style.css"), "nav[hidden]")
+	require.Contains(t, readStatic(t, "static/style.css"), `body[data-signedout="1"] .signout`)
 }
 
 // TestAppJSPhotoPreview pins the photo view: an <img> on the preview route for the listed
@@ -412,9 +462,11 @@ func TestAppJSPhotoPreview(t *testing.T) {
 		require.NotContains(t, src, banned)
 	}
 	// Paths of one account must not stay in the page after it signs out.
-	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	signIn := appSection(t, src, "function viewSignIn()", "/* ---------- navigation shell")
 	require.Contains(t, signIn, "siblings = null;")
 	require.Contains(t, signIn, "lastFile = null;")
+	require.Contains(t, signIn, "media = null;")
+	require.Contains(t, signIn, "state.folders = null;")
 }
 
 // TestAppJSVideoAndLiveMotion pins the video player and the Live Photo motion: no video
@@ -428,18 +480,16 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 		"'/Live'",
 		"'Play motion'",
 		"'Stop'",
-		"'Loading…'",
+		"Loading\\u2026",
 		"'The connection was lost. Reload the page to try again.'",
 		"'The motion could not be played here.'",
 		"'This video could not be played here. Use Download to get the file.'",
-		// A HEIC Live Photo in a browser without HEIC: the clip is the picture.
 		"'This browser cannot show HEIC photos. The picture below is from the motion clip. Use Download to get the photo.'",
 		"'This browser cannot play its motion either.'",
 	} {
 		require.Contains(t, src, want)
 	}
 
-	// A top-level function of app.js ends at the first brace with two spaces before it.
 	player := appSection(t, src, "function showVideo(", "\n  }\n")
 	require.Contains(t, player, "video.preload = 'metadata';")
 	require.Contains(t, player, "setAttribute('playsinline', '')")
@@ -448,7 +498,6 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 	live := appSection(t, src, "function addLiveMotion(", "\n  }\n")
 	require.Contains(t, live, "video.muted = true;")
 	require.Contains(t, live, "video.preload = 'auto';")
-	// With no still, the page reads only the metadata first.
 	require.Contains(t, live, "video.preload = 'metadata';")
 	require.Contains(t, live, "setAttribute('playsinline', '')")
 	require.NotContains(t, live, "controls")
@@ -460,17 +509,17 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 		require.NotContains(t, src, banned)
 	}
 
-	// The swipe only watches touches. It must not take scroll, zoom or the long press away.
-	require.NotContains(t, src, "preventDefault")
+	// The swipe only watches touches and must not take scroll, zoom or the long press away.
 	swipe := appSection(t, src, "function addSwipe(", "\n  }\n")
+	require.NotContains(t, swipe, "preventDefault")
 	require.Contains(t, swipe, "'touchstart'")
 	require.Contains(t, swipe, "'touchend'")
 	require.Regexp(t, `passive:\s*true`, swipe)
 
 	// A detached video still downloads, so both paths that empty the view stop it first.
-	clearing := appSection(t, src, "function clearView(", "function setNotice(")
+	clearing := appSection(t, src, "function clearView(", "function fmtBytes(")
 	requireInOrder(t, clearing, "stopMedia();", "view.textContent = '';")
-	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	signIn := appSection(t, src, "function viewSignIn()", "/* ---------- navigation shell")
 	requireInOrder(t, signIn, "stopMedia();", "view.textContent = '';")
 
 	// The same for the failed sign-in check and for an error that replaces the page.
@@ -491,14 +540,145 @@ func TestAppJSVideoAndLiveMotion(t *testing.T) {
 // and each request that changes data makes the list stale.
 func TestAppJSBrowse(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	signIn := appSection(t, src, "function viewSignIn()", "function askDialog(")
+	signIn := appSection(t, src, "function viewSignIn()", "/* ---------- navigation shell")
 	require.Contains(t, signIn, "media = null;")
-	request := appSection(t, src, "function api(", "function viewSignIn()")
+	require.Contains(t, signIn, "state.folders = null;")
+	request := appSection(t, src, "function api(", "function recall(")
 	require.Regexp(t, `method !== 'GET'[\s\S]*media = null;`, request)
+	require.Regexp(t, `method !== 'GET'[\s\S]*state\.folders = null;`, request)
 }
 
-func TestStyleCSSHasDarkMode(t *testing.T) {
+func TestStyleCSSHasThemeTokens(t *testing.T) {
 	src := readStatic(t, "static/style.css")
 	require.NotEmpty(t, src)
-	require.Contains(t, src, "prefers-color-scheme: dark")
+	for _, want := range []string{
+		`[data-theme="aurora"]`,
+		`[data-theme="paper"]`,
+		`--bg: #0a0e19`,
+		`--bg: #f7f5f0`,
+		`[data-theme="aurora"][data-scheme="nebula"]`,
+		`[data-theme="paper"][data-scheme="forest"]`,
+		`--accent-text: #a78bfa`,
+		`--accent-text: #2f6d4f`,
+		`prefers-reduced-motion: reduce`,
+		`@font-face`,
+		`url("/backup/fonts/inter-latin-wght-normal.woff2")`,
+		`url("/backup/fonts/jetbrains-mono-latin-wght-normal.woff2")`,
+		`@media (max-width: 879px)`,
+		`@media (max-width: 1019px)`,
+		`@media (max-width: 600px)`,
+	} {
+		require.Contains(t, src, want)
+	}
+	// The old global theme switch is gone; family attributes own the palette.
+	require.NotContains(t, src, "prefers-color-scheme: dark")
+}
+
+// TestAppJSThemeContract pins the theme keys and panel wiring that theme.js owns.
+func TestAppJSThemeContract(t *testing.T) {
+	theme := readStatic(t, "static/theme.js")
+	for _, want := range []string{
+		"var KEY = 'theme';",
+		"store('theme-' + next.family, next.scheme);",
+		"'homelabthemechange'",
+		"lastSchemeFor: lastSchemeFor",
+	} {
+		require.Contains(t, theme, want)
+	}
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		"window.homelabTheme",
+		"homelabthemechange",
+		"famcard",
+		"data-family",
+		"data-scheme",
+		"aria-expanded",
+		"themePanel",
+	} {
+		require.Contains(t, src, want)
+	}
+}
+
+// TestAppJSRouteLifecycle pins title updates, h1 focus, announcer and the hash routes.
+func TestAppJSRouteLifecycle(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		"document.title =",
+		"h1.focus({preventScroll: true})",
+		"h1.tabIndex = -1",
+		"'#/bin'",
+		"'#/search'",
+		"'#/history'",
+		"'#/devices'",
+		"hashchange",
+		"history.replaceState(null, '', '#/search?f='",
+		"#/f/' + id + '/type?kind='",
+		"#/f/' + id + '/file?path='",
+		"getElementById('announcer')",
+	} {
+		require.Contains(t, src, want)
+	}
+}
+
+// TestAppJSCalendarMarkup pins the backup calendar hooks and keyboard grid.
+func TestAppJSCalendarMarkup(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		"Backup calendar",
+		"'Backup calendar'",
+		"cal-panel",
+		"cal-month",
+		"role', 'grid'",
+		"setAttribute('role', 'gridcell')",
+		"setAttribute('aria-current', 'date')",
+		"no backup",
+		"dayLong(dd.key) + ' \\u2014 open this day'",
+		"'ArrowRight'",
+		"'ArrowLeft'",
+		"'Home'",
+		"'End'",
+		"tabindex",
+	} {
+		require.Contains(t, src, want)
+	}
+}
+
+// TestAppJSStatesAndDialogs pins the loading/empty/error builders and modal behaviour.
+func TestAppJSStatesAndDialogs(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	for _, want := range []string{
+		"function skeletonRows(",
+		"function stateBlock(",
+		"function errorBlock(",
+		"aria-busy",
+		"Cannot reach the server.",
+		"The server could not answer (HTTP ",
+		"Check that this device is online, then try again.",
+		"'Try again'",
+		"'No folders yet'",
+		"'This folder is empty'",
+		"'No backups yet'",
+		"'No devices are signed in'",
+		"showModal",
+		"opener.focus()",
+		"e.target === dlg",
+		"dlgTitle",
+		"dlgDesc",
+		"dlgInput",
+		"dlgCancel",
+		"dlgOk",
+		"historyGroupLabel",
+		"Today \\u00b7 ",
+		"Yesterday \\u00b7 ",
+		"fuseBlock",
+		"Due for purge",
+		"role', 'img'",
+		"BIN_RETENTION = 90",
+		"Array.from(query).length > 200",
+		"input.value.trim()",
+		"function cachedFolder(",
+		"cachedFolder(id)",
+	} {
+		require.Contains(t, src, want)
+	}
 }

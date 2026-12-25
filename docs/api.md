@@ -37,7 +37,10 @@ Session means a bearer token or a valid cookie.
 | GET `/backup` | none | | 301 to `/backup/` |
 | GET `/backup/` | none | | Page file (`text/html`, CSP, `no-cache`) |
 | GET `/backup/app.js` | none | | Page file (`text/javascript`, CSP, `no-cache`) |
+| GET `/backup/theme.js` | none | | Page file (`text/javascript`, CSP, `no-cache`) |
 | GET `/backup/style.css` | none | | Page file (`text/css`, CSP, `no-cache`) |
+| GET `/backup/fonts/inter-latin-wght-normal.woff2` | none | | Font file (`font/woff2`, CSP, cached for a year) |
+| GET `/backup/fonts/jetbrains-mono-latin-wght-normal.woff2` | none | | Font file (`font/woff2`, CSP, cached for a year) |
 | POST `/backup/api/device/token` | none | `{code, code_verifier}` | `{token, session_id, subject, account_id, device_name}` |
 | POST `/backup/api/auth/backchannel-logout` | logout token | form | 200 |
 | GET `/backup/api/session` | session | | `{subject, account_id, kind, device_name, session_id}` |

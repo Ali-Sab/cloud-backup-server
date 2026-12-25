@@ -23,7 +23,7 @@ func get(t *testing.T, target string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func requireServed(t *testing.T, target, file, mediaType string) {
+func requireServedWithCache(t *testing.T, target, file, mediaType, cache string) {
 	t.Helper()
 	rec := get(t, target)
 	require.Equal(t, http.StatusOK, rec.Code, target)
@@ -34,7 +34,12 @@ func requireServed(t *testing.T, target, file, mediaType string) {
 	require.NoError(t, err)
 	require.Equal(t, want, rec.Body.Bytes(), target)
 	require.Equal(t, CSP, rec.Header().Get("Content-Security-Policy"), target)
-	require.Equal(t, "no-cache", rec.Header().Get("Cache-Control"), target)
+	require.Equal(t, cache, rec.Header().Get("Cache-Control"), target)
+}
+
+func requireServed(t *testing.T, target, file, mediaType string) {
+	t.Helper()
+	requireServedWithCache(t, target, file, mediaType, "no-cache")
 }
 
 func TestHandlerServesIndex(t *testing.T) {
@@ -45,8 +50,18 @@ func TestHandlerServesAppJS(t *testing.T) {
 	requireServed(t, "/backup/app.js", "static/app.js", "text/javascript")
 }
 
+func TestHandlerServesThemeJS(t *testing.T) {
+	requireServed(t, "/backup/theme.js", "static/theme.js", "text/javascript")
+}
+
 func TestHandlerServesStyleCSS(t *testing.T) {
 	requireServed(t, "/backup/style.css", "static/style.css", "text/css")
+}
+
+func TestHandlerServesFonts(t *testing.T) {
+	const fontCache = "public, max-age=31536000, immutable"
+	requireServedWithCache(t, "/backup/fonts/inter-latin-wght-normal.woff2", "static/fonts/inter-latin-wght-normal.woff2", "font/woff2", fontCache)
+	requireServedWithCache(t, "/backup/fonts/jetbrains-mono-latin-wght-normal.woff2", "static/fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2", fontCache)
 }
 
 func TestHandlerRejectsOtherPaths(t *testing.T) {
@@ -59,6 +74,8 @@ func TestHandlerRejectsOtherPaths(t *testing.T) {
 		"/backup/static/index.html",
 		"/backup/%2e%2e/go.mod",
 		"/backup/style.css/",
+		"/backup/fonts/",
+		"/backup/fonts/other.woff2",
 	} {
 		t.Run(target, func(t *testing.T) {
 			rec := get(t, target)

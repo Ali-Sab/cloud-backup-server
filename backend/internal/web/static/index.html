@@ -2,99 +2,46 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Cloud Backup</title>
 <link rel="stylesheet" href="/backup/style.css">
 <script src="/backup/theme.js"></script>
 </head>
 <body>
-<header>
-<h1>Cloud Backup</h1>
-<nav id="main-nav" hidden>
-<a href="#/">Folders</a>
-<a href="#/bin">Bin</a>
-<a href="#/search">Search</a>
-<a href="#/history">History</a>
-<a href="#/devices">Devices</a>
-<button id="nav-signout" type="button">Sign out</button>
-</nav>
-<div class="theme-actions">
-<button id="theme-btn" type="button" aria-expanded="false" aria-controls="theme-panel">Theme</button>
+<a class="skip" href="#view">Skip to content</a>
+
+<div class="shell" id="shell">
+<header class="topbar panel" id="topbar">
+<a class="brand" href="#/" aria-label="Cloud Backup — Folders">
+<span class="mark" aria-hidden="true">
+<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="4" y="4.5" width="16" height="4.2" rx="1.7"/><rect x="4" y="10" width="16" height="4.2" rx="1.7" opacity=".72"/><rect x="4" y="15.5" width="16" height="4.2" rx="1.7" opacity=".44"/></svg>
+</span>
+<span class="brandname">Cloud Backup</span>
+</a>
+<nav class="navpills" id="mainNav" aria-label="Main"></nav>
+<div class="top-actions">
+<button type="button" class="pill theme-btn" id="themeBtn" aria-expanded="false" aria-controls="themePanel">
+<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+<span>Theme</span>
+</button>
+<button type="button" class="pill signout" id="signoutBtn" aria-label="Sign out">
+<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19H10"/><path d="M15 8l4 4-4 4"/><path d="M19 12H9.5"/></svg>
+<span>Sign out</span>
+</button>
 </div>
 </header>
 
-<section id="theme-panel" class="theme-panel" aria-label="Theme" hidden>
-<div class="theme-cards" role="group" aria-label="Theme family">
-<button type="button" class="theme-card" data-theme="aurora" aria-pressed="true">
-<span class="mini" aria-hidden="true"><i></i><i></i><i></i></span>
-<span class="theme-name">Aurora<small>Dark</small></span>
-</button>
-<button type="button" class="theme-card" data-theme="paper" aria-pressed="false">
-<span class="mini" aria-hidden="true"><i></i><i></i><i></i></span>
-<span class="theme-name">Paper<small>Light</small></span>
-</button>
-</div>
-<div class="swatches" role="group" aria-label="Colour scheme">
-<button type="button" class="swatch" data-family="aurora" data-scheme="nebula" aria-pressed="true">
-<span class="swatch-name">Nebula</span>
-<span class="dots" data-theme="aurora" data-scheme="nebula" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="aurora" data-scheme="ember" aria-pressed="false">
-<span class="swatch-name">Ember</span>
-<span class="dots" data-theme="aurora" data-scheme="ember" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="aurora" data-scheme="tide" aria-pressed="false">
-<span class="swatch-name">Tide</span>
-<span class="dots" data-theme="aurora" data-scheme="tide" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="aurora" data-scheme="flora" aria-pressed="false">
-<span class="swatch-name">Flora</span>
-<span class="dots" data-theme="aurora" data-scheme="flora" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="aurora" data-scheme="dusk" aria-pressed="false">
-<span class="swatch-name">Dusk</span>
-<span class="dots" data-theme="aurora" data-scheme="dusk" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="aurora" data-scheme="ice" aria-pressed="false">
-<span class="swatch-name">Ice</span>
-<span class="dots" data-theme="aurora" data-scheme="ice" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="violet" aria-pressed="false">
-<span class="swatch-name">Violet</span>
-<span class="dots" data-theme="paper" data-scheme="violet" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="terracotta" aria-pressed="false">
-<span class="swatch-name">Terracotta</span>
-<span class="dots" data-theme="paper" data-scheme="terracotta" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="forest" aria-pressed="false">
-<span class="swatch-name">Forest</span>
-<span class="dots" data-theme="paper" data-scheme="forest" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="harbor" aria-pressed="false">
-<span class="swatch-name">Harbor</span>
-<span class="dots" data-theme="paper" data-scheme="harbor" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="plum" aria-pressed="false">
-<span class="swatch-name">Plum</span>
-<span class="dots" data-theme="paper" data-scheme="plum" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-<button type="button" class="swatch" data-family="paper" data-scheme="ochre" aria-pressed="false">
-<span class="swatch-name">Ochre</span>
-<span class="dots" data-theme="paper" data-scheme="ochre" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-</button>
-</div>
-</section>
+<section class="panel themepanel" id="themePanel" aria-label="Theme" hidden></section>
 
-<main id="view"></main>
-<dialog id="confirm">
-<p id="confirm-msg"></p>
-<p id="confirm-input-row" hidden><label for="confirm-input" id="confirm-label"></label><input id="confirm-input" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></p>
-<menu>
-<button id="confirm-cancel" type="button">Cancel</button>
-<button id="confirm-ok" type="button">Confirm</button>
-</menu>
-</dialog>
+<main id="view" tabindex="-1"></main>
+</div>
+
+<nav class="tabbar" id="tabbar" aria-label="Main"></nav>
+
+<dialog class="dlg" id="dialog" aria-labelledby="dlgTitle" aria-describedby="dlgDesc"></dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<div class="sr" id="announcer" role="status" aria-live="polite"></div>
 <script src="/backup/app.js" defer></script>
 </body>
 </html>

@@ -273,10 +273,11 @@ after Unicode NFC normalization, so a rule typed in composed form matches a name
 
 ## Web page
 
-The server embeds three static files with `go:embed` and serves them on exactly `/backup/`,
-`/backup/app.js` and `/backup/style.css`. Any other path under `/backup/` answers 404. Each answer
-has `Cache-Control: no-cache` and the page content security policy. `GET /backup` redirects to
-`/backup/`.
+The server embeds the page files with `go:embed` and serves them on exactly `/backup/`,
+`/backup/app.js`, `/backup/theme.js`, `/backup/style.css` and the two `/backup/fonts/` files.
+Any other path under `/backup/` answers 404. Each page answer has `Cache-Control: no-cache` and the
+page content security policy; the fonts are immutable and cached for a year. `GET /backup`
+redirects to `/backup/`.
 
 The page uses the web session cookie. Changes follow the same `Origin` rule as the API.
 

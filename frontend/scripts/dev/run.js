@@ -20,7 +20,7 @@ const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
 const { createFakeUpdater } = require('./fake-updater');
 const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
-  PHONE_FILES, SERVER_DAY_FILES } = require('./consts');
+  PHONE_FILES, SERVER_DAY_FILES, DELETE_WARNING_FILES } = require('./consts');
 
 // Must run before the app is ready.
 registerMediaScheme(require('electron').protocol);
@@ -52,6 +52,8 @@ const PHONE_FOLDERS = process.env.HARNESS_PHONE_FOLDERS === '1';
 const FAST_RETRY = process.env.HARNESS_FAST_RETRY === '1';
 // Turns on the fake updater, so a flow can check, download and install.
 const FAKE_UPDATER = process.env.HARNESS_FAKE_UPDATER === '1';
+// Seeded Documents files for the desktop delete-warning flow.
+const DELETE_WARNINGS = process.env.HARNESS_DELETE_WARNINGS === '1';
 // Fully conditional, so every other flow boots with the same server shape
 // as before.
 const AGED_TEXT = 'Seeded ten days ago, so the dashboard shows an aged folder.\n';
@@ -287,6 +289,14 @@ async function main() {
   fake.addDir('archive', folder.id);
   fake.addDirMissing('old empty folder', folder.id);
   fake.addVersion(folder.id, 'server only.txt', SERVER_ONLY_TEXT);
+  if (DELETE_WARNINGS) {
+    for (const f of DELETE_WARNING_FILES) {
+      for (const v of f.versions) {
+        fake.addVersion(folder.id, f.path, Buffer.from(v.text),
+          v.device ? { device_name: v.device } : {});
+      }
+    }
+  }
 
   const port = await fake.listen();
   seedConfig(port);

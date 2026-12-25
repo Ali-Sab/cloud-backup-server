@@ -1951,6 +1951,19 @@ if (typeof module !== 'undefined') {
 
   // ---- Delete cloud backup ------------------------------------------------
 
+  // A version the phone import engine adds carries this device name
+  // (backend/internal/importer, DeviceName). A computer with the same host
+  // name would also match.
+  const PHONE_IMPORT_DEVICE = 'phone import';
+  const PHONE_IMPORT_FILE_WARNING = ' Phone import added this file. If a computer has a copy, the next backup will copy it again unless you delete it there too.';
+  const PHONE_IMPORT_VERSION_WARNING = " This version is the file's current version. Phone import added this file. If a computer has a copy, the next backup will copy it again unless you delete the file there too.";
+
+  /** True when the file has at least one version and every version came from phone import. */
+  function addedByPhoneImport(versions) {
+    return Array.isArray(versions) && versions.length > 0
+      && versions.every(function (v) { return v && v.device_name === PHONE_IMPORT_DEVICE; });
+  }
+
   async function deleteCloudBackup(relativePath) {
     if (!currentFolderId) return;
     // Bind to the folder the user started on: navigation during the await must not
@@ -1986,6 +1999,8 @@ if (typeof module !== 'undefined') {
       if (skippedFiles.has(relativePath)) {
         msg += ' This file is skipped in backups on this PC, so the next backup from this PC '
           + 'will not copy it again.';
+      } else if (addedByPhoneImport(details.versions)) {
+        msg += PHONE_IMPORT_FILE_WARNING;
       } else {
         msg += ' This file was on a computer at the last backup. The next backup will copy it '
           + 'again unless you delete it there too.';
@@ -2380,8 +2395,12 @@ if (typeof module !== 'undefined') {
       && data.file.missing_since === null && !cloudOnlyFiles.has(entry.relativePath);
     let msg = 'Move v' + v.version + ' to the server bin? It is kept for 90 days.';
     if (warn) {
-      msg += " This version is the file's current version, and the file was on a computer at the "
-        + 'last backup. The next backup will copy it again unless you delete the file there too.';
+      if (addedByPhoneImport(data.versions)) {
+        msg += PHONE_IMPORT_VERSION_WARNING;
+      } else {
+        msg += " This version is the file's current version, and the file was on a computer at the "
+          + 'last backup. The next backup will copy it again unless you delete the file there too.';
+      }
     }
     if (!window.confirm(msg)) return;
 

@@ -3262,16 +3262,23 @@ describe('file browser on the engine', () => {
       id, version: number, sha256: 'b'.repeat(64), size: 2048, mtime_ms: 1,
       created_at: 1700000000000, restored_from_version_id: null, device_name: 'PC', ...extra,
     });
-    const details = (missingSince = null) => ({
+    const details = (missingSince = null, versions = [
+      version(11, 2), version(10, 1, { size: 1024 }),
+    ]) => ({
       file: {
-        current: {
-          id: 11, version: 2, sha256: 'a'.repeat(64), size: 2048, mtime_ms: 1,
-          created_at: 1, restored_from_version_id: null, device_name: 'PC',
-        },
+        current: versions[0],
         missing_since: missingSince,
       },
-      versions: [version(11, 2), version(10, 1, { size: 1024 })],
+      versions,
     });
+    const phoneOnly = () => [
+      version(11, 2, { device_name: 'phone import' }),
+      version(10, 1, { device_name: 'phone import', size: 1024 }),
+    ];
+    const mixed = () => [
+      version(11, 2, { device_name: 'phone import' }),
+      version(10, 1, { size: 1024 }),
+    ];
     const FILE_URL = '/backup/api/folders/1/file?path=a.txt';
 
     async function openMenu(env) {
@@ -3281,11 +3288,11 @@ describe('file browser on the engine', () => {
       return document.getElementById('file-context-menu');
     }
 
-    async function setup(missingSince) {
+    async function setup(missingSince, versions) {
       const env = load({});
       env.bridge.readDirectory.mockResolvedValue(entriesResponse([fileEntry('a.txt')]));
       env.bridge.localStatus.mockResolvedValue(statusesResponse([{ path: 'a.txt', status: 'done' }]));
-      env.routes['GET ' + FILE_URL] = () => http(200, details(missingSince));
+      env.routes['GET ' + FILE_URL] = () => http(200, details(missingSince, versions));
       await openFiles(env);
       return env;
     }
@@ -3366,6 +3373,80 @@ describe('file browser on the engine', () => {
       );
       expect(toast).toBeTruthy();
       expect(toast[1]).toBe('info');
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('the delete-file confirm warns conditionally when every version came from phone import', async () => {
+      const env = await setup(null, phoneOnly());
+      window.confirm.mockReturnValueOnce(false);
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move "a.txt" and all its versions to the server bin? It is kept for 90 days.'
+        + ' Phone import added this file. If a computer has a copy, the next backup will copy it again unless you delete it there too.',
+      );
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('the delete-file confirm keeps the computer warning for a mixed file', async () => {
+      const env = await setup(null, mixed());
+      window.confirm.mockReturnValueOnce(false);
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move "a.txt" and all its versions to the server bin? It is kept for 90 days. '
+        + 'This file was on a computer at the last backup. The next backup will copy it again '
+        + 'unless you delete it there too.',
+      );
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('the delete-file confirm has no warning for a missing phone-import file', async () => {
+      const env = await setup(1700000000000, phoneOnly());
+      window.confirm.mockReturnValueOnce(false);
+      const menu = await openMenu(env);
+      await click(btnIn(menu, 'Delete cloud backup'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move "a.txt" and all its versions to the server bin? It is kept for 90 days.',
+      );
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('the version confirm warns conditionally for the current version of a phone-import file', async () => {
+      const env = await setup(null, phoneOnly());
+      const modal = await openVersions(env);
+      const row = versionRow(modal, 2);
+      window.confirm.mockReturnValueOnce(false);
+      await click(btnIn(row, 'Move to bin'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move v2 to the server bin? It is kept for 90 days.'
+        + " This version is the file's current version. Phone import added this file. If a computer has a copy, the next backup will copy it again unless you delete the file there too.",
+      );
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('the version confirm keeps the computer warning for a mixed file', async () => {
+      const env = await setup(null, mixed());
+      const modal = await openVersions(env);
+      const row = versionRow(modal, 2);
+      window.confirm.mockReturnValueOnce(false);
+      await click(btnIn(row, 'Move to bin'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move v2 to the server bin? It is kept for 90 days.'
+        + " This version is the file's current version, and the file was on a computer at the last backup. The next backup will copy it again unless you delete the file there too.",
+      );
+      expect(deletes(env)).toEqual([]);
+    });
+
+    test('an older version of a phone-import file has no warning', async () => {
+      const env = await setup(null, phoneOnly());
+      const modal = await openVersions(env);
+      const row = versionRow(modal, 1);
+      window.confirm.mockReturnValueOnce(false);
+      await click(btnIn(row, 'Move to bin'));
+      expect(window.confirm.mock.calls[0][0]).toBe(
+        'Move v1 to the server bin? It is kept for 90 days.',
+      );
       expect(deletes(env)).toEqual([]);
     });
   });

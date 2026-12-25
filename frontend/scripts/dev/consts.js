@@ -27,4 +27,21 @@ module.exports = Object.freeze({
     Object.freeze({ path: 'IMG_0001.jpg', text: 'first phone photo' }),
     Object.freeze({ path: 'IMG_0002.jpg', text: 'second phone photo' }),
   ]),
+  // Documents files for HARNESS_DELETE_WARNINGS=1 (desktop delete-warning flow).
+  // Each file's last version is the local copy the flow writes; earlier versions
+  // and device names set who added the file. device: null uses the harness default.
+  DELETE_WARNING_FILES: Object.freeze([
+    Object.freeze({ path: 'warn-phone.txt', versions: Object.freeze([
+      Object.freeze({ text: 'phone one\n', device: 'phone import' }),
+      Object.freeze({ text: 'phone two\n', device: 'phone import' }),
+    ]) }),
+    Object.freeze({ path: 'warn-mixed.txt', versions: Object.freeze([
+      Object.freeze({ text: 'mixed one\n', device: null }),
+      Object.freeze({ text: 'mixed two\n', device: 'phone import' }),
+    ]) }),
+    Object.freeze({ path: 'warn-computer.txt', versions: Object.freeze([
+      Object.freeze({ text: 'computer one\n', device: null }),
+      Object.freeze({ text: 'computer two\n', device: null }),
+    ]) }),
+  ]),
 });

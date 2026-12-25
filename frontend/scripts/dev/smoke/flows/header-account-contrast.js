@@ -12,6 +12,13 @@
 
 const { assertContrast } = require('../contrast-check');
 const { SUBJECT } = require('../../consts');
+const js = (value) => JSON.stringify(value);
+
+// Poll condition: no colour transition is still running. Only transitions
+// count, so an infinite CSS animation on an unrelated element cannot time
+// the wait out.
+const TRANSITIONS_SETTLED =
+  "document.getAnimations().filter(function (a) { return a.transitionProperty !== undefined && a.playState === 'running'; }).length === 0";
 
 // [page JS returning the element, pair name, WCAG bar]. 4.5 is the
 // small-text bar; the icon-only theme toggle is non-text UI (3:1).
@@ -126,10 +133,8 @@ module.exports = {
     if (second === first) t.fail('the theme panel did not change the theme');
     // The theme change starts the buttons' 0.15 s colour transitions; the
     // text is still mid-fade for a moment and reads dimmer than it settles.
-    // Poll the real transitions out before measuring. Only transitions count:
-    // an infinite CSS animation on an unrelated element must not time this out.
-    await t.wait(
-      "document.getAnimations().filter(function (a) { return a.transitionProperty !== undefined && a.playState === 'running'; }).length === 0");
+    // Poll the real transitions out before measuring.
+    await t.wait(TRANSITIONS_SETTLED);
 
     // Reopen the dropdown so its items are measured in this theme too, then
     // close it again before the panel sweep.
@@ -141,5 +146,43 @@ module.exports = {
 
     await sweep(t, second, PAIRS);
     await t.shot('header-account-' + second);
+
+    // --- The Settings theme row follows a header toggle while Settings is open.
+    // The Jest test at renderer-ui.test.js:1481 proves the panel updates the
+    // hint; this proves the header toggle path in the running app too. The
+    // shot stays before this block: Settings.hide() returns to the dashboard.
+    await t.click('#header-avatar');
+    await t.wait("!document.getElementById('avatar-dropdown').classList.contains('hidden')");
+    await t.click('#avatar-dropdown-settings');
+    await t.wait("!document.getElementById('settings').classList.contains('hidden')");
+    await t.wait("!!document.getElementById('theme-current')");
+    const readHint = async () => t.eval(`(() => ({
+      text: document.getElementById('theme-current').textContent,
+      expected: window.Theme.name(window.Theme.get()),
+      family: window.Theme.get().family,
+    }))()`);
+    const opened = await readHint();
+    if (opened.family !== second || opened.text !== opened.expected) {
+      t.fail('settings theme hint is ' + js(opened.text) + ', expected '
+        + js(opened.expected) + ' for family ' + js(second));
+    }
+    await t.click('#theme-btn');
+    await t.wait("!document.getElementById('theme-panel').classList.contains('hidden')");
+    await t.click('.theme-card[data-theme="' + first + '"]');
+    await t.wait("(document.documentElement.getAttribute('data-theme') || 'dark') === '" + first + "'");
+    await t.click('#theme-btn');
+    await t.wait("document.getElementById('theme-panel').classList.contains('hidden')");
+    await t.wait(TRANSITIONS_SETTLED);
+    const toggled = await readHint();
+    if (toggled.family !== first) {
+      t.fail('the header toggle left the theme family at ' + js(toggled.family)
+        + ', expected ' + js(first));
+    }
+    if (toggled.text !== toggled.expected || toggled.text === opened.text) {
+      t.fail('settings theme hint is ' + js(toggled.text) + ', expected '
+        + js(toggled.expected) + ' (was ' + js(opened.text) + ')');
+    }
+    await t.click('#settings-close-btn');
+    await t.wait("document.getElementById('settings').classList.contains('hidden')");
   },
 };

@@ -427,7 +427,7 @@ input.input-error:focus {
 .tree-children .file-item > .file-name { margin-left: var(--tree-indent); }
 
 /* Chevron toggle shown on directory rows. 20px box = the arrow track;
-   full text colour, because muted on the surface was too faint to see. */
+   full text colour; muted on the surface is too faint. */
 .tree-toggle {
   background: none;
   border: none;

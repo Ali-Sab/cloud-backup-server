@@ -414,7 +414,7 @@ assert fires, revert. All of these are recorded here.
 | `backup-summary` | `renderFolderListError`: keep `_folders` and the overall line | `with no folder list the overall line is {"text":"No folder needs attention","shown":true}` |
 | `backup-summary` | `paintCard`: show the last time also when the status says it | `Documents says its upload twice: …` |
 | `card-changes` | `dashboard.js` `paintCard`: set `label` back to `'Checked '` | `the Out of date card does not say when it was last checked: "286 B · 5 files · Checked just now"` |
-| `backup-summary` | `dashboard.js` `paintCard`: remove `\|\| status.text.startsWith('Checked ')` from `said` | `Documents says its check twice: {"words":"Checked just now","tone":"info","stats":"… · Last checked just now"}` |
+| `backup-summary` | `dashboard.js` `paintCard`: remove the `Checked ` branch from `said` | `Documents says its check twice: {"words":"Checked just now","tone":"info","stats":"… · Last checked just now"}` |
 | `dashboard-live-state` | `liveDetail`: return the whole line | `timed out waiting for the Documents running live line with counts` |
 | `missing-files` | `missingLabel`: back to `missing on this PC` | `timed out waiting for:` the attention control poll |
 | `start-at-login` | `settings.js`: change the switch hint | `the switch hint reads …` |

@@ -62,9 +62,9 @@ module.exports = {
 
     const openVersions = async (name) => {
       await t.clickRowButton(name, '.file-info-btn');
-      await t.wait("!!document.getElementById('metadata-modal') && !!(("
-        + t.versionRowJs('v2') + ") && (" + t.versionRowJs('v2')
-        + ").querySelector('.version-delete-btn'))", 10000);
+      const row = t.versionRowJs('v2');
+      await t.wait("!!document.getElementById('metadata-modal') && !!(" + row
+        + ") && !!(" + row + ").querySelector('.version-delete-btn')", 10000);
     };
     const closeVersions = async () => {
       await t.click('#metadata-modal .modal-close');

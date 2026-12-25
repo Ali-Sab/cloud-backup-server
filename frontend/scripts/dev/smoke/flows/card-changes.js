@@ -145,7 +145,7 @@ function waitSettled(t, ids, what) {
 function recordWords(t, folderId) {
   return t.eval(`(() => {
     window.__words = [];
-    window.__out = null;
+    window.__outOfDate = null;
     const read = () => {
       const card = ${t.cardJs(folderId)};
       const span = card && card.querySelector('.folder-card-name-row .folder-status');
@@ -153,7 +153,7 @@ function recordWords(t, folderId) {
       if (words && window.__words[window.__words.length - 1] !== words) window.__words.push(words);
       if (words && /^Out of date /.test(words)) {
         const stats = card.querySelector('.folder-card-stats');
-        window.__out = { words, stats: stats ? stats.textContent : '' };
+        window.__outOfDate = { words, stats: stats ? stats.textContent : '' };
       }
     };
     window.__wordsObserver && window.__wordsObserver.disconnect();
@@ -271,15 +271,15 @@ module.exports = {
       t.fail('Out of date came after Backing up: ' + js(words));
     }
     if (words[firstOut] !== OUT_OF_DATE_AUTO) t.fail('the count was ' + js(words[firstOut]));
-    const outState = await t.eval('window.__out');
-    if (!outState || !/^Out of date /.test(outState.words || '')) {
-      t.fail('no Out of date card stats were recorded: ' + js(outState));
+    const outOfDate = await t.eval('window.__outOfDate');
+    if (!outOfDate) {
+      t.fail('no Out of date card stats were recorded: ' + js(outOfDate));
     }
-    if (!outState.stats.includes('Last checked ')) {
-      t.fail('the Out of date card does not say when it was last checked: ' + js(outState.stats));
+    if (!outOfDate.stats.includes('Last checked ')) {
+      t.fail('the Out of date card does not say when it was last checked: ' + js(outOfDate.stats));
     }
-    if (/(^| · )Checked /.test(outState.stats)) {
-      t.fail('the Out of date card says Checked: ' + js(outState.stats));
+    if (/(^| · )Checked /.test(outOfDate.stats)) {
+      t.fail('the Out of date card says Checked: ' + js(outOfDate.stats));
     }
     const auto = await newest(t, docsId, 'card-auto.txt');
     if (auto.sha256 !== sha256(AUTO_TEXT)) t.fail('card-auto.txt on the server has sha ' + auto.sha256);

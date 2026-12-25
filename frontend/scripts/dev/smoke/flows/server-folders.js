@@ -63,7 +63,7 @@ async function treeGeometry(t, rows) {
     if (!(arrow.width > 0 && arrow.height > 0 && arrow.onTop && arrow.gap >= 0)) {
       t.fail(box.label + ' arrow is not visible: ' + js(arrow));
     }
-    if (Math.abs(arrow.width - 16) > 0.5 || Math.abs(arrow.height - 16) > 0.5) {
+    if (!near(arrow.width, 16) || !near(arrow.height, 16)) {
       t.fail(box.label + ' arrow is ' + arrow.width + 'x' + arrow.height + ', expected 16x16');
     }
     if (arrow.color !== textColor) {

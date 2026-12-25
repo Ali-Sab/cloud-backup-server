@@ -78,13 +78,13 @@ module.exports = {
     const subject = await t.eval(
       "document.querySelector('#header-avatar').getAttribute('data-subject')");
     if (subject !== SUBJECT) {
-      t.fail('avatar subject is ' + JSON.stringify(subject)
-        + ', expected ' + JSON.stringify(SUBJECT));
+      t.fail('avatar subject is ' + js(subject)
+        + ', expected ' + js(SUBJECT));
     }
     const initials = await t.eval(
       "document.querySelector('#header-avatar').textContent");
     if (!/^[A-Z0-9?]{1,2}$/.test(initials)) {
-      t.fail('avatar initials are ' + JSON.stringify(initials)
+      t.fail('avatar initials are ' + js(initials)
         + ', expected 1-2 characters from the subject');
     }
 
@@ -94,7 +94,7 @@ module.exports = {
       return { w: cs.width, h: cs.height, r: cs.borderRadius };
     })()`);
     if (!geo || geo.w !== '32px' || geo.h !== '32px' || geo.r !== '50%') {
-      t.fail('avatar is ' + JSON.stringify(geo) + ', expected 32x32 with 50% radius');
+      t.fail('avatar is ' + js(geo) + ', expected 32x32 with 50% radius');
     }
 
     // --- First theme: the host's preference (light under xvfb).
@@ -148,9 +148,11 @@ module.exports = {
     await t.shot('header-account-' + second);
 
     // --- The Settings theme row follows a header toggle while Settings is open.
-    // The Jest test at renderer-ui.test.js:1481 proves the panel updates the
-    // hint; this proves the header toggle path in the running app too. The
-    // shot stays before this block: Settings.hide() returns to the dashboard.
+    // The Jest test "applying a theme updates documentElement, storage, the
+    // swatch and the settings row" (renderer-ui.test.js) proves the panel
+    // updates the hint; this proves the header toggle path in the running app
+    // too. The shot stays before this block: Settings.hide() returns to the
+    // dashboard.
     await t.click('#header-avatar');
     await t.wait("!document.getElementById('avatar-dropdown').classList.contains('hidden')");
     await t.click('#avatar-dropdown-settings');

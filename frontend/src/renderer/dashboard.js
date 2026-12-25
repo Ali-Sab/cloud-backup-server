@@ -136,9 +136,8 @@ if (typeof module !== 'undefined') {
     const label = folder.last_checked_at ? 'Last checked ' : 'Last upload ';
     // A status that already gives this time ("Checked …", "Last upload …") is
     // not repeated in the stats.
-    const said = status && (folder.last_checked_at
-      ? status.text.startsWith('Last checked ') || status.text.startsWith('Checked ')
-      : status.text.startsWith('Last upload '));
+    const said = status && (status.text.startsWith(label)
+      || (!!folder.last_checked_at && status.text.startsWith('Checked ')));
     // Kept when already there, so a time toggled to the absolute date stays so.
     const last = statsEl.querySelector('.folder-last');
     if (!at || said) {

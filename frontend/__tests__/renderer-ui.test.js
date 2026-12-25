@@ -82,6 +82,9 @@ function deferred() {
  * is missing at boot.
  */
 function load(state = {}, storage = {}, options = {}) {
+  // Unmount the previous page first. Its Files.hide() cancels the status reload
+  // timer and removes the key handler, so they cannot fire in the next test.
+  if (window.Files && typeof window.Files.hide === 'function') window.Files.hide();
   jest.resetModules();
   document.body.innerHTML = BODY;
   localStorage.clear();

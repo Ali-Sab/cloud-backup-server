@@ -143,6 +143,7 @@ body {
 }
 a { color: var(--accent-text); text-decoration: none; }
 a, button { -webkit-tap-highlight-color: transparent; }
+a, button, select, input { touch-action: manipulation; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 svg { flex: none; }
@@ -1066,3 +1067,8 @@ nav[hidden] { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .dlg-field label { overflow-wrap: anywhere; }
 .h1:focus, .h1:focus-visible, .state-title:focus, .state-title:focus-visible, .mtitle:focus, .mtitle:focus-visible { outline: none; }
+.pill:active, .fchip:active, .kp:active, .mchip:active, a.chip:active, .tabbar a:active, a.fname:active, a.rowlink:active, .scheme:active, .famcard:active { opacity: .88; }
+@media (max-width: 879px) {
+  .dlg-field .field { font-size: 16px; }
+  .monthstrip .selwrap select, .selwrap select { font-size: 16px; }
+}

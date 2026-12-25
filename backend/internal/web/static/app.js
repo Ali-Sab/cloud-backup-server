@@ -1952,6 +1952,7 @@
         input.spellcheck = false;
         input.value = opts.field.value || '';
         fieldWrap.appendChild(input);
+        input.setAttribute('aria-describedby', 'dlgErr');
         err = el('p', 'ferr');
         err.id = 'dlgErr';
         err.hidden = true;
@@ -1988,6 +1989,13 @@
       function update() {
         var result = validate();
         ok.disabled = !result.ok;
+        if (input) {
+          if (!result.ok) {
+            input.setAttribute('aria-invalid', 'true');
+          } else {
+            input.removeAttribute('aria-invalid');
+          }
+        }
         if (err) {
           err.hidden = result.ok || !result.msg;
           err.textContent = result.msg || '';
@@ -2159,7 +2167,7 @@
   }
 
   function reloadCurrent() {
-    route({keepScroll: true});
+    route({keepScroll: true, focusSelector: 'h1'});
   }
 
   function route(opts) {
@@ -2809,6 +2817,8 @@
           return;
         }
         var name = result.value.trim();
+        renameButton.disabled = true;
+        renameButton.setAttribute('aria-busy', 'true');
         api('PATCH', '/folders/' + id, {name: name}).then(function () {
           if (token !== routeToken) {
             return;
@@ -2817,6 +2827,8 @@
           toast('Renamed to "' + straightQuotes(name) + '".');
           reloadCurrent();
         }).catch(function (err) {
+          renameButton.disabled = false;
+          renameButton.removeAttribute('aria-busy');
           if (token !== routeToken) {
             return;
           }
@@ -2841,6 +2853,8 @@
         if (!result.ok || token !== routeToken) {
           return;
         }
+        deleteButton.disabled = true;
+        deleteButton.setAttribute('aria-busy', 'true');
         api('DELETE', '/folders/' + id, {confirm_name: folder.name}).then(function () {
           if (token !== routeToken) {
             return;
@@ -2849,6 +2863,8 @@
           toast('Moved ' + folder.name + ' to the bin.');
           navigate('#/');
         }).catch(function (err) {
+          deleteButton.disabled = false;
+          deleteButton.removeAttribute('aria-busy');
           if (token !== routeToken) {
             return;
           }
@@ -3779,7 +3795,6 @@
         searchTimer = null;
       }
       runSearch();
-      input.focus();
     });
 
     renderPrompt();
@@ -4384,6 +4399,9 @@
       if (!panel.contains(e.target) && !btn.contains(e.target)) {
         if (!panel.hidden) {
           setThemeOpen(false);
+          if (document.activeElement === document.body) {
+            btn.focus();
+          }
         }
       }
     });

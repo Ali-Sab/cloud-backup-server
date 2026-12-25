@@ -201,7 +201,7 @@ module.exports = {
     await waitChecked(t, docsId, 0);
     await waitCardLike(t, docsId, RECENT_CHECK, 'info');
     state = await card(t, docsId);
-    if (state.stats.includes('Checked ')) t.fail('Documents says its check twice: ' + js(state));
+    if (state.stats.includes('Last checked ') || state.stats.includes('Checked ')) t.fail('Documents says its check twice: ' + js(state));
 
     // An empty folder uploads nothing and is still checked.
     await backUp(t, projectsId);
@@ -229,7 +229,7 @@ module.exports = {
     await leaveAndReturn(t, docsId);
     await mustSayFailed(t, docsId, 'after a failed run and a visit to the folder');
     state = await card(t, docsId);
-    if (!state.stats.includes('Checked ')) t.fail('the failed card lost its last check: ' + js(state.stats));
+    if (!state.stats.includes('Last checked ')) t.fail('the failed card lost its last check: ' + js(state.stats));
     // The server holds a recent check, so a new page can only learn of the
     // failure from the main process.
     await reload(t);
@@ -281,7 +281,7 @@ module.exports = {
     for (const id of [docsId, projectsId, notebookId]) await waitCard(t, id, 'Up to date', 'ok');
     await waitOverall(t, 'All folders up to date');
     state = await card(t, docsId);
-    if (!state.stats.includes('Checked ')) t.fail('Documents stats are ' + js(state.stats));
+    if (!state.stats.includes('Last checked ')) t.fail('Documents stats are ' + js(state.stats));
     await t.shot('backup-summary-done');
 
     // --- A folder that is not linked here is never "Up to date".

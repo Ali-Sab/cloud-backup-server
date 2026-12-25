@@ -2044,24 +2044,24 @@ describe('dashboard on the engine', () => {
     expect(text($('#dashboard-overall'))).toBe('2 folders need attention');
   });
 
-  test('D12a: the stats say Checked or Last upload only when the status does not', async () => {
+  test('D12a: the stats say Last checked or Last upload only when the status does not', async () => {
     await signedInHome([
       ...fourFolders(),
       folder(5, 'Stale', { last_checked_at: Date.now() - 9 * DAY, last_backup_at: Date.now() - 2 * DAY }),
     ], { ...fourLinks, 5: '/u/Stale' });
     const stats = (id) => text($('#folder-stats-' + id));
     expectStatus('Checked', 'Up to date', 'ok');
-    expect(stats(1)).toContain('Checked 1h ago');
+    expect(stats(1)).toContain('Last checked 1h ago');
     expect(stats(1)).not.toContain('Last upload');
     // The status already says the last upload.
     for (const id of [2, 3]) {
-      expect(stats(id)).not.toMatch(/Last upload|Checked|ago/);
+      expect(stats(id)).not.toMatch(/Last upload|checked|ago/i);
       expect($('#folder-stats-' + id + ' .folder-last')).toBeNull();
     }
-    expect(stats(4)).not.toMatch(/Checked|ago/);
+    expect(stats(4)).not.toMatch(/checked|ago/i);
     // The status says the upload, so the stats still add the older check.
     expectStatus('Stale', 'Last upload 2 days ago', 'info');
-    expect(stats(5)).toContain('Checked 9d ago');
+    expect(stats(5)).toContain('Last checked 9d ago');
     expect(text($('#dashboard'))).not.toContain('Last successful backup');
   });
 
@@ -2086,8 +2086,24 @@ describe('dashboard on the engine', () => {
       [folder(1, 'Docs', { last_checked_at: Date.now() - HOUR })], {},
     );
     expectStatus('Docs', 'Checked 1 hour ago', 'info');
-    expect(text($('#folder-stats-1'))).not.toContain('Checked');
+    expect(text($('#folder-stats-1'))).not.toMatch(/checked/i);
+    expect($('#folder-stats-1 .folder-last')).toBeNull();
     expect(text($('#dashboard-overall'))).toBe('No folder needs attention');
+  });
+
+  test('D12a4: an Out of date card keeps its check time as Last checked, never a bare Checked', async () => {
+    const env = await signedInHome([
+      folder(1, 'Docs', { last_checked_at: Date.now() - HOUR }),
+      folder(2, 'UploadOnly', { last_backup_at: Date.now() - 2 * HOUR }),
+    ], { 1: '/home/u/Docs', 2: '/home/u/UploadOnly' });
+    env.folderChanges({ folderId: 1, at: Date.now(), ok: true, changed: 1 });
+    env.folderChanges({ folderId: 2, at: Date.now(), ok: true, changed: 1 });
+    expectStatus('Docs', 'Out of date · 1 file waiting to back up', 'warn');
+    const docsStats = text($('#folder-stats-1'));
+    expect(docsStats).toContain('Last checked 1h ago');
+    expect(docsStats).not.toContain('Checked ');
+    expectStatus('UploadOnly', 'Out of date · 1 file waiting to back up', 'warn');
+    expect(text($('#folder-stats-2'))).toContain('Last upload 2h ago');
   });
 
   test('D12b: without FolderStateText the cards render with no status words and nothing throws', async () => {

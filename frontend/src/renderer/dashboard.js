@@ -130,9 +130,15 @@ if (typeof module !== 'undefined') {
     line.dataset.state = record && record.state ? record.state : '';
     line.classList.toggle('hidden', !text);
 
+    // The stats name where the time comes from: "Last checked …" beside
+    // "Out of date" says how fresh the scan is and claims no check now.
     const at = folder.last_checked_at || folder.last_backup_at;
-    const label = folder.last_checked_at ? 'Checked ' : 'Last upload ';
-    const said = status && status.text.startsWith(label);
+    const label = folder.last_checked_at ? 'Last checked ' : 'Last upload ';
+    // A status that already gives this time ("Checked …", "Last upload …") is
+    // not repeated in the stats.
+    const said = status && (folder.last_checked_at
+      ? status.text.startsWith('Last checked ') || status.text.startsWith('Checked ')
+      : status.text.startsWith('Last upload '));
     // Kept when already there, so a time toggled to the absolute date stays so.
     const last = statsEl.querySelector('.folder-last');
     if (!at || said) {

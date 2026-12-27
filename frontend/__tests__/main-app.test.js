@@ -1478,7 +1478,9 @@ describe('the change scan in the main process', () => {
     fake.windows[0].emit('focus');
     await waitFor(() => sent(fake.windows[0]).some(([channel]) => channel === 'folder-changes'));
     const [, payload] = sent(fake.windows[0]).find(([channel]) => channel === 'folder-changes');
-    expect(payload).toEqual({ folderId: 7, ok: true, changed: 2, at: expect.any(Number) });
+    expect(payload).toEqual({
+      folderId: 7, ok: true, changed: 2, conflicts: 0, serverNewer: 0, at: expect.any(Number),
+    });
   });
 
   test('CA4: changes:get returns the results and changes:refresh scans one folder', async () => {

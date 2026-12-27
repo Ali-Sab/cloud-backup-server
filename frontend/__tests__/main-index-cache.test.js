@@ -10,7 +10,9 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 afterEach(cleanupTmp);
 
 const SHA = 'a'.repeat(64);
-const entry = (extra = {}) => ({ size: 3, mtimeMs: 1600000000000, ino: '12345', sha256: SHA, ...extra });
+const entry = (extra = {}) => ({
+  size: 3, mtimeMs: 1600000000000, ino: '12345', sha256: SHA, serverSha256: SHA, ...extra,
+});
 
 function indexFile(value) {
   const file = path.join(makeTmp(), '7.json');
@@ -18,12 +20,12 @@ function indexFile(value) {
   return file;
 }
 
-const raw = (entries, pendingRestore = {}) => ({
-  version: 1, serverUrl: 'https://h', root: '/data', entries, pendingRestore,
+const raw = (entries, pendingRestore = {}, version = 2) => ({
+  version, serverUrl: 'https://h', root: '/data', entries, pendingRestore,
 });
 
 function expectEmpty(index) {
-  expect(index.version).toBe(1);
+  expect(index.version).toBe(2);
   expect(index.serverUrl).toBeNull();
   expect(index.root).toBeNull();
   expect(Object.keys(index.entries)).toEqual([]);
@@ -42,7 +44,7 @@ test('I1: emptyIndex gives new maps that have no inherited names', () => {
 test.each([
   ['a missing file', undefined],
   ['a corrupt file', '{"version":1,'],
-  ['a version 2 file', { ...raw({ a: entry() }), version: 2 }],
+  ['a version 3 file', { ...raw({ a: entry() }), version: 3 }],
   ['an array', '[]'],
   ['null', 'null'],
   ['a string', '"x"'],
@@ -72,8 +74,59 @@ test('I2: entries and pending items round-trip, also for object property names',
     expect(loaded.entries[name]).toEqual(entry({ size: name.length }));
     expect(loaded.pendingRestore[name]).toEqual({ versionId: 1700000000001, sha256: SHA });
   }
+  expect(loaded.version).toBe(2);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).version).toBe(2);
   expect('toString' in loaded.entries).toBe(false);
   expect(fs.readdirSync(path.dirname(file))).toEqual(['7.json']);
+});
+
+test('I2: a version 1 index loads with serverSha256 null and version 2', () => {
+  const v1 = entry();
+  delete v1.serverSha256;
+  const loaded = loadIndex(indexFile(raw({ a: v1 }, {}, 1)));
+  expect(loaded.version).toBe(2);
+  expect(loaded.serverUrl).toBe('https://h');
+  expect(loaded.root).toBe('/data');
+  expect(loaded.entries.a).toEqual({ ...v1, serverSha256: null });
+});
+
+test('I2: a version 1 entry carrying a valid serverSha256 loads with serverSha256 null', () => {
+  const v1 = entry({ serverSha256: 'b'.repeat(64) });
+  const loaded = loadIndex(indexFile(raw({ a: v1 }, {}, 1)));
+  expect(loaded.version).toBe(2);
+  expect(loaded.entries.a).toEqual({ ...v1, serverSha256: null });
+  expect(loaded.entries.a.sha256).toBe(SHA);
+});
+
+test('I2: serverSha256 round-trips and an uppercase value loads lowercase', () => {
+  const file = path.join(makeTmp(), '7.json');
+  const index = emptyIndex();
+  index.entries.lower = entry({ serverSha256: 'ab'.repeat(32) });
+  index.entries.upper = entry({ serverSha256: 'CD'.repeat(32) });
+  saveIndex(file, index);
+  const loaded = loadIndex(file);
+  expect(loaded.entries.lower.serverSha256).toBe('ab'.repeat(32));
+  expect(loaded.entries.upper.serverSha256).toBe('cd'.repeat(32));
+});
+
+test('I2: a missing, null or invalid serverSha256 loads as null and keeps the entry', () => {
+  const missing = entry();
+  delete missing.serverSha256;
+  const loaded = loadIndex(indexFile(raw({
+    missing,
+    nullBase: entry({ serverSha256: null }),
+    short: entry({ serverSha256: 'a'.repeat(63) }),
+    nonHex: entry({ serverSha256: 'g'.repeat(64) }),
+    number: entry({ serverSha256: 5 }),
+    text: entry({ serverSha256: '' }),
+    nothing: entry({ serverSha256: {} }),
+  })));
+  expect(Object.keys(loaded.entries).sort())
+    .toEqual(['missing', 'nonHex', 'nothing', 'nullBase', 'number', 'short', 'text']);
+  for (const name of Object.keys(loaded.entries)) {
+    expect(loaded.entries[name].serverSha256).toBeNull();
+    expect(loaded.entries[name].sha256).toBe(SHA);
+  }
 });
 
 (onWindows ? test.skip : test)('I2: the saved file mode is 0600', () => {

@@ -11,16 +11,6 @@ const { sha256, fsWith, fsError } = require('./helpers/tmp');
 const SHA = sha256('x');
 const version = (extra = {}) => ({ id: 3, version: 1, size: 0, sha256: SHA, ...extra });
 
-describe('indexEntry', () => {
-  test('A11: keeps exactly size, mtimeMs, ino and the given sha', () => {
-    const stat = {
-      size: 4, mtimeMs: 1600000000000, ino: '12', mode: 0o100644, kind: 'file', path: 'a', sha256: 'old',
-    };
-    expect(common.indexEntry(stat, SHA))
-      .toStrictEqual({ size: 4, mtimeMs: 1600000000000, ino: '12', sha256: SHA });
-  });
-});
-
 describe('response kinds', () => {
   test.each([
     ['401', unauthorized(), true],
@@ -174,7 +164,7 @@ describe('constants', () => {
   test('the module exports the agreed names', () => {
     expect(Object.keys(common).sort()).toEqual([...NUMBERS, 'SHA256_HEX', 'RUN_STATES', 'isSafeId', 'toId',
       'bodyError', 'isTemporary', 'isAuthDown', 'isSessionFailure', 'isVersionShape', 'isUploadShape',
-      'checkDetails', 'pickTarget', 'codeOf', 'isRunState', 'hashError', 'uploadHeaders', 'indexEntry',
+      'checkDetails', 'pickTarget', 'codeOf', 'isRunState', 'hashError', 'uploadHeaders',
       'caseInsensitiveRoot'].sort());
   });
 });

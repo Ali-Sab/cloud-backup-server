@@ -79,7 +79,7 @@ function hashError(err) {
   return new EngineError('read_failed', { cause: err });
 }
 
-function uploadHeaders(index, relPath, h) {
+function uploadHeaders(index, relPath, h, base = null) {
   const headers = {
     'X-Checksum-SHA256': h.sha256,
     'X-File-Size': String(h.size),
@@ -87,12 +87,8 @@ function uploadHeaders(index, relPath, h) {
   };
   const pending = index.pendingRestore[relPath];
   if (pending && pending.sha256 === h.sha256) headers['X-Restored-From-Version-Id'] = String(pending.versionId);
+  if (base !== null && base !== undefined) headers['X-Base-Sha256'] = base === '' ? 'absent' : base;
   return headers;
-}
-
-/** Exactly {size, mtimeMs, ino, sha256} from a stat. */
-function indexEntry(stat, sha256) {
-  return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino, sha256 };
 }
 
 /**
@@ -127,6 +123,6 @@ module.exports = {
   BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
   MAX_CONSECUTIVE_UPLOAD_FAILURES, DEFAULT_PREVIEW_BYTES, SHA256_HEX, RUN_STATES,
   isSafeId, toId, bodyError, isTemporary, isAuthDown, isSessionFailure, isVersionShape, isUploadShape,
-  checkDetails, pickTarget, codeOf, isRunState, hashError, uploadHeaders, indexEntry,
+  checkDetails, pickTarget, codeOf, isRunState, hashError, uploadHeaders,
   caseInsensitiveRoot,
 };

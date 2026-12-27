@@ -527,18 +527,20 @@ class SmokeClient {
   }
 
   /** Puts a file on the fake server through the real PUT route, with no local copy. */
-  async putServerFile(folderId, relPath, data) {
+  async putServerFile(folderId, relPath, data, { mtimeMs } = {}) {
     this.checkCancelled();
     const body = Buffer.from(data);
+    const headers = {
+      authorization: 'Bearer ' + TOKEN,
+      'x-checksum-sha256': require('../sha256')(body),
+      'x-file-size': String(body.length),
+    };
+    if (mtimeMs !== undefined) headers['x-mtime-ms'] = String(mtimeMs);
     const res = await fetch(
       this.apiBaseUrl + '/backup/api/folders/' + folderId + '/file/content?path=' + encodeURIComponent(relPath),
       {
         method: 'PUT',
-        headers: {
-          authorization: 'Bearer ' + TOKEN,
-          'x-checksum-sha256': require('../sha256')(body),
-          'x-file-size': String(body.length),
-        },
+        headers,
         body,
       },
     );

@@ -3,16 +3,17 @@
 const fs = require('fs');
 const { isPlainObject, writeFileAtomic } = require('./file-util');
 
-/** @typedef {{version:1, serverUrl:string|null, root:string|null,
- *   entries:Object<string,{size:number,mtimeMs:number,ino:string|null,sha256:string}>,
+/** @typedef {{version:2, serverUrl:string|null, root:string|null,
+ *   entries:Object<string,{size:number,mtimeMs:number,ino:string|null,sha256:string,serverSha256:string|null}>,
  *   pendingRestore:Object<string,{versionId:number,sha256:string}>}} FolderIndex */
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+const SHA256_HEX_ANY = /^[0-9a-fA-F]{64}$/;
 const INO = /^[1-9][0-9]*$/;
 
 /** @returns {FolderIndex} serverUrl and root null; both maps are Object.create(null) */
 function emptyIndex() {
-  return { version: 1, serverUrl: null, root: null, entries: Object.create(null), pendingRestore: Object.create(null) };
+  return { version: 2, serverUrl: null, root: null, entries: Object.create(null), pendingRestore: Object.create(null) };
 }
 
 function cleanEntry(raw) {
@@ -21,7 +22,10 @@ function cleanEntry(raw) {
   if (typeof raw.sha256 !== 'string' || !SHA256_HEX.test(raw.sha256)) return null;
   // A missing or odd inode only means the file is hashed again.
   const ino = typeof raw.ino === 'string' && INO.test(raw.ino) ? raw.ino : null;
-  return { size: raw.size, mtimeMs: raw.mtimeMs, ino, sha256: raw.sha256 };
+  // A bad base only loses the base; the entry stays.
+  const serverSha256 = typeof raw.serverSha256 === 'string' && SHA256_HEX_ANY.test(raw.serverSha256)
+    ? raw.serverSha256.toLowerCase() : null;
+  return { size: raw.size, mtimeMs: raw.mtimeMs, ino, sha256: raw.sha256, serverSha256 };
 }
 
 function cleanPending(raw) {
@@ -39,7 +43,8 @@ function loadIndex(filePath) {
   } catch (err) {
     return emptyIndex();
   }
-  if (!isPlainObject(raw) || raw.version !== 1) return emptyIndex();
+  // Version 1 entries carry no server base and load with serverSha256 null.
+  if (!isPlainObject(raw) || (raw.version !== 1 && raw.version !== 2)) return emptyIndex();
   if (raw.serverUrl !== null && typeof raw.serverUrl !== 'string') return emptyIndex();
   if (raw.root !== null && typeof raw.root !== 'string') return emptyIndex();
   if (!isPlainObject(raw.entries) || !isPlainObject(raw.pendingRestore)) return emptyIndex();
@@ -49,7 +54,10 @@ function loadIndex(filePath) {
   index.root = raw.root;
   for (const key of Object.keys(raw.entries)) {
     const entry = cleanEntry(raw.entries[key]);
-    if (entry) index.entries[key] = entry;
+    if (!entry) continue;
+    // Version 1 entries carry no server base; ignore any stray value.
+    if (raw.version === 1) entry.serverSha256 = null;
+    index.entries[key] = entry;
   }
   for (const key of Object.keys(raw.pendingRestore)) {
     const item = cleanPending(raw.pendingRestore[key]);
@@ -61,7 +69,7 @@ function loadIndex(filePath) {
 /** Sync. Atomic write. */
 function saveIndex(filePath, index) {
   const data = {
-    version: 1,
+    version: 2,
     serverUrl: index.serverUrl,
     root: index.root,
     entries: index.entries,

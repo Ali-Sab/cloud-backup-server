@@ -15,11 +15,12 @@ const busy = (retryAfterMs = null) => reply(503, { error: 'server is busy' }, re
 const bodyTimeout = () => reply(408, { error: 'request body timeout' });
 
 const ENTRY_REQUIRED = ['path', 'sha256', 'size', 'mtime_ms'];
-const ENTRY_ALLOWED = [...ENTRY_REQUIRED, 'restored_from_version_id'];
+const ENTRY_ALLOWED = [...ENTRY_REQUIRED, 'restored_from_version_id', 'base_sha256'];
 
 class FakeServer {
-  constructor({ folderIds = [7], scanId = 500, versionId = 100 } = {}) {
+  constructor({ folderIds = [7], scanId = 500, versionId = 100, conflictCheck = true } = {}) {
     this.folderIds = folderIds;
+    this.conflictCheck = conflictCheck;
     this.nextScanId = scanId;
     this.nextVersionId = versionId;
     this.calls = [];
@@ -123,7 +124,9 @@ class FakeServer {
         return reply(200, {
           folders: this.folderIds.map((id) => ({
             id, name: 'folder-' + id, created_at: 1, total_bytes: 0, last_backup_at: null,
-            file_count: this.files.size, missing_count: 0, ...this.folderStats,
+            file_count: this.files.size, missing_count: 0,
+            ...(this.conflictCheck ? { conflict_check: true } : {}),
+            ...this.folderStats,
           })),
         });
       case 'probe':
@@ -138,8 +141,22 @@ class FakeServer {
         return reply(200, { missing: this.missing });
       case 'upload': {
         const data = call.bytes === null ? fs.readFileSync(call.absPath) : call.bytes;
+        const sha = sha256(data);
+        let base = null;
+        const rawBase = header(call.headers, 'X-Base-Sha256');
+        if (rawBase !== undefined && rawBase !== '') {
+          if (rawBase === 'absent') base = '';
+          else {
+            const b = rawBase.toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(b)) return reply(400, { error: 'invalid X-Base-Sha256' });
+            base = b;
+          }
+        }
         const cur = this.current(filePath);
-        const created = !cur || cur.sha256 !== sha256(data);
+        if (base !== null && cur && cur.sha256 !== sha && (base === '' || cur.sha256 !== base)) {
+          return reply(409, { error: 'version_conflict' });
+        }
+        const created = !cur || cur.sha256 !== sha;
         const v = created ? this.addVersion(filePath, data) : cur;
         return reply(200, { version_id: v.id, version: v.version, created, in_bin: false });
       }
@@ -196,8 +213,16 @@ class FakeServer {
     }
     const cur = this.current(entry.path);
     let status = forced.status || this.defaultStatus;
-    if (!status) status = cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload';
-    return { path: entry.path, status, in_bin: forced.in_bin || false };
+    if (!status) {
+      if (cur && cur.sha256 === entry.sha256) status = 'unchanged';
+      else if (Object.prototype.hasOwnProperty.call(entry, 'base_sha256') && cur
+        && (entry.base_sha256 === '' || cur.sha256 !== String(entry.base_sha256).toLowerCase())) {
+        status = 'conflict';
+      } else status = 'upload';
+    }
+    const result = { path: entry.path, status, in_bin: forced.in_bin || false };
+    if (status === 'conflict' && cur) result.current = { ...cur };
+    return result;
   }
 
   /** The dirs list, as server objects. */
@@ -228,6 +253,7 @@ class FakeServer {
           } else {
             expect(Object.keys(entry)).toEqual(expect.arrayContaining(ENTRY_REQUIRED));
             expect(Object.keys(entry).filter((k) => !ENTRY_ALLOWED.includes(k))).toEqual([]);
+            if ('base_sha256' in entry) expect(entry.base_sha256).toMatch(/^(?:[0-9a-fA-F]{64})?$/);
           }
         }
       }

@@ -6,8 +6,9 @@ const { EngineError, TransportError } = require('./errors');
 const { isUploadablePath, TEMP_MARK } = require('./paths');
 const { statEntry } = require('./scanner');
 const {
-  bodyError, checkDetails, hashError, indexEntry, isSessionFailure, isTemporary, isVersionShape, pickTarget,
+  bodyError, checkDetails, hashError, isSessionFailure, isTemporary, isVersionShape, pickTarget,
 } = require('./engine-common');
+const { localIndexEntry, syncedIndexEntry } = require('./sync-state');
 
 // Cuts a name to at most max UTF-8 bytes, at a code point boundary.
 function cutUtf8(str, max) {
@@ -111,6 +112,17 @@ async function uploadWithPendingMarker(engine, id, index, relPath, target, link)
   return uploadRestored(engine, id, relPath, link);
 }
 
+// Re-loads the index from disk (the upload kept its own copy), records the synced target,
+// clears any pending marker for the path and saves. Call only after a successful upload or
+// when the local copy already equals the server current version.
+async function markRestoreSynced(engine, id, link, relPath, localStat, targetSha) {
+  const index = engine._indexFor(id, link);
+  if (localStat) index.entries[relPath] = syncedIndexEntry(localStat, targetSha);
+  else delete index.entries[relPath];
+  delete index.pendingRestore[relPath];
+  engine._save(id, index);
+}
+
 // A disk that ignores case finds "a.jpg" for "A.jpg". Only a listing shows the stored names.
 async function hasExactName(engine, root, relPath) {
   let dir = root;
@@ -190,9 +202,7 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     before = await engine._hashLocal(abs);
     if (before.sha256 === target.sha256 && isCurrent) {
       // The current version is the restored content, so no upload runs. Clear any stale marker.
-      const index = engine._indexFor(id, link);
-      delete index.pendingRestore[relPath];
-      engine._save(id, index);
+      await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
       return { status: 'already', preserved: false, uploaded: true };
     }
     // Local content that no version has is uploaded first, so the restore does not lose it.
@@ -212,6 +222,7 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
       // Older target whose content is already local: nothing to write, but it must become current.
       const index = engine._indexFor(id, link);
       const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
+      if (uploaded) await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
       return { status: 'already', preserved, uploaded };
     }
   }
@@ -257,9 +268,10 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     }
 
     const index = engine._indexFor(id, link);
+    let st = null;
     try {
-      const st = await statEntry(abs, { fs: engine.fs });
-      index.entries[relPath] = indexEntry(st, target.sha256);
+      st = await statEntry(abs, { fs: engine.fs });
+      index.entries[relPath] = localIndexEntry(st, target.sha256, null);
     } catch (err) {
       // Without an entry, the next backup hashes the file again.
       delete index.entries[relPath];
@@ -267,11 +279,11 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     if (isCurrent && !preserved) {
       // The restored content is already the server's current version. No upload, and clear
       // any stale marker so an earlier failed restore does not survive.
-      delete index.pendingRestore[relPath];
-      engine._save(id, index);
+      await markRestoreSynced(engine, id, link, relPath, st, target.sha256);
       return { status: 'restored', preserved, uploaded: true };
     }
     const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
+    if (uploaded) await markRestoreSynced(engine, id, link, relPath, st, target.sha256);
     return { status: 'restored', preserved, uploaded };
   } finally {
     // Always remove our own temp file, also if a parent is now a link, so that no copy stays behind.

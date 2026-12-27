@@ -12,15 +12,17 @@ const {
   BATCH_SIZE, UPLOAD_CONCURRENCY, MAX_ATTEMPTS, DEFAULT_RETRY_MS, MAX_RETRY_MS,
   MAX_CONSECUTIVE_UPLOAD_FAILURES, DEFAULT_PREVIEW_BYTES, SHA256_HEX,
   isSafeId, toId, bodyError, isTemporary, isAuthDown, checkDetails, pickTarget, codeOf, isRunState,
-  hashError, indexEntry, caseInsensitiveRoot,
+  hashError, isVersionShape, caseInsensitiveRoot,
 } = require('./engine-common');
+const { decideEntry, localIndexEntry, syncedIndexEntry } = require('./sync-state');
 const { uploadAll, backupFileUnlocked } = require('./engine-upload');
 const { restoreUnlocked, download } = require('./engine-restore');
 
-const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload', 'created']);
+const RESULT_STATUSES = new Set(['unchanged', 'linked', 'upload', 'created', 'conflict']);
 
 /** @typedef {{state:'done'|'unavailable'|'not_linked'|'folder_deleted'|'folder_in_bin'|'signed_out'|'auth_unavailable'|'server_unavailable',
- *   complete:boolean, uploaded:number, linked:number, unchanged:number, dirsCreated:number, missing:number,
+ *   complete:boolean, uploaded:number, added:number, updated:number, linked:number, unchanged:number, conflicts:number,
+ *   serverNewer:number, dirsCreated:number, missing:number,
  *   inBinReadded:number, excluded:number,
  *   errors:{path:string,code:string}[], skipped:{path:string,reason:string}[],
  *   warning?:'folder_empty', retryAfterMs?:number}} BackupSummary */
@@ -38,7 +40,8 @@ function setState(run, err) {
 
 function newSummary() {
   return {
-    state: 'done', complete: false, uploaded: 0, linked: 0, unchanged: 0, dirsCreated: 0,
+    state: 'done', complete: false, uploaded: 0, added: 0, updated: 0, linked: 0, unchanged: 0,
+    conflicts: 0, serverNewer: 0, dirsCreated: 0,
     missing: 0, inBinReadded: 0, excluded: 0, errors: [], skipped: [],
   };
 }
@@ -53,14 +56,23 @@ function dirEntry(h) {
   return { path: h.path, kind: 'dir' };
 }
 
-function entryBody(index, h) {
+function fileEntry(h, capable, restoreMarker) {
   const entry = baseEntry(h);
+  if (restoreMarker !== null && restoreMarker !== undefined) {
+    entry.restored_from_version_id = restoreMarker;
+  }
+  if (capable === true) entry.base_sha256 = typeof h.baseSha === 'string' ? h.baseSha : '';
+  return entry;
+}
+
+function entryBody(index, h, capable) {
+  let restoreMarker = null;
   const pending = index.pendingRestore[h.path];
   if (pending) {
-    if (pending.sha256 === h.sha256) entry.restored_from_version_id = pending.versionId;
+    if (pending.sha256 === h.sha256) restoreMarker = pending.versionId;
     else delete index.pendingRestore[h.path];
   }
-  return entry;
+  return fileEntry(h, capable, restoreMarker);
 }
 
 // The server must answer each path of this batch exactly once. Checked before any part is used.
@@ -70,6 +82,7 @@ function validResults(body, byPath) {
   for (const r of body.results) {
     if (!r || typeof r !== 'object' || !byPath.has(r.path) || seen.has(r.path)) return false;
     if (!RESULT_STATUSES.has(r.status) || typeof r.in_bin !== 'boolean') return false;
+    if (r.status === 'conflict' && !isVersionShape(r.current)) return false;
     seen.add(r.path);
   }
   return true;
@@ -232,7 +245,7 @@ class BackupEngine {
     return id !== null && this._tails.has(String(id));
   }
 
-  /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'>, cloudOnly:object[]}>} */
+  /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'|'server_newer'|'conflict'>, cloudOnly:object[]}>} */
   localStatus(folderId, { exclusions = null } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
@@ -304,12 +317,16 @@ class BackupEngine {
   }
 
   /**
-   * How many files differ from the server, from stats and sizes alone: a file is only
-   * hashed when its stat changed but its size still matches the server's.
-   * @returns {Promise<{ok:boolean, changed:number, outdated:number, fresh:number, code?:string}>}
+   * Cheap scan for the folder card. A file is hashed only when decideEntry says
+   * 'unknown' (for example, its stat changed and the size did not decide), and the
+   * scan stops as incomplete after CHEAP_HASH_CAP hashes. No directory list or
+   * cloud-only list is built. changed counts outdated + new; conflicts and
+   * serverNewer are counted separately.
+   * @returns {Promise<{ok:boolean, changed:number, outdated:number, fresh:number,
+   *   conflicts:number, serverNewer:number, code?:string}>}
    */
   async countChanges(folderId) {
-    const none = { changed: 0, outdated: 0, fresh: 0 };
+    const none = { changed: 0, outdated: 0, fresh: 0, conflicts: 0, serverNewer: 0 };
     const id = toId(folderId);
     if (id === null) return { ok: false, ...none, code: 'invalid_argument' };
     try {
@@ -318,12 +335,16 @@ class BackupEngine {
       let outdated = 0;
       let fresh = 0;
       let added = 0;
+      let conflicts = 0;
+      let serverNewer = 0;
       for (const s of Object.values(r.statuses)) {
         if (s === 'done') fresh += 1;
         else if (s === 'outdated') outdated += 1;
         else if (s === 'new') added += 1;
+        else if (s === 'conflict') conflicts += 1;
+        else if (s === 'server_newer') serverNewer += 1;
       }
-      return { ok: true, changed: outdated + added, outdated, fresh };
+      return { ok: true, changed: outdated + added, outdated, fresh, conflicts, serverNewer };
     } catch (err) {
       return { ok: false, ...none, code: codeOf(err) };
     }
@@ -630,7 +651,7 @@ class BackupEngine {
       id, link, summary: newSummary(), index: null, hashed: [], total: 0, complete: false,
       state: null, saveDue: false, uploads: [], uploadDone: 0, scanId: null, stop: null,
       failStreak: 0, inBin: new Set(), retryAfterMs: undefined,
-      skip: this._skipSet(id), held: [], heldPaths: new Set(), matcher: null,
+      skip: this._skipSet(id), held: [], heldPaths: new Set(), synced: new Set(), matcher: null,
     };
     const key = String(id);
     this._activeRuns.set(key, run);
@@ -727,32 +748,66 @@ class BackupEngine {
       throw probe || new EngineError('server_unavailable');
     }
 
+    run.capable = folder.conflict_check === true;
+
+    this._checkLink(id, run.link);
+    const remote = await this._listAllFiles(id);
+    const remoteBy = new Map(remote.map((f) => [f.path, f]));
+    const index = run.index;
+
+    const kept = [];
+    const moved = [];
+    for (const h of run.hashed) {
+      if (h.kind === 'dir') { kept.push(h); continue; }
+      const f = remoteBy.get(h.path);
+      const server = f && f.current
+        ? { sha256: f.current.sha256, size: f.current.size, mtime_ms: f.current.mtime_ms } : null;
+      const pending = index.pendingRestore[h.path];
+      const r = decideEntry({
+        entry: index.entries[h.path] || null,
+        local: { sha256: h.sha256, size: h.size, mtimeMs: h.mtimeMs, ino: h.ino },
+        server,
+        forceUpload: Boolean(pending && pending.sha256 === h.sha256),
+      });
+      if (r.state === 'server_newer' || r.state === 'conflict') {
+        if (r.state === 'server_newer') summary.serverNewer++;
+        else summary.conflicts++;
+        moved.push({ path: h.path, sha256: f.current.sha256, size: f.current.size,
+          mtimeMs: f.current.mtime_ms, baseSha: f.current.sha256 });
+        continue;
+      }
+      h.state = r.state;
+      h.baseSha = r.expectedServerSha;
+      kept.push(h);
+    }
+    run.hashed = kept;
+
     // Held entries carry the server's own live row, never a local or index sha.
     // A path without a live row gets no entry: an entry could un-bin or revert it.
-    if (run.skip.size > 0 || run.matcher.count > 0) {
-      const remote = await this._listAllFiles(id);
-      run.held = [];
-      // A path is sent once per run. A hashed path is never held again.
-      const sent = new Set(run.hashed.map((h) => h.path));
-      const hold = (h) => {
-        if (sent.has(h.path)) return;
-        sent.add(h.path);
-        run.held.push(h);
-        run.heldPaths.add(h.path);
-      };
-      for (const p of run.skip) {
-        if (!summary.skipped.some((s) => s.path === p)) summary.skipped.push({ path: p, reason: 'user' });
-      }
-      for (const f of remote) {
-        if (!f.current || !(run.skip.has(f.path) || run.matcher.match(f.path, false))) continue;
-        hold({ path: f.path, sha256: f.current.sha256, size: f.current.size, mtimeMs: f.current.mtime_ms });
-      }
-      // An excluded server dir is held too, so that finish keeps it live and not missing.
-      if (run.matcher.count > 0) {
-        for (const d of await this._listAllDirs(id)) {
-          if (!run.matcher.match(d.path, true)) continue;
-          hold({ path: d.path, kind: 'dir' });
-        }
+    run.held = [];
+    run.heldPaths = new Set();
+    // A path is sent once per run. A hashed path is never held again.
+    const sent = new Set(run.hashed.map((h) => h.path));
+    const hold = (h) => {
+      if (sent.has(h.path)) return;
+      sent.add(h.path);
+      run.held.push(h);
+      run.heldPaths.add(h.path);
+    };
+    for (const h of moved) hold(h);
+    for (const p of run.skip) {
+      if (!summary.skipped.some((s) => s.path === p)) summary.skipped.push({ path: p, reason: 'user' });
+    }
+    for (const f of remote) {
+      if (!f.current || !(run.skip.has(f.path) || run.matcher.match(f.path, false))) continue;
+      hold({ path: f.path, sha256: f.current.sha256, size: f.current.size, mtimeMs: f.current.mtime_ms,
+        baseSha: f.current.sha256 });
+    }
+    // An excluded server dir is held too, so that finish keeps it live and not missing.
+    if (run.matcher.count > 0) {
+      for (const d of await this._listAllDirs(id)) {
+        if (!run.matcher.match(d.path, true)) continue;
+        hold({ path: d.path, kind: 'dir' });
       }
     }
 
@@ -815,7 +870,8 @@ class BackupEngine {
       // A directory entry carries only its path and kind.
       const entries = batch.map((h) => {
         if (h.kind === 'dir') return dirEntry(h);
-        return run.heldPaths.has(h.path) ? baseEntry(h) : entryBody(index, h);
+        return run.heldPaths.has(h.path)
+          ? fileEntry(h, run.capable, null) : entryBody(index, h, run.capable);
       });
       const byPath = new Map(batch.map((h) => [h.path, h]));
       const url = this._url(id, `scans/${run.scanId}/entries`);
@@ -832,15 +888,21 @@ class BackupEngine {
           if (r.status === 'created') summary.dirsCreated++;
           continue;
         }
+        if (r.status === 'conflict') {
+          summary.conflicts++;
+          continue;
+        }
         if (r.status === 'upload') {
-          run.uploads.push({ h, inBin: r.in_bin });
+          run.uploads.push({ h, inBin: r.in_bin, added: h.state === 'new', base: run.capable ? h.baseSha : null });
           continue;
         }
         if (r.status === 'linked') {
           summary.linked++;
           if (r.in_bin) run.inBin.add(h.path);
+          run.synced.add(h.path);
         } else {
           summary.unchanged++;
+          run.synced.add(h.path);
         }
         delete index.pendingRestore[h.path];
       }
@@ -866,7 +928,8 @@ class BackupEngine {
       }
       const cur = files.get(h.path);
       if (!cur) continue; // binned or deleted: an entry could resurrect it
-      kept.push({ path: h.path, sha256: cur.sha256, size: cur.size, mtimeMs: cur.mtime_ms });
+      kept.push({ path: h.path, sha256: cur.sha256, size: cur.size, mtimeMs: cur.mtime_ms,
+        baseSha: cur.sha256 });
     }
     run.held = kept;
   }
@@ -876,7 +939,7 @@ class BackupEngine {
     for (const h of run.hashed) {
       // A directory has no sha, so it has no index entry.
       if (h.kind === 'dir') continue;
-      index.entries[h.path] = indexEntry(h, h.sha256);
+      if (run.synced.has(h.path)) index.entries[h.path] = syncedIndexEntry(h, h.sha256);
     }
     // Only a complete, finished scan may drop entries. Otherwise a missing file may just be unscanned.
     if (run.state === 'done' && run.complete) {
@@ -954,40 +1017,56 @@ class BackupEngine {
         complete = false;
         continue;
       }
-      let sha;
-      const old = index.entries[e.path];
+      const server = serverBy.get(e.path) && serverBy.get(e.path).current
+        ? {
+          sha256: serverBy.get(e.path).current.sha256,
+          size: serverBy.get(e.path).current.size,
+          mtime_ms: serverBy.get(e.path).current.mtime_ms,
+        } : null;
+      const old = index.entries[e.path] || null;
+      const pending = index.pendingRestore[e.path];
+      let local = { sha256: null, size: e.size, mtimeMs: e.mtimeMs, ino: e.ino ?? null };
+      let hashed = false;
       if (sameStat(old, e)) {
-        sha = old.sha256;
-      } else {
-        if (cheap) {
-          const srv = serverBy.get(e.path);
-          if (!srv) {
-            statuses[e.path] = 'new';
-            continue;
-          }
-          if (!srv.current || srv.current.size !== e.size) {
-            statuses[e.path] = 'outdated';
-            continue;
-          }
-        }
-        // A cheap scan hashes a bounded number of files; more means "could not tell".
+        local = { sha256: old.sha256, size: e.size, mtimeMs: e.mtimeMs, ino: e.ino ?? null };
+        hashed = true;
+      }
+      let r = decideEntry({
+        entry: old, local, server,
+        forceUpload: Boolean(pending && hashed && pending.sha256 === local.sha256),
+      });
+      // Full status hashes every changed file; a cheap scan hashes only when content is unknown.
+      if (!hashed && (!cheap || r.state === 'unknown')) {
         if (cheap && (hashes += 1) > CHEAP_HASH_CAP) {
           complete = false;
           break;
         }
+        let h;
         try {
-          const h = await this.hashFile(c.absPath, { fs: this.fs });
-          sha = h.sha256;
-          index.entries[e.path] = indexEntry(h, h.sha256);
-          indexChanged = true;
+          h = await this.hashFile(c.absPath, { fs: this.fs });
         } catch (err) {
           complete = false;
           continue;
         }
+        local = { sha256: h.sha256, size: h.size, mtimeMs: h.mtimeMs, ino: h.ino };
+        hashed = true;
+        r = decideEntry({
+          entry: old, local, server,
+          forceUpload: Boolean(pending && pending.sha256 === local.sha256),
+        });
+        if (!cheap) {
+          index.entries[e.path] = localIndexEntry(
+            local, local.sha256, old && old.serverSha256 ? old.serverSha256 : null,
+          );
+          indexChanged = true;
+        }
       }
-      const server = serverBy.get(e.path);
-      if (!server) statuses[e.path] = 'new';
-      else statuses[e.path] = server.current && server.current.sha256 === sha ? 'done' : 'outdated';
+      statuses[e.path] = r.state;
+      if (!cheap && r.indexPatch && local.sha256 !== null) {
+        const baseEntry = index.entries[e.path] || localIndexEntry(local, local.sha256, null);
+        index.entries[e.path] = { ...baseEntry, ...r.indexPatch };
+        indexChanged = true;
+      }
     }
     if (indexChanged) this._save(id, index);
 

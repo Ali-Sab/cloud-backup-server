@@ -4,9 +4,10 @@ const { EngineError, TransportError } = require('./errors');
 const { confineStrict, isUploadablePath } = require('./paths');
 const { statEntry } = require('./scanner');
 const {
-  UPLOAD_CONCURRENCY, MAX_CONSECUTIVE_UPLOAD_FAILURES, bodyError, codeOf, hashError, indexEntry, isRunState,
+  UPLOAD_CONCURRENCY, MAX_CONSECUTIVE_UPLOAD_FAILURES, bodyError, codeOf, hashError, isRunState,
   isSessionFailure, isTemporary, isUploadShape, uploadHeaders,
 } = require('./engine-common');
+const { syncedIndexEntry } = require('./sync-state');
 
 // Runs the folder's uploads. A non-run error is thrown after every worker has ended.
 async function uploadAll(engine, run) {
@@ -77,7 +78,7 @@ async function uploadOne(engine, run, item) {
       if (run.stop) return { stopped: true };
       if (local.error) return { local };
       engine._checkLink(id, link);
-      return engine.transport.upload(url, local.abs, uploadHeaders(index, h.path, h));
+      return engine.transport.upload(url, local.abs, uploadHeaders(index, h.path, h, item.base ?? null));
     });
   } catch (err) {
     uploadTransportFailure(engine, run, h.path, err);
@@ -92,8 +93,14 @@ async function uploadOne(engine, run, item) {
   if (res.status >= 200 && res.status < 300) {
     checkUploadSuccess(res);
     run.failStreak = 0;
-    if (res.body.created) run.summary.uploaded++;
-    else run.summary.unchanged++;
+    if (res.body.created) {
+      run.summary.uploaded++;
+      if (item.added) run.summary.added++;
+      else run.summary.updated++;
+    } else {
+      run.summary.unchanged++;
+    }
+    run.synced.add(h.path);
     delete index.pendingRestore[h.path];
     if (item.inBin || res.body.in_bin) run.inBin.add(h.path);
     return;
@@ -119,6 +126,10 @@ async function uploadOne(engine, run, item) {
       return;
     }
     throw engine._temporary(res);
+  }
+  if (res.status === 409 && bodyError(res.body, 'version_conflict')) {
+    run.summary.conflicts++;
+    return;
   }
   fileError(run, h.path, `upload_${res.status}`);
   if (res.status === 502 || res.status === 503 || res.status === 504) breaker(run);
@@ -178,7 +189,7 @@ async function backupFileUnlocked(engine, id, relPath, link) {
   if (exclusions.match(relPath, false)) throw new EngineError('excluded');
   const h = await engine._hashLocal(await engine._confineOrThrow(link.root, relPath));
   const index = engine._indexFor(id, link);
-  const headers = uploadHeaders(index, relPath, h);
+  const headers = uploadHeaders(index, relPath, h, null);
   engine._checkLink(id, link);
 
   const url = engine._url(id, `file/content?path=${encodeURIComponent(relPath)}`);
@@ -204,7 +215,7 @@ async function backupFileUnlocked(engine, id, relPath, link) {
 
   if (res.status >= 200 && res.status < 300) {
     checkUploadSuccess(res);
-    index.entries[relPath] = indexEntry(h, h.sha256);
+    index.entries[relPath] = syncedIndexEntry(h, h.sha256);
     delete index.pendingRestore[relPath];
     engine._save(id, index);
     return {

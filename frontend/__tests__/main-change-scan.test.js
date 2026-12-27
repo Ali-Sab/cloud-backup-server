@@ -37,7 +37,9 @@ function setup({ linked = [7, 8], busy = [], results = {}, ...extra } = {}) {
   return { scan, state, pending, answers, countChanges, send, onResult, ids };
 }
 
-const found = (changed) => ({ ok: true, changed, outdated: changed, fresh: 0 });
+const found = (changed, conflicts = 0, serverNewer = 0) => ({
+  ok: true, changed, outdated: changed, fresh: 0, conflicts, serverNewer,
+});
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -58,18 +60,32 @@ describe('createChangeScan', () => {
     t.scan.refresh(7);
     await flush();
     expect(t.ids()).toEqual([7]);
-    expect(t.scan.get(7)).toEqual({ ok: true, changed: 3, at: T0 });
-    expect(t.scan.snapshot()).toEqual({ 7: { ok: true, changed: 3, at: T0 } });
+    expect(t.scan.get(7)).toEqual({ ok: true, changed: 3, conflicts: 0, serverNewer: 0, at: T0 });
+    expect(t.scan.snapshot()).toEqual({ 7: { ok: true, changed: 3, conflicts: 0, serverNewer: 0, at: T0 } });
     expect(t.send).toHaveBeenCalledTimes(1);
-    expect(t.send).toHaveBeenCalledWith('folder-changes', { folderId: 7, ok: true, changed: 3, at: T0 });
+    expect(t.send).toHaveBeenCalledWith('folder-changes', {
+      folderId: 7, ok: true, changed: 3, conflicts: 0, serverNewer: 0, at: T0,
+    });
     expect(t.onResult).toHaveBeenCalledTimes(1);
+  });
+
+  test('CH2: conflicts and serverNewer flow to the snapshot and the event', async () => {
+    const t = setup({ results: { 7: found(1, 2, 3) } });
+    t.scan.refresh(7);
+    await flush();
+    expect(t.scan.get(7)).toEqual({ ok: true, changed: 1, conflicts: 2, serverNewer: 3, at: T0 });
+    expect(t.scan.snapshot()[7]).toMatchObject({ conflicts: 2, serverNewer: 3 });
+    expect(t.send).toHaveBeenCalledWith('folder-changes', {
+      folderId: 7, ok: true, changed: 1, conflicts: 2, serverNewer: 3, at: T0,
+    });
   });
 
   test('CH2: the event carries counts only, never paths or other engine fields', async () => {
     const t = setup({ results: { 7: { ok: true, changed: 1, outdated: 1, fresh: 0, paths: ['secret/a.txt'], code: 'x' } } });
     t.scan.refresh(7);
     await flush();
-    expect(Object.keys(t.send.mock.calls[0][1]).sort()).toEqual(['at', 'changed', 'folderId', 'ok']);
+    expect(Object.keys(t.send.mock.calls[0][1]).sort())
+      .toEqual(['at', 'changed', 'conflicts', 'folderId', 'ok', 'serverNewer']);
     expect(JSON.stringify(t.scan.snapshot())).not.toMatch(/secret/);
   });
 
@@ -79,6 +95,24 @@ describe('createChangeScan', () => {
     await flush();
     expect(t.scan.get(7)).toMatchObject({ ok: false });
     expect(t.send).toHaveBeenCalledWith('folder-changes', expect.objectContaining({ folderId: 7, ok: false }));
+  });
+
+  test('CH2: a not-ok or failed result zeroes conflicts and serverNewer', async () => {
+    const t = setup({
+      results: {
+        7: { ok: false, changed: 0, conflicts: 4, serverNewer: 5, code: 'server_unavailable' },
+        8: found(1, 2, 3),
+      },
+    });
+    t.countChanges.mockImplementationOnce(() => Promise.reject(new Error('disk gone')));
+    t.scan.refresh(7);
+    t.scan.refresh(8);
+    await flush();
+    expect(t.scan.get(7)).toEqual({ ok: false, changed: 0, conflicts: 0, serverNewer: 0, at: T0 });
+    expect(t.scan.get(8)).toMatchObject({ ok: true, changed: 1, conflicts: 2, serverNewer: 3 });
+    expect(t.send).toHaveBeenCalledWith('folder-changes', {
+      folderId: 7, ok: false, changed: 0, conflicts: 0, serverNewer: 0, at: T0,
+    });
   });
 
   test('CH2: a folder that was never scanned has no result', () => {

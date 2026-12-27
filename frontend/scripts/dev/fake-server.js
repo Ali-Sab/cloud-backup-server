@@ -344,6 +344,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       last_backup_at: lastBackupAt,
       last_checked_at: newest && newest.complete && newest.clean ? newest.finished_at : null,
       newest_file_at: dates.length ? Math.max(...dates) : null,
+      conflict_check: true,
     };
   }
 
@@ -402,11 +403,14 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       return { path: entry.path, status: seen ? 'unchanged' : 'created', in_bin: false };
     }
     const cur = current(folderId, entry.path);
-    return {
-      path: entry.path,
-      status: cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload',
-      in_bin: false,
-    };
+    let status = cur && cur.sha256 === entry.sha256 ? 'unchanged' : 'upload';
+    if (status === 'upload' && Object.prototype.hasOwnProperty.call(entry, 'base_sha256') && cur) {
+      const base = entry.base_sha256;
+      if (base === '' || cur.sha256 !== String(base).toLowerCase()) status = 'conflict';
+    }
+    const result = { path: entry.path, status, in_bin: false };
+    if (status === 'conflict' && cur) result.current = { ...cur };
+    return result;
   }
 
   // ---- Phone import --------------------------------------------------------
@@ -792,8 +796,21 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         const found = (treeOf(folderId).files.get(filePath) || []).find((v) => v.id === id);
         restoredFrom = found ? found.id : null;
       }
+      let base = null;
+      const rawBase = req.headers['x-base-sha256'];
+      if (rawBase !== undefined && rawBase !== '') {
+        if (rawBase === 'absent') base = '';
+        else {
+          const b = String(rawBase).toLowerCase();
+          if (!/^[0-9a-f]{64}$/.test(b)) return json(res, 400, { error: 'invalid X-Base-Sha256' });
+          base = b;
+        }
+      }
 
       const cur = current(folderId, filePath);
+      if (base !== null && cur && cur.sha256 !== sha && (base === '' || cur.sha256 !== base)) {
+        return json(res, 409, { error: 'version_conflict' });
+      }
       const created = !cur || cur.sha256 !== sha;
       const version = created
         ? addVersion(folderId, filePath, body, {
@@ -820,6 +837,26 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       const tree = treeOf(run.folderId);
       if (scan[2] === 'entries' && m === 'POST') {
         const entries = (body && body.entries) || [];
+        // Same entry checks as the real server: one bad entry refuses the whole request.
+        for (const entry of entries) {
+          if (entry.kind === 'dir') {
+            if (Object.keys(entry).some((key) => key !== 'path' && key !== 'kind')) {
+              return json(res, 400, { error: 'invalid dir entry' });
+            }
+            continue;
+          }
+          if (Object.prototype.hasOwnProperty.call(entry, 'base_sha256')
+            && entry.base_sha256 !== null && entry.base_sha256 !== undefined) {
+            if (typeof entry.base_sha256 !== 'string') {
+              return json(res, 400, { error: 'invalid base_sha256' });
+            }
+            const base = entry.base_sha256.toLowerCase();
+            if (base !== '' && !/^[0-9a-f]{64}$/.test(base)) {
+              return json(res, 400, { error: 'invalid base_sha256' });
+            }
+            entry.base_sha256 = base;
+          }
+        }
         for (const entry of entries) if (entry.kind === 'dir') run.sawDirs = true;
         return json(res, 200, { results: entries.map((entry) => {
           run.seen.add(entry.path);

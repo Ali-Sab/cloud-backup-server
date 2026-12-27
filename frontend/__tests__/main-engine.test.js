@@ -46,6 +46,29 @@ function harnessWith(files, options) {
   return h;
 }
 
+/** Writes an index file with the given entries and pending restore markers. */
+function seedIndex(h, entries = {}, pendingRestore = {}) {
+  const index = emptyIndex();
+  index.serverUrl = SERVER_URL;
+  index.root = h.root;
+  for (const [rel, entry] of Object.entries(entries)) index.entries[rel] = entry;
+  for (const [rel, pending] of Object.entries(pendingRestore)) index.pendingRestore[rel] = pending;
+  saveIndex(h.indexPath(), index);
+  return index;
+}
+
+/** The index entry for a local file, as the scanner sees it, with the given hashes. */
+function statEntryFor(h, rel, sha256Value, serverSha256 = null) {
+  const st = fs.lstatSync(path.join(h.root, ...rel.split('/')), { bigint: true });
+  return {
+    size: Number(st.size),
+    mtimeMs: Number(st.mtimeMs),
+    ino: st.ino > 0n ? st.ino.toString() : null,
+    sha256: sha256Value,
+    serverSha256,
+  };
+}
+
 const fiveFiles = () => harnessWith({ a: '1', b: '2', c: '3', d: '4', e: '5' });
 
 /** Uploads settle one at a time, so the order of the outcomes is fixed. */
@@ -107,16 +130,24 @@ describe('backupFolder', () => {
     h.server.missing = 4;
     const summary = await h.engine.backupFolder(ID);
 
-    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'entries', 'upload', 'upload', 'finish']);
-    const [, folders, scans, entries] = h.server.calls;
-    expect([folders.method, scans.method, entries.method]).toEqual(['GET', 'POST', 'POST']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'files', 'scans', 'entries', 'upload', 'upload', 'finish']);
+    const [, folders, files, scans, entries] = h.server.calls;
+    expect([folders.method, files.method, scans.method, entries.method]).toEqual(['GET', 'GET', 'POST', 'POST']);
+    expect(files.url).toBe('/backup/api/folders/7/files?after=&limit=1000');
     expect(scans.url).toBe('/backup/api/folders/7/scans');
     expect(entries.url).toBe('/backup/api/folders/7/scans/500/entries');
     expect(h.server.of('finish')[0].url).toBe('/backup/api/folders/7/scans/500/finish');
     expect(h.server.of('finish')[0].body).toEqual({ complete: true });
+    // A file with no live server row has an empty base; one that matches the server row has its sha.
+    const bases = {
+      [name]: '',
+      'same.txt': sha256('same'),
+      'linked.txt': '',
+      'dup.txt': '',
+    };
     expect(byPath(entries.body.entries.filter((e) => e.kind !== 'dir'))).toEqual(byPath([name, 'same.txt', 'linked.txt', 'dup.txt'].map((p) => {
       const content = read(h.root, p);
-      return { path: p, sha256: sha256(content), size: content.length, mtime_ms: MTIME };
+      return { path: p, sha256: sha256(content), size: content.length, mtime_ms: MTIME, base_sha256: bases[p] };
     })));
 
     const put = h.server.of('upload').find((c) => c.query.get('path') === name);
@@ -129,10 +160,11 @@ describe('backupFolder', () => {
     expect(header(put.headers, 'X-File-Size')).toBe('5');
     expect(header(put.headers, 'X-Mtime-Ms')).toBe(String(MTIME));
     expect(header(put.headers, 'X-Restored-From-Version-Id')).toBeUndefined();
+    expect(header(put.headers, 'X-Base-Sha256')).toBe('absent');
 
     expect(summary).toMatchObject({
-      state: 'done', complete: true, uploaded: 1, linked: 1, unchanged: 2, missing: 4, inBinReadded: 0,
-      errors: [], skipped: [],
+      state: 'done', complete: true, uploaded: 1, added: 1, updated: 0, linked: 1, unchanged: 2,
+      conflicts: 0, serverNewer: 0, missing: 4, inBinReadded: 0, errors: [], skipped: [],
     });
     expect(summary.warning).toBeUndefined();
     expect([...new Set(phases(h))]).toEqual(['scanning', 'hashing', 'uploading', 'done']);
@@ -170,13 +202,13 @@ describe('backupFolder', () => {
     h.server.statusFor.set('f0', { status: 'upload' });
     h.server.statusFor.set('f1', { status: 'upload' });
     await h.engine.backupFolder(ID);
-    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'entries', 'entries', 'upload', 'upload', 'finish']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'files', 'scans', 'entries', 'entries', 'upload', 'upload', 'finish']);
   }, 60000);
 
   test('E3: an empty folder with no server files sends no entries and finishes complete', async () => {
     const h = makeHarness();
     const summary = await h.engine.backupFolder(ID);
-    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans', 'finish']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'files', 'scans', 'finish']);
     expect(h.server.of('finish')[0].body).toEqual({ complete: true });
     expect(summary).toMatchObject({ state: 'done', complete: true });
     expect(summary.warning).toBeUndefined();
@@ -435,7 +467,7 @@ describe('backupFolder', () => {
     const h = fiveFiles();
     h.server.on('scans', throwTransport('no_server'));
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'not_linked' });
-    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'scans']);
+    expect(h.server.routes()).toEqual(['exclusions', 'folders', 'files', 'scans']);
   });
 
   test.each(['network', 'timeout', 'response_too_large'])(
@@ -586,6 +618,15 @@ describe('backupFolder', () => {
     ['results with an extra path', 'entries', (call) => results(call, (r) => [...r, { path: 'not-sent', status: 'upload', in_bin: true }])],
     ['an unknown result status', 'entries', (call) => results(call, (r) => r.map((x) => ({ ...x, status: 'ok' })))],
     ['a result with no in_bin', 'entries', (call) => results(call, (r) => r.map(({ path: p }) => ({ path: p, status: 'upload' })))],
+    ['a conflict result without a current version', 'entries', (call) => reply(200, {
+      results: call.body.entries.map((e) => ({ path: e.path, status: 'conflict', in_bin: false })),
+    })],
+    ['a conflict result with a bad current version', 'entries', (call) => reply(200, {
+      results: call.body.entries.map((e) => ({
+        path: e.path, status: 'conflict', in_bin: false,
+        current: { id: 1, version: 1, size: 0, sha256: 'x' },
+      })),
+    })],
     ['409 scan is closed on entries', 'entries', () => reply(409, { error: 'scan is closed' })],
     ['a negative missing count', 'finish', () => reply(200, { missing: -1 })],
     ['a null finish body', 'finish', () => reply(200, null)],
@@ -692,9 +733,9 @@ describe('backupFolder', () => {
   test.each([
     ['folders', 'server URL', ['exclusions', 'folders']],
     ['folders', 'local path', ['exclusions', 'folders']],
-    ['scans', 'link', ['exclusions', 'folders', 'scans']],
-    ['entries', 'local path', ['exclusions', 'folders', 'scans', 'entries']],
-    ['upload', 'server URL', ['exclusions', 'folders', 'scans', 'entries', 'upload']],
+    ['scans', 'link', ['exclusions', 'folders', 'files', 'scans']],
+    ['entries', 'local path', ['exclusions', 'folders', 'files', 'scans', 'entries']],
+    ['upload', 'server URL', ['exclusions', 'folders', 'files', 'scans', 'entries', 'upload']],
   ])('E21: after a change during %s of the %s, no later request is sent', async (route, what, expected) => {
     const h = harnessWith({ a: '1' });
     h.server.on(route, (call, next) => {
@@ -772,18 +813,20 @@ describe('backupFolder', () => {
   });
 
   test.each([
-    ['the folder list', 'folders'],
-    ['an upload', 'upload'],
-    ['finish', 'finish'],
-  ])('E24: a run stopped at %s keeps the new hashes and the old entries', async (_label, route) => {
+    ['the folder list', 'folders', false],
+    ['an upload', 'upload', false],
+    ['finish', 'finish', true],
+  ])('E24: a run stopped at %s keeps old entries, and only synced uploads get new entries', async (_label, route, syncedC) => {
     const h = harnessWith({ a: '1', b: '2' });
     await h.engine.backupFolder(ID);
     fs.rmSync(path.join(h.root, 'b'));
     write(h.root, 'c', '3');
     h.server.on(route, unauthorized);
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'signed_out' });
-    expect(h.indexKeys()).toEqual(['a', 'b', 'c']);
-    expect(h.readIndex().entries.c.sha256).toBe(sha256('3'));
+    // c gets an index entry only when its upload was synced before the stop.
+    expect(h.indexKeys()).toEqual(syncedC ? ['a', 'b', 'c'] : ['a', 'b']);
+    if (syncedC) expect(h.readIndex().entries.c.sha256).toBe(sha256('3'));
+    else expect(h.readIndex().entries.c).toBeUndefined();
     delete h.server.hooks[route];
     await expect(h.engine.backupFolder(ID)).resolves.toMatchObject({ state: 'done', complete: true });
     expect(h.indexKeys()).toEqual(['a', 'c']);
@@ -805,9 +848,10 @@ describe('backupFolder', () => {
     await h.engine.backupFolder(ID);
     const real = fs.statSync(path.join(h.root, 'a'), { bigint: true });
     const index = h.readIndex();
-    expect(index).toMatchObject({ version: 1, serverUrl: SERVER_URL, root: h.root });
+    expect(index).toMatchObject({ version: 2, serverUrl: SERVER_URL, root: h.root });
     expect(index.entries.a).toEqual({
-      size: 1, mtimeMs: Number(real.mtimeMs), ino: real.ino.toString(), sha256: sha256('1'),
+      size: 1, mtimeMs: Number(real.mtimeMs), ino: real.ino.toString(),
+      sha256: sha256('1'), serverSha256: sha256('1'),
     });
   });
 
@@ -860,6 +904,202 @@ describe('backupFolder', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Three-way backup decisions: server_newer, conflict, counts and base fields
+// ---------------------------------------------------------------------------
+
+describe('three-way backup decisions', () => {
+  test('backupFolder holds conflict and server_newer files without upload and keeps the base', async () => {
+    const h = harnessWith({ 'newer.txt': 'base', 'conflict.txt': 'local-side' });
+    setMtime(path.join(h.root, 'newer.txt'), MTIME);
+    setMtime(path.join(h.root, 'conflict.txt'), MTIME);
+    h.server.addVersion('newer.txt', 'server-side', { mtime_ms: MTIME });
+    h.server.addVersion('conflict.txt', 'server-other', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'newer.txt': statEntryFor(h, 'newer.txt', sha256('base'), sha256('base')),
+      'conflict.txt': statEntryFor(h, 'conflict.txt', sha256('local-side'), sha256('base')),
+    });
+    const before = h.readIndex();
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 0, added: 0, updated: 0,
+      conflicts: 1, serverNewer: 1, errors: [],
+    });
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.current('newer.txt').sha256).toBe(sha256('server-side'));
+    expect(h.server.current('conflict.txt').sha256).toBe(sha256('server-other'));
+    // The held rows are sent again from the server's current version, so finish keeps them live.
+    expect(byPath(h.server.sentEntries().filter((e) => e.kind !== 'dir'))).toEqual(byPath([
+      { path: 'newer.txt', sha256: sha256('server-side'), size: 11, mtime_ms: MTIME,
+        base_sha256: sha256('server-side') },
+      { path: 'conflict.txt', sha256: sha256('server-other'), size: 12, mtime_ms: MTIME,
+        base_sha256: sha256('server-other') },
+    ]));
+    expect(h.server.of('finish')).toHaveLength(1);
+    // A blocked file's index entry and base are not changed.
+    const saved = h.readIndex();
+    expect(saved.entries['newer.txt']).toEqual(before.entries['newer.txt']);
+    expect(saved.entries['conflict.txt']).toEqual(before.entries['conflict.txt']);
+  });
+
+  test('backupFolder counts a new file as added:1 and uploaded:1 with an empty base', async () => {
+    const h = harnessWith({ 'new.txt': 'new' });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 1, added: 1, updated: 0, conflicts: 0, serverNewer: 0,
+    });
+    expect(h.server.of('entries').at(-1).body.entries.find((e) => e.path === 'new.txt')).toEqual({
+      path: 'new.txt', sha256: sha256('new'), size: 3, mtime_ms: expect.any(Number), base_sha256: '',
+    });
+    expect(header(h.server.of('upload')[0].headers, 'X-Base-Sha256')).toBe('absent');
+  });
+
+  test('a changed synced file counts updated:1 and sends its base sha', async () => {
+    const h = harnessWith({ 'a.txt': 'v1' });
+    setMtime(path.join(h.root, 'a.txt'));
+    h.server.addVersion('a.txt', 'v1');
+    await h.engine.backupFolder(ID);
+    write(h.root, 'a.txt', 'v2 changed');
+    setMtime(path.join(h.root, 'a.txt'), MTIME + 5000);
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 1, added: 0, updated: 1, conflicts: 0, serverNewer: 0,
+    });
+    expect(h.server.of('entries').at(-1).body.entries.find((e) => e.path === 'a.txt')).toEqual({
+      path: 'a.txt', sha256: sha256('v2 changed'), size: 10, mtime_ms: MTIME + 5000,
+      base_sha256: sha256('v1'),
+    });
+    const put = h.server.of('upload').at(-1);
+    expect(header(put.headers, 'X-Base-Sha256')).toBe(sha256('v1'));
+    expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('v2 changed'));
+  });
+
+  test('added plus updated equals uploaded in one run', async () => {
+    const h = harnessWith({ 'old.txt': 'v1' });
+    setMtime(path.join(h.root, 'old.txt'));
+    h.server.addVersion('old.txt', 'v1');
+    await h.engine.backupFolder(ID);
+    write(h.root, 'old.txt', 'v2');
+    setMtime(path.join(h.root, 'old.txt'), MTIME + 5000);
+    write(h.root, 'new.txt', 'n');
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({ state: 'done', complete: true, uploaded: 2, added: 1, updated: 1 });
+    expect(summary.added + summary.updated).toBe(summary.uploaded);
+  });
+
+  test('a server scan conflict result increments conflicts with no upload or index entry', async () => {
+    const h = harnessWith({ 'a.txt': 'local' });
+    let added = false;
+    h.server.on('entries', (call, next) => {
+      // Another device creates the file after this device listed the server files.
+      if (!added) {
+        added = true;
+        h.server.addVersion('a.txt', 'other device', { mtime_ms: MTIME + 9000 });
+      }
+      return next();
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 0, added: 0, updated: 0,
+      conflicts: 1, serverNewer: 0, errors: [],
+    });
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.current('a.txt').sha256).toBe(sha256('other device'));
+    expect(h.server.files.get('a.txt')).toHaveLength(1);
+    expect(h.server.of('finish')).toHaveLength(1);
+    expect(h.readIndex().entries['a.txt']).toBeUndefined();
+  });
+
+  test('an upload 409 version_conflict increments conflicts and the run still finishes done', async () => {
+    const h = harnessWith({ 'a.txt': 'local', 'b.txt': 'ok' });
+    h.server.on('upload', (call, next) => (
+      call.query.get('path') === 'a.txt'
+        ? reply(409, { error: 'version_conflict' })
+        : next()));
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 1, added: 1, updated: 0,
+      conflicts: 1, serverNewer: 0, errors: [],
+    });
+    expect(h.server.current('a.txt')).toBeUndefined();
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toBeUndefined();
+    expect(saved.entries['b.txt']).toMatchObject({
+      sha256: sha256('ok'), serverSha256: sha256('ok'),
+    });
+    expect(h.server.of('finish')).toHaveLength(1);
+  });
+
+  test('a pending restore marker forces an upload of the local content over a newer server version', async () => {
+    const h = harnessWith({ 'a.txt': 'one' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'two', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': statEntryFor(h, 'a.txt', sha256('one'), sha256('one')),
+    }, {
+      'a.txt': { versionId: 7, sha256: sha256('one') },
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 1, added: 0, updated: 1,
+      conflicts: 0, serverNewer: 0, errors: [],
+    });
+    expect(h.server.current('a.txt').sha256).toBe(sha256('one'));
+    const put = h.server.of('upload')[0];
+    expect(header(put.headers, 'X-Restored-From-Version-Id')).toBe('7');
+    expect(header(put.headers, 'X-Base-Sha256')).toBe(sha256('two'));
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toMatchObject({
+      sha256: sha256('one'), serverSha256: sha256('one'),
+    });
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('a legacy server without conflict_check gets no base fields but still blocks conflict and server_newer', async () => {
+    const server = new FakeServer({ folderIds: [ID], conflictCheck: false });
+    const h = harnessWith({
+      'newer.txt': 'base', 'conflict.txt': 'local-side', 'legacy-upload.txt': 'new',
+    }, { server });
+    setMtime(path.join(h.root, 'newer.txt'), MTIME);
+    setMtime(path.join(h.root, 'conflict.txt'), MTIME);
+    h.server.addVersion('newer.txt', 'server-side', { mtime_ms: MTIME });
+    h.server.addVersion('conflict.txt', 'server-other', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'newer.txt': statEntryFor(h, 'newer.txt', sha256('base'), sha256('base')),
+      'conflict.txt': statEntryFor(h, 'conflict.txt', sha256('local-side'), sha256('base')),
+    });
+
+    const summary = await h.engine.backupFolder(ID);
+
+    expect(summary).toMatchObject({
+      state: 'done', complete: true, uploaded: 1, added: 1, updated: 0,
+      conflicts: 1, serverNewer: 1, errors: [],
+    });
+    expect(uploadPaths(h.server)).toEqual(['legacy-upload.txt']);
+    expect(h.server.current('newer.txt').sha256).toBe(sha256('server-side'));
+    expect(h.server.current('conflict.txt').sha256).toBe(sha256('server-other'));
+    for (const entry of h.server.sentEntries()) {
+      expect(Object.hasOwn(entry, 'base_sha256')).toBe(false);
+    }
+    expect(header(h.server.of('upload')[0].headers, 'X-Base-Sha256')).toBeUndefined();
+    h.server.assertSafe();
+  });
+});
+
 describe('skipped files', () => {
   /** Puts the skip list on the linked folder in the in-memory config. */
   const skip = (h, paths) => {
@@ -895,6 +1135,7 @@ describe('skipped files', () => {
     expect(h.server.sentEntries().map((e) => e.path).sort()).toEqual(['a.txt', 'b.txt']);
     expect(heldFor(h, 'a.txt')).toEqual({
       path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+      base_sha256: serverA.sha256,
     });
     expect(summary).toMatchObject({
       state: 'done', complete: true, uploaded: 0, unchanged: 1,
@@ -917,6 +1158,7 @@ describe('skipped files', () => {
     expect(h.hashedPaths()).toEqual(['b.txt']);
     expect(heldFor(h, 'a.txt')).toEqual({
       path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+      base_sha256: serverA.sha256,
     });
     expect(summary).toMatchObject({
       state: 'done', complete: true, uploaded: 0,
@@ -936,6 +1178,7 @@ describe('skipped files', () => {
     expect(h.server.of('files')).toHaveLength(2); // the first list and the held re-read
     expect(h.server.sentEntries()).toEqual([{
       path: 'a.txt', sha256: serverA.sha256, size: serverA.size, mtime_ms: serverA.mtime_ms,
+      base_sha256: serverA.sha256,
     }]);
     expect(summary).toMatchObject({
       state: 'done', complete: true, missing: 0,
@@ -957,6 +1200,7 @@ describe('skipped files', () => {
     expect(h.server.of('files')).toHaveLength(2); // the first list and the held re-read
     expect(h.server.of('entries').at(-1).body.entries).toEqual([{
       path: 'a.txt', sha256: current.sha256, size: current.size, mtime_ms: current.mtime_ms,
+      base_sha256: current.sha256,
     }]);
     expect(h.server.of('upload')).toHaveLength(uploads);
     expect(summary).toMatchObject({
@@ -979,6 +1223,7 @@ describe('skipped files', () => {
     expect(h.server.of('files')).toHaveLength(4); // two runs, each with a held re-read
     expect(h.server.of('entries').at(-1).body.entries).toEqual([{
       path: 'a.txt', sha256: v2.sha256, size: v2.size, mtime_ms: v2.mtime_ms,
+      base_sha256: v2.sha256,
     }]);
     expect(h.server.files.get('a.txt')).toHaveLength(2);
     expect([...h.server.files.keys()]).toEqual(['a.txt']);
@@ -1023,9 +1268,14 @@ describe('skipped files', () => {
 
     expect(result.skippedPaths).toEqual(['a.txt']);
     expect(result.skippedPaths).not.toBe(h.config.folders[ID].skipped);
+    // The skipped path is never hashed; the new file is hashed and indexed.
     expect(h.hashedPaths()).toEqual(['b.txt']);
     expect(Object.hasOwn(result.statuses, 'a.txt')).toBe(false);
     expect(result.statuses['b.txt']).toBe('new');
+    expect(h.indexKeys()).toEqual(['b.txt']);
+    expect(h.readIndex().entries['b.txt']).toMatchObject({
+      sha256: sha256('local b'), serverSha256: null,
+    });
   });
 
   test('E-skip-9: a scanner error for a skipped path is dropped and keeps the run complete', async () => {
@@ -1095,6 +1345,7 @@ describe('skipped files', () => {
     expect(summary.warning).toBeUndefined();
     expect(heldFor(h, 'only.txt')).toEqual({
       path: 'only.txt', sha256: serverOnly.sha256, size: serverOnly.size, mtime_ms: serverOnly.mtime_ms,
+      base_sha256: serverOnly.sha256,
     });
   });
 
@@ -1113,6 +1364,7 @@ describe('skipped files', () => {
 
     expect(heldFor(h, 'a.txt')).toEqual({
       path: 'a.txt', sha256: fresh.sha256, size: fresh.size, mtime_ms: fresh.mtime_ms,
+      base_sha256: fresh.sha256,
     });
     expect(summary).toMatchObject({ state: 'done' });
   });
@@ -1203,6 +1455,7 @@ describe('source exclusions', () => {
     const sent = h.server.sentEntries().find((e) => e.path === 'saves/w/session.lock');
     expect(sent).toEqual({
       path: 'saves/w/session.lock', sha256: held.sha256, size: held.size, mtime_ms: held.mtime_ms,
+      base_sha256: held.sha256,
     });
     expect(sent.restored_from_version_id).toBeUndefined();
     expect(summary).toMatchObject({ state: 'done', complete: true, missing: 0 });
@@ -1231,6 +1484,7 @@ describe('source exclusions', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toEqual({
       path: 'old', sha256: sha256('local content'), size: 13, mtime_ms: expect.any(Number),
+      base_sha256: '',
     });
     expect(sent[0].kind).toBeUndefined();
     // One row per path: a second one for the held dir would make the server answer invalid.
@@ -1432,6 +1686,7 @@ describe('held rows are re-read before they are sent', () => {
 
     expect(heldFor(h, 'saves/w/session.lock')).toEqual({
       path: 'saves/w/session.lock', sha256: fresh.sha256, size: fresh.size, mtime_ms: fresh.mtime_ms,
+      base_sha256: fresh.sha256,
     });
     expect(h.server.of('files')).toHaveLength(2);
     expect(summary).toMatchObject({ state: 'done' });
@@ -1644,7 +1899,26 @@ describe('backupFile', () => {
     expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('alpha'));
     expect(header(put.headers, 'X-File-Size')).toBe('5');
     expect(header(put.headers, 'X-Mtime-Ms')).toBe(String(MTIME));
-    expect(h.readIndex().entries['d/a #.txt'].sha256).toBe(sha256('alpha'));
+    // An explicit single-file backup sends no base precondition.
+    expect(header(put.headers, 'X-Base-Sha256')).toBeUndefined();
+    expect(h.readIndex().version).toBe(2);
+    expect(h.readIndex().entries['d/a #.txt']).toMatchObject({
+      sha256: sha256('alpha'), serverSha256: sha256('alpha'),
+    });
+  });
+
+  test('F1: backupFile replaces a newer server current and sets the new base', async () => {
+    const h = harnessWith({ a: 'local-new' });
+    h.server.addVersion('a', 'server-new');
+    const result = await h.engine.backupFile(ID, 'a');
+    expect(result).toEqual({ status: 'uploaded', version: 2, sha256: sha256('local-new'), inBin: false });
+    const [put] = h.server.of('upload');
+    expect(header(put.headers, 'X-Base-Sha256')).toBeUndefined();
+    expect(h.server.current('a').sha256).toBe(sha256('local-new'));
+    expect(h.server.files.get('a')).toHaveLength(2);
+    expect(h.readIndex().entries.a).toMatchObject({
+      sha256: sha256('local-new'), serverSha256: sha256('local-new'),
+    });
   });
 
   test('F1: an unchanged file is reported as unchanged, with inBin', async () => {
@@ -1877,6 +2151,14 @@ describe('restore', () => {
     expect(path.basename(get.destPath)).toMatch(/^\.a\.txt\.cbtmp-[0-9a-f]{8}$/);
     expect(read(h.root, 'a.txt')).toBe('one');
     expect(listTree(h.root)).toEqual(['a.txt']);
+    // Unlisted local content was preserved first; the final base is the restored target.
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toMatchObject({
+      sha256: sha256('one'), serverSha256: sha256('one'), mtimeMs: h.v1.mtime_ms,
+    });
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+    expect(h.server.files.get('a.txt').map((v) => v.sha256))
+      .toContain(sha256('unsynced'));
   });
 
   test('R2: local content that matches an older version is not uploaded', async () => {
@@ -1970,6 +2252,38 @@ describe('restore', () => {
     expect(read(h.root, 'a.txt')).toBe('one');
   });
 
+  test('R6: a stat that fails after the rename leaves no index entry and no pending marker', async () => {
+    let renamed = false;
+    let target = null;
+    const injected = fsWith({
+      rename: async (...args) => {
+        const result = await fs.promises.rename(...args);
+        renamed = true;
+        return result;
+      },
+      lstat: async (p, options) => {
+        if (renamed && String(p) === target && options && options.bigint) throw fsError('EIO');
+        return fs.promises.lstat(p, options);
+      },
+    });
+    const h = restoreHarness(undefined, { fs: injected });
+    target = path.join(h.root, 'a.txt');
+    seedIndex(
+      h,
+      {
+        'a.txt': {
+          size: 3, mtimeMs: MTIME, ino: '1', sha256: sha256('one'), serverSha256: sha256('one'),
+        },
+      },
+      { 'a.txt': { versionId: h.v1.id, sha256: h.v1.sha256 } },
+    );
+    await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
+    expect(read(h.root, 'a.txt')).toBe('two');
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toBeUndefined();
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+  });
+
   test.each([
     ['is touched', (h, file) => setMtime(file, 1400000000000)],
     // The old file exists while the new one is made, so the inode differs.
@@ -2059,8 +2373,10 @@ describe('restore', () => {
     expect(listTree(h.root)).toEqual(['deep', 'deep/er', 'deep/er/est', 'deep/er/est/f.txt']);
     const index = h.readIndex();
     const real = fs.statSync(path.join(h.root, 'deep/er/est/f.txt'), { bigint: true });
+    expect(index.version).toBe(2);
     expect(index.entries['deep/er/est/f.txt']).toEqual({
-      size: 4, mtimeMs: 1500000000000, ino: real.ino.toString(), sha256: sha256('deep'),
+      size: 4, mtimeMs: 1500000000000, ino: real.ino.toString(),
+      sha256: sha256('deep'), serverSha256: sha256('deep'),
     });
     // The target was already the server's current version, so nothing is pending.
     expect(index.pendingRestore['deep/er/est/f.txt']).toBeUndefined();
@@ -2074,6 +2390,9 @@ describe('restore', () => {
     // The current version is the restored content, so an earlier failed restore must not make
     // the next backup send this file again.
     expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: h.v2.sha256, serverSha256: h.v2.sha256,
+    });
   });
 
   test('R8: a restore of the current version clears a stale pending marker', async () => {
@@ -2082,7 +2401,11 @@ describe('restore', () => {
     await expect(h.restore(h.v2.id)).resolves.toEqual({ status: 'restored', preserved: false, uploaded: true });
     expect(h.server.of('upload')).toHaveLength(0);
     expect(read(h.root, 'a.txt')).toBe('two');
+    expect(fs.statSync(path.join(h.root, 'a.txt')).mtimeMs).toBe(h.v2.mtime_ms);
     expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: h.v2.sha256, serverSha256: h.v2.sha256,
+    });
   });
 
   (onWindows ? test.skip : test)('R8: keeps the mode of the replaced local file', async () => {
@@ -2179,8 +2502,11 @@ describe('upload of the restored content', () => {
     expect(header(put.headers, 'X-Checksum-SHA256')).toBe(sha256('one'));
     // The header exists only if the marker was saved before the upload: uploadHeaders reloads the index.
     expect(header(put.headers, 'X-Restored-From-Version-Id')).toBe(String(h.v1.id));
-    // The successful upload cleared the marker.
+    // The successful upload cleared the marker and recorded the restored target as the base.
     expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: sha256('one'), serverSha256: sha256('one'),
+    });
   });
 
   test('R14: a failed restore upload returns uploaded:false and keeps pendingRestore for the next backup', async () => {
@@ -2220,6 +2546,9 @@ describe('upload of the restored content', () => {
     expect(header(puts[1].headers, 'X-Restored-From-Version-Id')).toBe(String(h.v2.id));
     expect(read(h.root, 'a.txt')).toBe('two');
     expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: h.v2.sha256, serverSha256: h.v2.sha256,
+    });
   });
 });
 
@@ -2414,6 +2743,9 @@ describe('local errors in restore', () => {
 describe('localStatus', () => {
   test('L1: reports done, outdated and new over two pages, and lists server-only files', async () => {
     const h = harnessWith({ 'done.txt': 'same', 'old.txt': 'local', 'new.txt': 'n' });
+    // Equal mtime and size with no base is done; a newer local mtime is outdated.
+    setMtime(path.join(h.root, 'done.txt'), MTIME);
+    setMtime(path.join(h.root, 'old.txt'), MTIME + 5000);
     h.server.addVersion('done.txt', 'same');
     h.server.addVersion('old.txt', 'server');
     h.server.addVersion('cloud/x y&z#.txt', 'x');
@@ -2433,18 +2765,44 @@ describe('localStatus', () => {
 
   test('L1: saves new hashes, keeps old entries and uses the index next time', async () => {
     const h = harnessWith({ a: '1', b: '2' });
-    await h.engine.localStatus(ID);
+    setMtime(path.join(h.root, 'a'));
+    setMtime(path.join(h.root, 'b'));
+    h.server.addVersion('a', '1');
+    h.server.addVersion('b', '2');
+    await h.engine.backupFolder(ID);
+    // a changes locally and the server moves to different content, so a must be hashed.
+    write(h.root, 'a', 'local-a-new');
+    setMtime(path.join(h.root, 'a'), MTIME + 5000);
+    h.server.addVersion('a', 'server-a-new', { mtime_ms: MTIME + 9000 });
     fs.rmSync(path.join(h.root, 'b'));
     write(h.root, 'c', '3');
     h.hashFile.mockClear();
-    await h.engine.localStatus(ID);
-    expect(h.hashedPaths()).toEqual(['c']);
+    const result = await h.engine.localStatus(ID);
+    expect(h.hashedPaths()).toEqual(['a', 'c']);
+    expect(result.statuses.a).toBe('conflict');
+    expect(result.statuses.c).toBe('new');
+    expect(Object.hasOwn(result.statuses, 'b')).toBe(false);
+    // b keeps its old entry; c, a new file, is hashed and saved with no base.
     expect(h.indexKeys()).toEqual(['a', 'b', 'c']);
+    expect(h.readIndex().entries.a).toMatchObject({
+      sha256: sha256('local-a-new'), serverSha256: sha256('1'),
+    });
+    expect(h.readIndex().entries.c).toMatchObject({
+      sha256: sha256('3'), serverSha256: null,
+    });
+    h.hashFile.mockClear();
+    const second = await h.engine.localStatus(ID);
+    expect(h.hashedPaths()).toEqual([]);
+    expect(second.statuses.a).toBe('conflict');
   });
 
   test('L1: a hash failure gives no status and an incomplete result', async () => {
-    const h = harnessWith({ a: '1', b: '2' });
-    h.server.addVersion('a', '1');
+    const h = harnessWith({ a: 'aaaa', b: '2' });
+    h.server.addVersion('a', 'server-a');
+    // A stale base and a changed stat make a an unknown state that must be hashed.
+    seedIndex(h, {
+      a: { size: 4, mtimeMs: MTIME, ino: '1', sha256: sha256('old'), serverSha256: sha256('base') },
+    });
     h.hashFile.mockImplementation(async (abs, options) => {
       if (abs.endsWith('a')) throw fsError('EIO');
       return scanner.hashFile(abs, options);
@@ -2458,6 +2816,7 @@ describe('localStatus', () => {
   test('L1: works for files named like object properties', async () => {
     const h = harnessWith({ constructor: 'c' });
     fs.writeFileSync(path.join(h.root, '__proto__'), 'p');
+    setMtime(path.join(h.root, '__proto__'));
     h.server.addVersion('__proto__', 'p');
     h.server.addVersion('toString', 't');
     const result = await h.engine.localStatus(ID);
@@ -2570,6 +2929,144 @@ describe('localStatus', () => {
     } else {
       expect(Object.keys(result.statuses)).toEqual([]);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Three-way localStatus states and cheap scan counts
+// ---------------------------------------------------------------------------
+
+describe('localStatus three-way states', () => {
+  test('server newer while the local copy is unchanged since its base gives server_newer', async () => {
+    const h = harnessWith({ 'a.txt': 'base' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'server-new', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': statEntryFor(h, 'a.txt', sha256('base'), sha256('base')),
+    });
+    const before = h.readIndex();
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['a.txt']).toBe('server_newer');
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(h.readIndex().entries['a.txt']).toEqual(before.entries['a.txt']);
+  });
+
+  test('both sides changed since the base gives conflict', async () => {
+    const h = harnessWith({ 'a.txt': 'local-side' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'server-other', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': statEntryFor(h, 'a.txt', sha256('local-side'), sha256('base')),
+    });
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['a.txt']).toBe('conflict');
+    expect(h.hashFile).not.toHaveBeenCalled();
+  });
+
+  test('local changed only gives outdated after hashing', async () => {
+    const h = harnessWith({ 'a.txt': 'changed' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'base', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': { size: 7, mtimeMs: MTIME - 1, ino: '1', sha256: sha256('base'), serverSha256: sha256('base') },
+    });
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['a.txt']).toBe('outdated');
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: sha256('changed'), serverSha256: sha256('base'),
+    });
+  });
+
+  test('a server file with no index entry is hashed to done and saved with the server as base', async () => {
+    const h = harnessWith({ 'a.txt': 'same' });
+    h.server.addVersion('a.txt', 'same', { mtime_ms: MTIME });
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['a.txt']).toBe('done');
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: sha256('same'), serverSha256: sha256('same'),
+    });
+  });
+
+  test('local equal to the server gives done and updates the index base to the server sha', async () => {
+    const h = harnessWith({ 'a.txt': 'server-new' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'server-new', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': { size: 10, mtimeMs: MTIME - 1, ino: '1', sha256: sha256('old'), serverSha256: sha256('old-base') },
+    });
+
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['a.txt']).toBe('done');
+    expect(h.hashedPaths()).toEqual(['a.txt']);
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: sha256('server-new'), serverSha256: sha256('server-new'),
+    });
+  });
+
+  test.each([
+    ['local mtime newer', { localMtime: MTIME + 5000, serverMtime: MTIME, local: 'local', server: 'server', expected: 'outdated' }],
+    ['server mtime newer', { localMtime: MTIME, serverMtime: MTIME + 5000, local: 'local', server: 'server', expected: 'server_newer' }],
+    ['tie with different sizes', { localMtime: MTIME, serverMtime: MTIME, local: 'local', server: 'server', expected: 'conflict' }],
+    ['tie with equal sizes and different content', { localMtime: MTIME, serverMtime: MTIME, local: 'abcd', server: 'wxyz', expected: 'conflict' }],
+    ['tie with equal content', { localMtime: MTIME, serverMtime: MTIME, local: 'same', server: 'same', expected: 'done' }],
+    ['server mtime 0 treated as oldest', { localMtime: MTIME, serverMtime: 0, local: 'local', server: 'server', expected: 'outdated' }],
+  ])('no base: %s is %j', (_label, { localMtime, serverMtime, local, server, expected }) => {
+    const h = harnessWith({ 'a.txt': local });
+    setMtime(path.join(h.root, 'a.txt'), localMtime);
+    h.server.addVersion('a.txt', server, { mtime_ms: serverMtime });
+
+    return h.engine.localStatus(ID).then((result) => {
+      expect(result.statuses['a.txt']).toBe(expected);
+      expect(h.hashedPaths()).toEqual(['a.txt']);
+      // The saved entry carries the actual local hash; done also records the server base.
+      expect(h.readIndex().entries['a.txt']).toMatchObject({
+        sha256: sha256(local),
+        serverSha256: expected === 'done' ? sha256(server) : null,
+      });
+    });
+  });
+
+  test('the cheap scan leaves the index file alone and does not count conflicts or server_newer as changed', async () => {
+    const h = harnessWith({
+      'done.txt': 'd',
+      'outdated.txt': 'local',
+      'new.txt': 'n',
+      'conflict.txt': 'c',
+      'newer.txt': 'base',
+    });
+    for (const rel of ['done.txt', 'outdated.txt', 'new.txt', 'conflict.txt', 'newer.txt']) {
+      setMtime(path.join(h.root, rel), MTIME);
+    }
+    h.server.addVersion('done.txt', 'd', { mtime_ms: MTIME });
+    h.server.addVersion('outdated.txt', 'base', { mtime_ms: MTIME });
+    h.server.addVersion('conflict.txt', 'server-c', { mtime_ms: MTIME });
+    h.server.addVersion('newer.txt', 'server-n', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'done.txt': statEntryFor(h, 'done.txt', sha256('d'), sha256('d')),
+      'outdated.txt': statEntryFor(h, 'outdated.txt', sha256('local'), sha256('base')),
+      'conflict.txt': statEntryFor(h, 'conflict.txt', sha256('c'), sha256('base')),
+      'newer.txt': statEntryFor(h, 'newer.txt', sha256('base'), sha256('base')),
+    });
+    const before = fs.readFileSync(h.indexPath(), 'utf8');
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toEqual({
+      ok: true, changed: 2, outdated: 1, fresh: 1, conflicts: 1, serverNewer: 1,
+    });
+    expect(h.hashFile).not.toHaveBeenCalled();
+    expect(fs.readFileSync(h.indexPath(), 'utf8')).toBe(before);
   });
 });
 
@@ -3263,7 +3760,7 @@ describe('an unexpected error in one upload worker', () => {
    * Files a, b and c. The upload of b in the folder run is held. fail(h) sets up the error.
    * afterRelease gives the answer for b.
    */
-  async function expectLockHeld(h, error, { afterRelease = (next) => next() } = {}) {
+  async function expectLockHeld(h, error, { afterRelease = (next) => next(), indexKeys = ['a', 'b', 'c'] } = {}) {
     const gate = deferred();
     // a gets no result and no error until b is at the server.
     const bSent = deferred();
@@ -3302,7 +3799,7 @@ describe('an unexpected error in one upload worker', () => {
       expect(h.server.of('upload').filter((c) => !c.query.has('scan_id')).map((c) => c.query.get('path')))
         .toEqual(['c']);
       expect(h.server.of('finish')).toHaveLength(0);
-      expect(h.indexKeys()).toEqual(['a', 'b', 'c']);
+      expect(h.indexKeys()).toEqual(indexKeys);
     } finally {
       bSent.resolve();
       gate.resolve();
@@ -3327,7 +3824,8 @@ describe('an unexpected error in one upload worker', () => {
     const h = threeFiles();
     const error = new Error('unexpected upload failure');
     uploadThrows(h, error);
-    await expectLockHeld(h, error);
+    // a never synced, so only the synced uploads b and c get index entries.
+    await expectLockHeld(h, error, { indexKeys: ['b', 'c'] });
   });
 
   test('A2: an emit that throws keeps the lock until the other upload ends, then rejects', async () => {
@@ -3348,7 +3846,10 @@ describe('an unexpected error in one upload worker', () => {
     const h = threeFiles();
     const first = new Error('first failure');
     uploadThrows(h, first);
-    await expectLockHeld(h, first, { afterRelease: () => { throw new Error('second failure'); } });
+    await expectLockHeld(h, first, {
+      afterRelease: () => { throw new Error('second failure'); },
+      indexKeys: ['c'],
+    });
   });
 
   test('A1: a later stop from the other upload does not hide the error', async () => {
@@ -4248,14 +4749,19 @@ describe('countChanges', () => {
     const files = {};
     for (let i = 0; i < 50; i += 1) files['f' + i + '.txt'] = 'content ' + i;
     const h = harnessWith(files);
-    for (const [rel, content] of Object.entries(files)) h.server.addVersion(rel, content);
-    await h.engine.localStatus(ID);
+    for (const [rel, content] of Object.entries(files)) {
+      h.server.addVersion(rel, content);
+      setMtime(path.join(h.root, rel), MTIME);
+    }
+    await h.engine.backupFolder(ID);
     h.hashFile.mockClear();
     h.server.calls.length = 0;
 
     const result = await h.engine.countChanges(ID);
 
-    expect(result).toMatchObject({ ok: true, changed: 0, outdated: 0, fresh: 50 });
+    expect(result).toMatchObject({
+      ok: true, changed: 0, outdated: 0, fresh: 50, conflicts: 0, serverNewer: 0,
+    });
     expect(h.hashFile).not.toHaveBeenCalled();
     expect(h.server.of('files').length).toBeGreaterThanOrEqual(1);
     expect(h.server.routes().filter((r) => r !== 'files' && r !== 'dirs' && r !== 'exclusions')).toEqual([]);
@@ -4263,42 +4769,50 @@ describe('countChanges', () => {
 
   test('C2: an edited file with a different size is outdated, with no hash and the index untouched', async () => {
     const h = harnessWith({ 'a.txt': 'v1', 'b.txt': 'same' });
+    setMtime(path.join(h.root, 'a.txt'));
+    setMtime(path.join(h.root, 'b.txt'));
     h.server.addVersion('a.txt', 'v1');
     h.server.addVersion('b.txt', 'same');
-    await h.engine.localStatus(ID);
+    await h.engine.backupFolder(ID);
     write(h.root, 'a.txt', 'a much longer second version');
     const before = indexText(h);
     h.hashFile.mockClear();
 
     const result = await h.engine.countChanges(ID);
 
-    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1, fresh: 1 });
+    expect(result).toMatchObject({
+      ok: true, changed: 1, outdated: 1, fresh: 1, conflicts: 0, serverNewer: 0,
+    });
     expect(h.hashFile).not.toHaveBeenCalled();
     expect(indexText(h)).toBe(before);
   });
 
   test('C2: an index that already holds the edited hash does not hide the change', async () => {
-    // localStatus writes the hash of an edited file into the index, so the index is not "backed up".
-    const h = harnessWith({ 'a.txt': 'aaaa' });
-    h.server.addVersion('a.txt', 'aaaa');
-    write(h.root, 'a.txt', 'bbbb');
-    setMtime(path.join(h.root, 'a.txt'), MTIME + 5000);
-    await h.engine.localStatus(ID);
-    expect(h.readIndex().entries['a.txt'].sha256).toBe(sha256('bbbb'));
+    // The index holds the local hash, but its base is the old server sha: the file is still outdated.
+    const h = harnessWith({ 'a.txt': 'bbbb' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    h.server.addVersion('a.txt', 'aaaa', { mtime_ms: MTIME });
+    seedIndex(h, {
+      'a.txt': statEntryFor(h, 'a.txt', sha256('bbbb'), sha256('aaaa')),
+    });
+    const before = indexText(h);
     h.hashFile.mockClear();
 
     const result = await h.engine.countChanges(ID);
 
-    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1 });
+    expect(result).toMatchObject({
+      ok: true, changed: 1, outdated: 1, fresh: 0, conflicts: 0, serverNewer: 0,
+    });
     expect(h.hashFile).not.toHaveBeenCalled();
+    expect(indexText(h)).toBe(before);
   });
 
   test('C3: a new file is counted with no hash and no index entry', async () => {
     const h = harnessWith({ 'old.txt': 'o' });
+    setMtime(path.join(h.root, 'old.txt'), MTIME);
     h.server.addVersion('old.txt', 'o');
-    await h.engine.localStatus(ID);
-    write(h.root, 'sub/new.txt', 'brand new');
     const before = indexText(h);
+    write(h.root, 'sub/new.txt', 'brand new');
     h.hashFile.mockClear();
 
     const result = await h.engine.countChanges(ID);
@@ -4308,35 +4822,50 @@ describe('countChanges', () => {
     expect(indexText(h)).toBe(before);
   });
 
-  test('C4: a new mtime with the same size and content hashes once and counts 0', async () => {
+  test('C4: an unknown file whose content matches the server hashes once and counts 0', async () => {
     const h = harnessWith({ 'a.txt': 'same bytes' });
-    h.server.addVersion('a.txt', 'same bytes');
     setMtime(path.join(h.root, 'a.txt'), MTIME + 9000);
+    h.server.addVersion('a.txt', 'same bytes');
+    // The base and server differ and the stat is stale, so the cheap scan must hash the file.
+    seedIndex(h, {
+      'a.txt': { size: 10, mtimeMs: MTIME, ino: '1', sha256: sha256('old'), serverSha256: sha256('base') },
+    });
+    const before = indexText(h);
 
     const result = await h.engine.countChanges(ID);
 
-    expect(result).toMatchObject({ ok: true, changed: 0, outdated: 0, fresh: 1 });
+    expect(result).toMatchObject({
+      ok: true, changed: 0, outdated: 0, fresh: 1, conflicts: 0, serverNewer: 0,
+    });
     expect(h.hashedPaths()).toEqual(['a.txt']);
-    // The hash is saved, so the next scan only compares stats.
-    expect(h.indexKeys()).toEqual(['a.txt']);
+    // The cheap scan never writes the index, so the same file is hashed again on the next scan.
+    expect(indexText(h)).toBe(before);
     h.hashFile.mockClear();
-    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: true, changed: 0 });
-    expect(h.hashFile).not.toHaveBeenCalled();
+    await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: true, changed: 0, fresh: 1 });
+    expect(h.hashedPaths()).toEqual(['a.txt']);
   });
 
-  test('C4: same size but different content is outdated after one hash', async () => {
+  test('C4: same size but different content is a conflict after one hash', async () => {
     const h = harnessWith({ 'a.txt': 'bbbb' });
     h.server.addVersion('a.txt', 'aaaa');
+    seedIndex(h, {
+      'a.txt': { size: 4, mtimeMs: MTIME, ino: '1', sha256: sha256('old'), serverSha256: sha256('base') },
+    });
+    const before = indexText(h);
 
     const result = await h.engine.countChanges(ID);
 
-    expect(result).toMatchObject({ ok: true, changed: 1, outdated: 1 });
+    expect(result).toMatchObject({
+      ok: true, changed: 0, outdated: 0, fresh: 0, conflicts: 1, serverNewer: 0,
+    });
     expect(h.hashedPaths()).toEqual(['a.txt']);
+    expect(indexText(h)).toBe(before);
   });
 
   test('C5: a skipped path is not counted and not hashed', async () => {
     const h = harnessWith({ 'skip.txt': 'local', 'keep.txt': 'k' });
     h.config.folders[ID] = { localPath: h.root, skipped: ['skip.txt'] };
+    setMtime(path.join(h.root, 'keep.txt'), MTIME);
     h.server.addVersion('keep.txt', 'k');
 
     const result = await h.engine.countChanges(ID);
@@ -4348,6 +4877,7 @@ describe('countChanges', () => {
 
   test('C5: a new directory is not a changed file', async () => {
     const h = harnessWith({ 'a.txt': 'a' });
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
     h.server.addVersion('a.txt', 'a');
     fs.mkdirSync(path.join(h.root, 'emptydir'));
 
@@ -4364,10 +4894,13 @@ describe('countChanges', () => {
 
   test('C6: an incomplete scan gives ok:false', async () => {
     const h = harnessWith({ 'a.txt': 'aaaa', 'b.txt': 'b' });
-    h.server.addVersion('a.txt', 'aaaa');
+    h.server.addVersion('a.txt', 'server-a');
+    seedIndex(h, {
+      'a.txt': { size: 4, mtimeMs: MTIME, ino: '1', sha256: sha256('old'), serverSha256: sha256('base') },
+    });
     h.hashFile.mockImplementation(async () => { throw fsError('EIO'); });
     const result = await h.engine.countChanges(ID);
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false, changed: 0, conflicts: 0, serverNewer: 0 });
   });
 
   test('C6: a server error gives ok:false with its code', async () => {
@@ -4404,24 +4937,30 @@ describe('countChanges', () => {
     await expect(counted).resolves.toMatchObject({ ok: true, changed: 0 });
   });
 
-  test('C8: localStatus still hashes a new file and saves it in the index', async () => {
+  test('C8: localStatus hashes a new file and saves its index entry with no base', async () => {
     const h = harnessWith({ 'new.txt': 'n' });
     const result = await h.engine.localStatus(ID);
     expect(result.statuses['new.txt']).toBe('new');
     expect(h.hashedPaths()).toEqual(['new.txt']);
-    expect(h.indexKeys()).toEqual(['new.txt']);
+    expect(h.readIndex().entries['new.txt']).toMatchObject({
+      sha256: sha256('n'), serverSha256: null,
+    });
   });
 
-  test('C8: localStatus still hashes an edited file of another size', async () => {
+  test('C8: localStatus hashes an edited file when the server moved and keeps the old base', async () => {
     const h = harnessWith({ 'a.txt': 'v1' });
+    setMtime(path.join(h.root, 'a.txt'));
     h.server.addVersion('a.txt', 'v1');
-    await h.engine.localStatus(ID);
+    await h.engine.backupFolder(ID);
     write(h.root, 'a.txt', 'a much longer second version');
+    h.server.addVersion('a.txt', 'server changed', { mtime_ms: MTIME + 9000 });
     h.hashFile.mockClear();
     const result = await h.engine.localStatus(ID);
-    expect(result.statuses['a.txt']).toBe('outdated');
+    expect(result.statuses['a.txt']).toBe('conflict');
     expect(h.hashedPaths()).toEqual(['a.txt']);
-    expect(h.readIndex().entries['a.txt'].sha256).toBe(sha256('a much longer second version'));
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: sha256('a much longer second version'), serverSha256: sha256('v1'),
+    });
   });
 });
 
@@ -4430,23 +4969,35 @@ describe('countChanges', () => {
 // ---------------------------------------------------------------------------
 
 describe('countChanges hash cap', () => {
-  // Every file has the server's size but a new mtime, so each one needs a hash to be told apart.
+  // Each file has a stale base and a changed stat, so the cheap scan hashes it to compare content.
   function manyStale(n) {
     const files = {};
     for (let i = 0; i < n; i += 1) files['f' + String(i).padStart(4, '0') + '.txt'] = 'same ' + String(i).padStart(4, '0');
     const h = harnessWith(files);
+    const entries = {};
     for (const [rel, content] of Object.entries(files)) {
       h.server.addVersion(rel, content);
       setMtime(path.join(h.root, rel), MTIME + 9000);
+      const stat = fs.lstatSync(path.join(h.root, rel), { bigint: true });
+      entries[rel] = {
+        size: content.length,
+        mtimeMs: MTIME,
+        ino: stat.ino.toString(),
+        sha256: sha256('old-' + rel),
+        serverSha256: sha256('base-' + rel),
+      };
     }
+    seedIndex(h, entries);
     return h;
   }
 
   test('H1: exactly 200 files that need a hash are all counted', async () => {
     const h = manyStale(200);
+    const before = fs.readFileSync(h.indexPath(), 'utf8');
     const result = await h.engine.countChanges(ID);
     expect(result).toMatchObject({ ok: true, changed: 0, fresh: 200 });
     expect(h.hashedPaths()).toHaveLength(200);
+    expect(fs.readFileSync(h.indexPath(), 'utf8')).toBe(before);
   });
 
   test('H1: 201 files that need a hash give ok:false, never a clean count', async () => {
@@ -4457,13 +5008,15 @@ describe('countChanges hash cap', () => {
     expect(h.hashedPaths().length).toBeLessThanOrEqual(200);
   });
 
-  test('H1: a capped scan keeps its hashes, so the next scan finishes', async () => {
+  test('H1: a capped scan writes no hashes to the index, so the next scan is capped too', async () => {
     const h = manyStale(201);
+    const before = fs.readFileSync(h.indexPath(), 'utf8');
     await expect(h.engine.countChanges(ID)).resolves.toMatchObject({ ok: false });
+    expect(fs.readFileSync(h.indexPath(), 'utf8')).toBe(before);
     h.hashFile.mockClear();
     const second = await h.engine.countChanges(ID);
-    expect(second).toMatchObject({ ok: true, changed: 0, fresh: 201 });
-    expect(h.hashedPaths().length).toBeLessThanOrEqual(1);
+    expect(second).toMatchObject({ ok: false, changed: 0, conflicts: 0, serverNewer: 0 });
+    expect(h.hashedPaths().length).toBeLessThanOrEqual(200);
   });
 
   test('H1: files that need no hash do not count towards the cap', async () => {

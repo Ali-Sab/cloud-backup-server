@@ -223,6 +223,28 @@ content share one blob file.
 - One folder backup runs at a time for each folder. A repeated click reuses the run that is already
   in progress. A run scans the folder, hashes the files, sends the entries to the server and uploads
   the changed files. Only a complete run may label files as missing on the server.
+- Each folder has a local index (version 2) with, for each entry, the file size, mtime, inode, local
+  hash and the server hash it last synced with (`serverSha256`). A version 1 index loads with no
+  server hash.
+- The engine compares three values for each file: the index base, the local file and the server's
+  current version. The status view and a backup run use the same decision (`sync-state.js`):
+  `new` when the server has no live file; `done` when the local hash equals the server current
+  hash (the base moves to it); `outdated` when only the local file changed; `server_newer` when
+  only the server changed; `conflict` when both changed. With no base, the newer mtime decides and
+  equal mtimes are a conflict.
+- A backup run never uploads a `server_newer` or `conflict` file. It sends the server's current row
+  instead, so the file stays live and is not marked missing. A newer server version is offered to
+  the user for download; a conflict needs the user to choose a side. The run summary counts
+  `added` and `updated` uploads, `conflicts` and `serverNewer` files.
+- The server sets `conflict_check` on each folder. When it is true, scan file entries carry
+  `base_sha256` and uploads carry `X-Base-Sha256`; a 409 `version_conflict` during an upload counts
+  as a conflict without an error. Without the capability the client sends no base fields but still
+  does not upload `server_newer` or `conflict` files. The server accepts old clients that send no
+  base fields or header.
+- An explicit single-file upload and a restore replace the server current version without a base
+  check. Old versions stay on the server and a restore keeps the modified time. A successful
+  restore records the restored content as the synced base and clears its pending-restore marker; a
+  failed restore keeps the marker so the next backup retries the upload.
 - A folder can hold a skip list of files in the app's `config.json`. Unlinking the folder, or a change
   of server or account, clears the list. A backup run does not upload a skipped file. For each skipped
   file with a live row on the server, the run sends the server's own current hash, so the server sees

@@ -57,7 +57,14 @@ function createChangeScan({
     } catch {
       r = { ok: false };
     }
-    return r && r.ok ? { ok: true, changed: Number(r.changed) || 0 } : { ok: false, changed: 0 };
+    return r && r.ok
+      ? {
+        ok: true,
+        changed: Number(r.changed) || 0,
+        conflicts: Number(r.conflicts) || 0,
+        serverNewer: Number(r.serverNewer) || 0,
+      }
+      : { ok: false, changed: 0, conflicts: 0, serverNewer: 0 };
   }
 
   function scheduleRetry(id) {
@@ -101,7 +108,9 @@ function createChangeScan({
         // A reset or an unlink during the scan voids the result.
         if (startEpoch !== epoch || !isLinked(id) || getRoot(id) !== root) continue;
         roots.set(id, root);
-        const entry = { ok: r.ok, changed: r.changed, at: now() };
+        const entry = {
+          ok: r.ok, changed: r.changed, conflicts: r.conflicts, serverNewer: r.serverNewer, at: now(),
+        };
         results.set(id, entry);
         try { send(CHANGES_EVENT, { folderId: id, ...entry }); } catch { /* window gone */ }
         try { onResult(); } catch { /* ignore */ }

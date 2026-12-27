@@ -57,6 +57,23 @@ async function type(t, value, disabled) {
   if (state !== disabled) t.fail('with ' + js(value) + ' typed, OK disabled is ' + state + ', expected ' + disabled);
 }
 
+/** The empty state and the Manage panel have a gap; on a desktop the buttons stay in the 304 px rail. */
+async function emptyLayout(t, what) {
+  const { state, panel, buttons } = await t.eval(`(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
+    return {
+      state: box(document.querySelector('#view .state').closest('.panel')),
+      panel: box(document.querySelector('#view .manage')),
+      buttons: Array.from(document.querySelectorAll('#view .manage button')).map(box),
+    };
+  })()`);
+  const gap = Math.max(panel.top - state.bottom, panel.left - state.right);
+  if (gap < 8) t.fail('on a ' + what + ', the empty state and the Manage panel touch: ' + js({ state, panel }));
+  if (what === 'desktop' && buttons.some((b) => b.width > 304)) {
+    t.fail('on a desktop, the folder buttons are wider than the rail: ' + js(buttons.map((b) => b.width)));
+  }
+}
+
 async function folderNames(t) {
   const res = await t.api('GET', 'folders');
   if (res.status !== 200) t.fail('GET folders answered ' + res.status);
@@ -142,6 +159,15 @@ module.exports = {
     if (js(emptyButtons) !== js(['Rename', DELETE])) {
       t.fail('the folder buttons of an empty folder are ' + js(emptyButtons));
     }
+    await emptyLayout(t, 'phone');
+    await t.shot('web-folder-actions-empty-phone');
+    await t.cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await frames(t);
+    await emptyLayout(t, 'desktop');
+    await t.shot('web-folder-actions-empty-desktop');
+    await t.cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
     // --- A phone keyboard types curly quotes: they match straight ones, both ways.
     await t.eval("location.hash = '#/'; true");

@@ -2728,13 +2728,21 @@
         emptyBar.appendChild(kindBar(id, '', folder));
         body.appendChild(emptyBar);
       }
-      body.appendChild(stateBlock({
+      var emptyState = stateBlock({
         icon: 'folder', title: 'This folder is empty',
         text: 'Files and day folders from this backup appear here.',
         compact: true
-      }));
+      });
       if (isTop) {
-        body.appendChild(manageFolderPanel(token, id, folder));
+        var emptyGrid = el('div', 'foldergrid');
+        emptyGrid.appendChild(emptyState);
+        var emptyRail = el('aside', 'rail');
+        emptyRail.setAttribute('aria-label', 'Folder');
+        emptyRail.appendChild(manageFolderPanel(token, id, folder));
+        emptyGrid.appendChild(emptyRail);
+        body.appendChild(emptyGrid);
+      } else {
+        body.appendChild(emptyState);
       }
       settleRoute(token, false);
       return;

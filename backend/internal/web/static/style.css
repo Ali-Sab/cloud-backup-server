@@ -1042,6 +1042,7 @@ nav[hidden] { display: none; }
 .stage.failed { display: flex; align-items: center; justify-content: center; }
 .stage .meta { margin: 0; color: var(--muted); font-size: 12.5px; }
 .stage .video, .video-box .video { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; }
+@media (max-width: 879px) and (orientation: portrait) { .stage .video, .video-box .video { max-height: 46vh; } }
 .video-box { min-height: 200px; }
 .stage.photo-box picture { display: contents; }
 .photo-box.live { cursor: pointer; -webkit-tap-highlight-color: transparent; }

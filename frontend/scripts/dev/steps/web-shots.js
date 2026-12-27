@@ -108,6 +108,10 @@ async function main() {
       await cdp.send('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-color-scheme', value: view.scheme }],
       });
+      await evaluate(cdp, 'window.__webShotsOld = true');
+      // theme.js reads the colour scheme only at load.
+      await cdp.send('Page.reload');
+      await wait(cdp, "!window.__webShotsOld && document.readyState === 'complete'");
 
       await evaluate(cdp, "location.hash = '#/'; true");
       await wait(cdp, "document.querySelector('#view .ledger a.fname')");

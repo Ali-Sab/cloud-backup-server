@@ -49,6 +49,20 @@ func TestBackupRedirectAndWebRoutes(t *testing.T) {
 		requireMediaType(t, r, "text/css")
 	})
 
+	for path, want := range map[string]string{
+		"/backup/theme.js": "text/javascript",
+		"/backup/fonts/inter-latin-wght-normal.woff2":          "font/woff2",
+		"/backup/fonts/jetbrains-mono-latin-wght-normal.woff2": "font/woff2",
+	} {
+		t.Run(path, func(t *testing.T) {
+			r := e.do("GET", path, nil, nil)
+			requireStatus(t, r, http.StatusOK)
+			requireMediaType(t, r, want)
+			require.Equal(t, web.CSP, r.header.Get("Content-Security-Policy"))
+			require.NotEmpty(t, r.body)
+		})
+	}
+
 	t.Run("unknown page path is not found", func(t *testing.T) {
 		r := e.do("GET", "/backup/no-such-thing", nil, nil)
 		requireStatus(t, r, http.StatusNotFound)

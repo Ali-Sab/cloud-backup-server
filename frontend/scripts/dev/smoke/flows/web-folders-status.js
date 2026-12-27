@@ -9,31 +9,40 @@
 
 const { TOKEN } = require('../../consts');
 const sha256 = require('../../sha256');
+const {
+  js, dayShort, localKey, STATE_TITLE, ROW_NAMES, click, open,
+  CRUMB,
+} = require('../web-page');
 
 const DAY = 24 * 60 * 60 * 1000;
-const ALL_FINE = 'All folders checked or updated in the last 7 days';
+const ALL_FINE = 'All 5 folders checked or updated in the last 7 days.';
 const EMPTY_MISSING = 'No files are missing from the computer. Empty folders may be.';
 const RECENT_UPLOAD = /Last upload (just now|1 minute ago|\d+ minutes ago)/;
 
-const js = (value) => JSON.stringify(value);
-const ROW_NAMES = "Array.from(document.querySelectorAll('#view .row a:not(.badge)')).map((a) => a.textContent)";
+const BADGE = 'a.chip.warn';
 
 function rowJs(name) {
-  return `Array.from(document.querySelectorAll('#view .row')).find((row) => {
-    const a = row.querySelector('a.name');
+  return `Array.from(document.querySelectorAll('#view .ledger tbody tr')).find((tr) => {
+    const a = tr.querySelector('a.fname');
     return a && a.textContent === ${js(name)};
   })`;
 }
 
-/** The text, warned texts and badges of one folder row. */
+/** The text, the backup and newest-file words, the warned words and the badges of one folder row. */
 function row(t, name) {
   return t.eval(`(() => {
     const row = ${rowJs(name)};
-    return row ? {
+    if (!row) return null;
+    const value = (cell) => cell.lastChild.textContent;
+    const cell = (label) => Array.from(row.querySelectorAll('td'))
+      .find((td) => (td.querySelector('.th') || {}).textContent === label);
+    return {
       text: row.textContent,
-      warn: Array.from(row.querySelectorAll('.warn')).map((e) => e.textContent),
-      badges: Array.from(row.querySelectorAll('.badge')).map((e) => [e.textContent, e.getAttribute('href')]),
-    } : null;
+      backup: value(cell('Last backup')),
+      newest: value(cell('Newest file')),
+      warn: Array.from(row.querySelectorAll('td.warnv')).map(value),
+      badges: Array.from(row.querySelectorAll(${js(BADGE)})).map((e) => [e.textContent, e.getAttribute('href')]),
+    };
   })()`);
 }
 
@@ -72,24 +81,28 @@ async function revisit(t) {
   await t.wait(`!!(${rowJs('Papers')})`);
 }
 
+/** The hero title, above the folder table. */
 async function summaryIs(t, wanted) {
-  await t.wait(`Array.from(document.querySelectorAll('#view p'))
-    .some((p) => p.textContent === ${js(wanted)})`);
-  const above = await t.eval(`(() => {
-    const p = Array.from(document.querySelectorAll('#view p')).find((e) => e.textContent === ${js(wanted)});
-    return p.getBoundingClientRect().bottom <= document.querySelector('#view .row').getBoundingClientRect().top;
-  })()`);
+  const title = "(document.querySelector('#view .hero-title') || {}).textContent";
+  try {
+    await t.wait(`${title} === ${js(wanted)}`);
+  } catch (err) {
+    t.checkCancelled();
+    t.fail('the summary is ' + js(await t.eval(title)) + ', expected ' + js(wanted));
+  }
+  const above = await t.eval(`document.querySelector('#view .hero-title').getBoundingClientRect().bottom
+    <= document.querySelector('#view .ledger').getBoundingClientRect().top`);
   if (!above) t.fail('the summary line is not above the list');
 }
 
-/** The count line above the list, in the body colour. */
+/** The count line above the list, in the colour of the line under the heading. */
 async function countIs(t, wanted) {
-  await t.wait(`(document.querySelector('#view p.count') || {}).textContent === ${js(wanted)}`);
+  await t.wait(`${wanted}.test((document.querySelector('#view .countline') || {}).textContent || '')`);
   const colors = await t.eval(`[
-    getComputedStyle(document.querySelector('#view p.count')).color,
-    getComputedStyle(document.body).color,
+    getComputedStyle(document.querySelector('#view .countline')).color,
+    getComputedStyle(document.querySelector('#view .pagehead .sub')).color,
   ]`);
-  if (colors[0] !== colors[1]) t.fail('the count line is ' + colors[0] + ', the body text is ' + colors[1]);
+  if (colors[0] !== colors[1]) t.fail('the count line is ' + colors[0] + ', the line under the heading is ' + colors[1]);
 }
 
 module.exports = {
@@ -119,33 +132,31 @@ module.exports = {
 
     // --- The words of each row. Only old or empty folders are marked.
     let state = await row(t, 'Phone photos');
-    if (!state.text.includes('Checked 3 days ago') || state.warn.length !== 0) t.fail('Phone photos reads ' + js(state));
+    if (state.backup !== 'Checked 3 days ago' || state.warn.length !== 0) t.fail('Phone photos reads ' + js(state));
     state = await row(t, 'Papers');
     if (!RECENT_UPLOAD.test(state.text) || /Checked/.test(state.text) || state.warn.length !== 0) {
       t.fail('Papers reads ' + js(state));
     }
-    const newest = await t.eval(`new Date(${old.newest_file_at})
-      .toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})`);
+    const newest = dayShort(localKey(old.newest_file_at));
     state = await row(t, 'Old');
     if (js(state.warn) !== js(['Last upload 10 days ago'])) t.fail('Old reads ' + js(state));
-    if (!state.text.includes('Newest file dated ' + newest)) {
+    if (state.newest !== newest) {
       t.fail('Old reads ' + js(state.text) + ', expected the newest file date ' + newest);
     }
     state = await row(t, 'Never used');
     if (js(state.warn) !== js(['Nothing backed up yet'])) t.fail('Never used reads ' + js(state));
-    if (state.text.includes('Newest file')) t.fail('an empty folder reads ' + js(state.text));
-    await summaryIs(t, '2 folders need attention');
+    if (state.newest !== 'None yet') t.fail('an empty folder reads ' + js(state.text));
+    await summaryIs(t, '2 folders need attention.');
 
     // --- The chips narrow the cards and come back.
-    const chips = "Array.from(document.querySelectorAll('.filters button'))";
-    const cardNames = () => t.eval("Array.from(document.querySelectorAll('#view a.name')).map((a) => a.textContent).sort()");
-    const choose = (label) => t.eval(`${chips}.find((b) => b.textContent.startsWith(${js(label)})).click(); true`);
+    const cardNames = () => t.eval("Array.from(document.querySelectorAll('#view a.fname')).map((a) => a.textContent).sort()");
+    const choose = (filter) => click(t, `document.querySelector('#view .fchip[data-filter="${filter}"]')`);
     const every = await cardNames();
-    await choose('Needs attention');
+    await choose('attention');
     if (js(await cardNames()) !== js(['Never used', 'Old'])) t.fail('Needs attention lists ' + js(await cardNames()));
-    await choose('Missing files');
+    await choose('missing');
     if (js(await cardNames()) !== js(['Camera', 'Old'])) t.fail('Missing files lists ' + js(await cardNames()));
-    await choose('All');
+    await choose('all');
     if (js(await cardNames()) !== js(every)) t.fail('All lists ' + js(await cardNames()));
 
     if (/all backed up/i.test(await pageText(t))) t.fail('the page says all is backed up');
@@ -176,7 +187,7 @@ module.exports = {
     // --- The attention count follows the folders.
     await upload(t, neverId, 'first.txt', 'first\n');
     await revisit(t);
-    await summaryIs(t, '1 folder needs attention');
+    await summaryIs(t, '1 folder needs attention.');
     await upload(t, oldId, 'new.txt', 'new\n');
     await revisit(t);
     await summaryIs(t, ALL_FINE);
@@ -197,63 +208,68 @@ module.exports = {
       t.fail('the Old badges are ' + js(oldBadges));
     }
     const tapped = await t.eval(`(() => {
-      const badge = (${rowJs('Camera')}).querySelector('.badge');
-      badge.scrollIntoView({block: 'center'});
+      const badge = (${rowJs('Camera')}).querySelector(${js(BADGE)});
+      badge.scrollIntoView({block: 'center', behavior: 'instant'});
       const r = badge.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (hit !== badge) return false;
-      hit.click();
+      if (!badge.contains(hit)) return false;
+      badge.click();
       return true;
     })()`);
     if (!tapped) t.fail('the row link covers the badge');
 
     // --- The list holds the missing files only, photos or not.
-    await t.wait(`location.hash === ${js(hash)} && document.querySelector('p.count')`);
+    await t.wait(`location.hash === ${js(hash)} && document.querySelector('#view .countline')`);
     const names = await t.eval(ROW_NAMES);
     if (js(names) !== js(['BURST_2.JPG', 'notes.txt'])) t.fail('the missing list is ' + js(names));
     const list = await t.eval(`({
-      badges: Array.from(document.querySelectorAll('#view .row .badge')).map((b) => b.textContent),
-      types: Array.from(document.querySelectorAll('.types a')).map((a) => a.textContent),
+      badges: Array.from(document.querySelectorAll('#view .drow .chip.warn')).map((b) => b.textContent),
+      types: Array.from(document.querySelectorAll('#view .kinds a.kp')).map((a) => a.textContent),
     })`);
     if (js(list.badges) !== js(['Not on computer', 'Not on computer'])) t.fail('the badges are ' + js(list.badges));
-    if (js(list.types) !== js(['By day', 'Photos', 'Live Photos', 'Videos'])) t.fail('the types are ' + js(list.types));
-    await countIs(t, '2 files not on computer');
+    const views = ['By day', 'Photos', 'Live Photos', 'Videos', 'Not on computer 2'];
+    if (js(list.types) !== js(views)) t.fail('the types are ' + js(list.types));
+    await countIs(t, /^2 files not on computer · [\d.]+ (B|KiB|MiB)$/);
     await t.shot('web-folders-status-missing');
 
     // --- Back returns to the folders page.
     await t.eval('history.back(); true');
     await t.wait(`(location.hash === '#/' || location.hash === '') && !!(${rowJs('Camera')})`);
     await t.eval('history.forward(); true');
-    await t.wait(`location.hash === ${js(hash)} && document.querySelector('p.count')`);
+    await t.wait(`location.hash === ${js(hash)} && document.querySelector('#view .countline')`);
 
-    // --- Back from a file returns to the list.
-    await t.eval(`Array.from(document.querySelectorAll('#view .row a'))
-      .find((a) => a.textContent === 'BURST_2.JPG').click(); true`);
-    await t.wait("location.hash.includes('/file?path=') && location.hash.includes('type=missing')");
-    await t.wait("Array.from(document.querySelectorAll('#view a')).some((a) => a.textContent === 'Back')");
-    await t.eval("Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === 'Back').click(); true");
-    await t.wait(`location.hash === ${js(hash)} && document.querySelector('p.count')`);
+    // --- Back from a file returns to the list. The path line goes to the day or the folder
+    // of the file, not to the list.
+    for (const [name, parent] of [['BURST_2.JPG', '2026-02-10'], ['notes.txt', 'Extras']]) {
+      await open(t, name);
+      await t.wait("location.hash.includes('/file?path=') && location.hash.includes('type=missing')");
+      await t.wait(`!!(${CRUMB})`);
+      const up = await t.eval(`(${CRUMB}).getAttribute('href')`);
+      if (up !== '#/f/' + cameraId + '?dir=' + parent) t.fail('the path line of ' + name + ' goes to ' + js(up));
+      await t.eval('history.back(); true');
+      await t.wait(`location.hash === ${js(hash)} && document.querySelector('#view .countline')`);
+    }
 
     // --- One missing file is singular.
     await t.eval(`location.hash = ${js('#/f/' + oldId + '/type?kind=missing')}; true`);
-    await countIs(t, '1 file not on computer');
+    await countIs(t, /^1 file not on computer · [\d.]+ (B|KiB|MiB)$/);
 
     // --- A folder with nothing missing says so.
     await t.eval(`location.hash = ${js('#/f/' + papersId + '/type?kind=missing')}; true`);
-    await t.wait(`Array.from(document.querySelectorAll('#view p')).some((p) => p.textContent === ${js(EMPTY_MISSING)})`);
+    await t.wait(`${STATE_TITLE} === ${js(EMPTY_MISSING)}`);
 
     // --- A page that opens without a session starts sign-in by itself, once.
     const home = await t.eval("location.origin + '/backup/'");
-    const open = async () => { await t.cdp.send('Page.navigate', { url: home }); };
+    const visit = async () => { await t.cdp.send('Page.navigate', { url: home }); };
     const signedOut = "((document.querySelector('#view') || {}).textContent || '').startsWith('You are signed out.')";
     await t.cdp.send('Network.deleteCookies', { name: 'cb_session', url: home });
-    await open();
+    await visit();
     await t.wait("location.pathname === '/backup/oauth/start'");
-    await open();
+    await visit();
     await t.wait(`location.pathname === '/backup/' && ${signedOut}`);
     // After Sign out it waits for the click, also in a new tab.
     await t.eval("sessionStorage.clear(); localStorage.setItem('cb-signed-out', '1'); true");
-    await open();
+    await visit();
     await t.wait(signedOut);
     await new Promise((r) => setTimeout(r, 500));
     if (await t.eval('location.pathname') !== '/backup/') t.fail('sign-in started after Sign out');

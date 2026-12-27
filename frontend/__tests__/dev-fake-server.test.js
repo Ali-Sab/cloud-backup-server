@@ -1127,6 +1127,26 @@ describe('web page and photo preview', () => {
     expect((await fetch('http://127.0.0.1:' + port + '/backup/web.go')).status).toBe(404);
   });
 
+  test('serves the theme script and the two fonts that the page asks for', async () => {
+    for (const [route, name, type] of [
+      ['/backup/theme.js', 'theme.js', 'text/javascript'],
+      ['/backup/fonts/inter-latin-wght-normal.woff2', 'fonts/inter-latin-wght-normal.woff2', 'font/woff2'],
+      ['/backup/fonts/jetbrains-mono-latin-wght-normal.woff2', 'fonts/jetbrains-mono-latin-wght-normal.woff2', 'font/woff2'],
+    ]) {
+      const res = await fetch('http://127.0.0.1:' + port + route);
+      expect([route, res.status]).toEqual([route, 200]);
+      expect(res.headers.get('content-type')).toContain(type);
+      const body = Buffer.from(await res.arrayBuffer());
+      expect(body.equals(fs.readFileSync(path.join(WEB_DIR, 'static', name)))).toBe(true);
+    }
+  });
+
+  test('GET bin answers an empty bin', async () => {
+    const res = await fetch(url('bin'), { headers: { authorization: 'Bearer ' + TOKEN } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ items: [], total_size: 0 });
+  });
+
   test('a JPEG answers as an image that cannot be a document', async () => {
     fake.addVersion(folder.id, 'a.jpg', JPEG);
     const res = await preview('a.jpg');

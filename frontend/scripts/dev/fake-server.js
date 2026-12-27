@@ -30,6 +30,9 @@ const WEB_FILES = {
   '/backup/': ['index.html', 'text/html; charset=utf-8'],
   '/backup/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/backup/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/backup/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
+  '/backup/fonts/inter-latin-wght-normal.woff2': ['fonts/inter-latin-wght-normal.woff2', 'font/woff2'],
+  '/backup/fonts/jetbrains-mono-latin-wght-normal.woff2': ['fonts/jetbrains-mono-latin-wght-normal.woff2', 'font/woff2'],
 };
 
 const sha256 = require('./sha256');
@@ -556,6 +559,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       for (const f of live) f.trashed = true;
       return json(res, 200, { trash_id: nextTrashId++, kind: 'all' });
     }
+    if (p === 'bin' && m === 'GET') return json(res, 200, { items: [], total_size: 0 });
     if (p === 'folders' && m === 'GET') {
       const live = [...folders.values()].filter((f) => !f.trashed);
       return json(res, 200, { folders: live.map(folderJSON) });

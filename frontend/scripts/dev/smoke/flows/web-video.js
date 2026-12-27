@@ -8,20 +8,22 @@
 
 const sha256 = require('../../sha256');
 const { TOKEN } = require('../../consts');
+const {
+  js, H1, STATE_TITLE, BANNER, DIALOG_OPEN, linkJs, buttonJs, open, up, setSort,
+} = require('../web-page');
 
 const DIR = '2026-12';
 const MOTION_ERROR = 'The motion could not be played here.';
 const VIDEO_ERROR = 'This video could not be played here. Use Download to get the file.';
 const LOST = 'The connection was lost. Reload the page to try again.';
 const LOADING = 'Loading…';
-const SIGN_IN_CHECK = 'The server cannot check your sign-in right now. Try again later.';
+const SIGN_IN_CHECK = 'The server cannot check your sign-in right now.';
+const NOT_CHANGED_500 = 'The server answered HTTP 500. Nothing was changed.';
 const MOTION_PARTS = 'video, .live-button, .live-note, .live';
 const HEIC_ONLY = 'This browser cannot show HEIC photos. Use Download to get the file.';
 const HEIC_CLIP = 'This browser cannot show HEIC photos. The picture below is from the motion clip. '
   + 'Use Download to get the photo.';
 const NO_MOTION = 'This browser cannot play its motion either.';
-
-const js = (value) => JSON.stringify(value);
 
 const BOX = "document.querySelector('.photo-box')";
 const LIVE = "document.querySelector('.photo-box.live video.live-video')";
@@ -29,25 +31,11 @@ const BUTTON = "document.querySelector('button.live-button')";
 const PLAYER = "document.querySelector('.video-box video.video')";
 const CLIP_BUTTON = "document.querySelector('.photo-box.clip-only > button.live-button')";
 
-function linkJs(name) {
-  return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
-}
+const headingJs = (name) => `${H1} === ${js(name)}`;
 
-async function link(t, name) {
-  await t.eval(`(() => {
-    const a = ${linkJs(name)};
-    if (!a) throw new Error('no link: ' + ${js(name)});
-    a.click();
-    return true;
-  })()`);
-}
-
-async function open(t, name) {
-  await t.wait(linkJs(name));
-  await link(t, name);
-}
-
-const headingJs = (name) => `(document.querySelector('#view h2') || {}).textContent === ${js(DIR + '/' + name)}`;
+/** The page that replaces a media page when the server cannot check the sign-in. */
+const SIGN_IN_SHOWN = `${STATE_TITLE} === ${js(SIGN_IN_CHECK)}
+  && (document.querySelector('#view .state p') || {}).textContent === 'Try again later.'`;
 
 const stillLoadedJs = (name) => `${headingJs(name)} && (() => {
   const img = document.querySelector('.photo-box img.photo');
@@ -67,9 +55,9 @@ async function noSidewaysScroll(t, what) {
   if (size[0] > size[1]) t.fail(what + ' scrolls sideways: ' + size[0] + ' px in ' + size[1] + ' px');
 }
 
-async function noScriptRan(t) {
+async function noScriptRan(t, name) {
   const state = await t.eval('[typeof window.__pwned, document.title]');
-  if (state[0] !== 'undefined' || state[1] !== 'Cloud Backup') {
+  if (state[0] !== 'undefined' || state[1] !== name + ' \u00b7 Cloud Backup') {
     t.fail('uploaded content ran in the page: ' + js(state));
   }
 }
@@ -105,7 +93,7 @@ async function touchMode(t, enabled) {
 async function tapPhoto(t) {
   const [x, y] = await t.eval(`(() => {
     const img = document.querySelector('.photo-box img.photo');
-    img.scrollIntoView({ block: 'center' });
+    img.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = img.getBoundingClientRect();
     return [r.left + r.width / 2, r.top + r.height / 2];
   })()`);
@@ -183,8 +171,12 @@ async function onThePicture(t, selector, what) {
 async function videoFits(t, what) {
   const size = await t.eval(`(() => {
     const video = ${PLAYER}.getBoundingClientRect();
-    const box = document.querySelector('.video-box').getBoundingClientRect();
-    return { width: video.width, height: video.height, box: box.height, limit: window.innerHeight * 0.6 };
+    const el = document.querySelector('.video-box');
+    const style = getComputedStyle(el);
+    const edges = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+      .reduce((sum, key) => sum + parseFloat(style[key]), 0);
+    const box = el.getBoundingClientRect().height - edges;
+    return { width: video.width, height: video.height, box, limit: window.innerHeight * 0.6 };
   })()`);
   const height = Math.min(size.width * 0.75, size.limit);
   if (Math.abs(size.height - height) > 2 || Math.abs(size.box - size.height) > 2) {
@@ -212,13 +204,13 @@ async function buttonAboveClip(t, what) {
 /** Presses a step button from the top of the page, so that only the new page can scroll it. */
 async function step(t, id) {
   await t.wait(`document.getElementById(${js(id)})`);
-  await t.eval(`window.scrollTo(0, 0); document.getElementById(${js(id)}).click(); true`);
+  await t.eval(`window.scrollTo({ top: 0, behavior: 'instant' }); document.getElementById(${js(id)}).click(); true`);
 }
 
-/** The page scrolls in the same task that adds the button, so no poll is necessary. */
+/** The page scrolls at once, in the task that adds the button, so no poll is necessary. */
 async function stepRowAtTop(t, what) {
   const [scrolled, top] = await t.eval(
-    "[window.scrollY, document.querySelector('.photo-nav').getBoundingClientRect().top]",
+    "[window.scrollY, document.querySelector('.stagepanel').getBoundingClientRect().top]",
   );
   if (!(scrolled > 0) || Math.abs(top) > 1) {
     t.fail(what + ': the step buttons are not at the top: ' + js({ scrolled, top }));
@@ -285,13 +277,11 @@ async function deleteAnswers(t, status, body) {
   await patchFetch(t, `(url, opts) => (opts && opts.method === 'DELETE'
     ? Promise.resolve(new Response(${js(JSON.stringify(body))}, { status: ${status} }))
     : undefined)`);
-  await t.eval(`(() => {
-    Array.from(document.querySelectorAll('#view button'))
-      .find((b) => b.textContent === 'Delete file from server').click();
-    return true;
-  })()`);
-  await t.wait("document.getElementById('confirm').open");
-  await t.click('#confirm-ok');
+  const button = buttonJs('Delete file\u2026');
+  await t.wait(button);
+  await t.eval(`(${button}).click(); true`);
+  await t.wait(DIALOG_OPEN);
+  await t.click('#dlgOk');
 }
 
 /** Chromium cannot lose the connection on demand, so this fakes MediaError code 2. */
@@ -307,15 +297,7 @@ async function loseConnection(t, videoJs) {
 const listJs = () => `!document.querySelector('.photo-box, .video-box') && (${linkJs('IMG_0201.JPG')})`;
 
 /** The steps below expect the name order. */
-async function sortByName(t) {
-  await t.wait("document.getElementById('sort')");
-  await t.eval(`(() => {
-    const select = document.getElementById('sort');
-    select.value = 'name';
-    select.dispatchEvent(new Event('change'));
-    return true;
-  })()`);
-}
+const sortByName = (t) => setSort(t, 'name');
 
 module.exports = {
   name: 'web-video',
@@ -348,7 +330,7 @@ module.exports = {
     const idle = await t.eval(`(() => {
       const video = ${LIVE};
       const img = document.querySelector('.photo-box img.photo');
-      img.scrollIntoView({ block: 'center' });
+      img.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = img.getBoundingClientRect();
       return {
         muted: video.muted,
@@ -376,7 +358,7 @@ module.exports = {
     if (idle.stillEvents === 'none') t.fail('the still ignores the pointer');
     if (!idle.stillOnTop) t.fail('something covers the still, so a long press does not reach it');
 
-    await aboveThePicture(t, '#view > .live-button', 'the Play motion button');
+    await aboveThePicture(t, '.stagepanel > .live-button', 'the Play motion button');
 
     // --- A tap on the photo plays, and a second tap stops.
     await t.eval(`(() => {
@@ -444,6 +426,11 @@ module.exports = {
     await t.click('.live-button');
     const cancelled = await t.eval(`${BUTTON}.textContent`);
     if (cancelled !== 'Play motion') t.fail('a second tap while loading did not stop: ' + js(cancelled));
+    // The photo has its own listener.
+    const first = await clickNow(t, "document.querySelector('.photo-box img.photo')");
+    if (first.label !== LOADING) t.fail('a tap on the photo did not start loading: ' + js(first));
+    const second = await clickNow(t, "document.querySelector('.photo-box img.photo')");
+    if (second.label !== 'Play motion') t.fail('a second tap on the photo while loading did not stop: ' + js(second));
     await t.eval(`delete ${LIVE}.play; true`);
 
     // --- The natural end puts the still back.
@@ -496,7 +483,7 @@ module.exports = {
     await onThePicture(t, '.photo-box .live-note', 'the motion error note');
 
     // --- A video has a player that waits for the user.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'VID_0001.MOV');
     await videoPlayer(t, 'VID_0001.MOV');
     const movie = await currentVersion(t, folderId, 'VID_0001.MOV');
@@ -510,7 +497,7 @@ module.exports = {
         inline: video.hasAttribute('playsinline'),
         label: video.getAttribute('aria-label'),
         src: video.getAttribute('src'),
-        photoParts: document.querySelectorAll('.photo-nav, .photo-box').length,
+        photoParts: document.querySelectorAll('.pnav > *, .photo-box').length,
         download: !!(${linkJs('Download')}),
       };
     })()`);
@@ -533,7 +520,7 @@ module.exports = {
 
     // --- Leaving the video page stops its download.
     await t.eval(`window.__held = ${PLAYER}; true`);
-    await open(t, 'Back');
+    await up(t);
     await t.wait(`!document.querySelector('.video-box') && (${linkJs('VID_0002.MP4')})`);
     if (!(await t.eval("window.__held.getAttribute('src') === null"))) {
       t.fail('the video keeps its source after the page is left');
@@ -545,19 +532,19 @@ module.exports = {
       await currentVersion(t, folderId, 'VID_0002.MP4'));
 
     // --- A video that cannot play, and a video name on other content.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'VID_0003.MOV');
     await videoErrorIs(t, 'VID_0003.MOV');
     await t.shot('web-video-error');
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'VID_0004.mp4');
     await videoErrorIs(t, 'VID_0004.mp4');
     const refused = await previewResponse(t, folderId, 'VID_0004.mp4');
     if (refused.status !== 415) t.fail('preview of VID_0004.mp4 answered ' + refused.status + ', expected 415');
-    await noScriptRan(t);
+    await noScriptRan(t, 'VID_0004.mp4');
 
     // --- This browser cannot show HEIC: the motion clip is the picture.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await t.eval('performance.clearResourceTimings(); true');
     await open(t, 'IMG_0205.HEIC');
@@ -568,7 +555,7 @@ module.exports = {
     const heicClip = await currentVersion(t, folderId, heicClipName);
     const clipOnly = await t.eval(`(() => {
       const video = ${LIVE};
-      video.scrollIntoView({ block: 'center' });
+      video.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = video.getBoundingClientRect();
       return {
         note: document.querySelector('.photo-box p.photo-unsupported').textContent,
@@ -614,7 +601,7 @@ module.exports = {
     await buttonAboveClip(t, 'the phone HEIC motion page');
 
     // --- A clip that cannot play either: the page says both things.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await open(t, 'IMG_0206.HEIC');
     await noClipPicture(t, 'IMG_0206.HEIC', NO_MOTION);
@@ -622,7 +609,7 @@ module.exports = {
 
     // --- Until the browser reports a picture size, there is no button and a click does nothing.
     // This holds the metadata event back from the page.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await t.eval(`(() => {
       window.__meta = null;
@@ -651,7 +638,7 @@ module.exports = {
     await playsIs(t, 0, 'a click before the clip proved that it has a picture');
 
     // --- A lost connection takes the clip away and says why.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await open(t, 'IMG_0205.HEIC');
     await clipPicture(t, 'IMG_0205.HEIC');
@@ -663,7 +650,7 @@ module.exports = {
 
     // --- After Next or Previous, the page scrolls to the step buttons when the clip picture shows.
     // The screen is short, so that the page is long enough to scroll.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await viewport(t, 390, 400, 2, true);
     await open(t, 'IMG_0204.JPG');
@@ -677,7 +664,7 @@ module.exports = {
     await clipPicture(t, 'IMG_0205.HEIC');
     await stepRowAtTop(t, 'Previous onto a clip picture');
     // An open from the list does not scroll.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await open(t, 'IMG_0205.HEIC');
     await clipPicture(t, 'IMG_0205.HEIC');
@@ -686,13 +673,13 @@ module.exports = {
     await viewport(t, 390, 844, 2, true);
 
     // --- A Live listing that arrives after the page is left attaches nothing.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await watchLiveListing(t, true);
     await open(t, 'IMG_0201.JPG');
     await t.wait(`${stillLoadedJs('IMG_0201.JPG')} && window.__release`);
     await t.eval(`window.__held = ${BOX}; true`);
-    await open(t, 'Back');
+    await up(t);
     await t.wait(listJs());
     await t.eval('window.__release()');
     await listingHandled(t);
@@ -707,28 +694,34 @@ module.exports = {
     await open(t, 'IMG_0201.JPG');
     await t.wait(`${stillLoadedJs('IMG_0201.JPG')} && window.__release`);
     await t.eval(`window.__held = ${BOX}; true`);
-    await deleteAnswers(t, 500, {});
-    await t.wait("document.querySelector('#view p.error') && !document.querySelector('.photo-box')");
+    await deleteAnswers(t, 503, { error: 'auth_check_unavailable' });
+    await t.wait(`${SIGN_IN_SHOWN} && !document.querySelector('.photo-box')`);
     await t.eval('window.__release()');
     await listingHandled(t);
     const emptied = await t.eval(`window.__held.querySelectorAll(${js(MOTION_PARTS)}).length`);
     if (emptied !== 0) t.fail('a late Live listing attached motion to a photo box that an error removed');
     await restoreFetch(t);
 
-    // --- An error that empties a video page takes the source out of the video.
-    for (const [name, status, body, shownJs] of [
-      ['VID_0001.MOV', 500, {}, "document.querySelector('#view p.error')"],
-      ['VID_0002.MP4', 503, { error: 'auth_check_unavailable' },
-        `document.querySelector('#view').textContent === ${js(SIGN_IN_CHECK)}`],
+    // --- A failed delete leaves the video. An error that empties a video page takes the
+    // source out of the video.
+    for (const [name, status, body] of [
+      ['VID_0001.MOV', 500, {}],
+      ['VID_0002.MP4', 503, { error: 'auth_check_unavailable' }],
     ]) {
       await t.eval(`location.hash = ${js('#/f/' + folderId + '?dir=' + DIR)}; true`);
       await open(t, name);
       await videoPlayer(t, name);
       await t.eval(`window.__held = ${PLAYER}; window.__held.play().then(() => true)`);
       await deleteAnswers(t, status, body);
-      await t.wait(`!document.querySelector('.video-box') && ${shownJs}`);
-      if (!(await t.eval("window.__held.getAttribute('src') === null"))) {
-        t.fail('after HTTP ' + status + ', the removed video keeps its source');
+      if (status === 500) {
+        await t.wait(`${BANNER} === ${js(NOT_CHANGED_500)}`);
+        const kept = await t.eval(`[window.__held === ${PLAYER}, window.__held.getAttribute('src') !== null]`);
+        if (js(kept) !== js([true, true])) t.fail('after HTTP 500, [video stays, has its source] is ' + js(kept));
+      } else {
+        await t.wait(`!document.querySelector('.video-box') && ${SIGN_IN_SHOWN}`);
+        if (!(await t.eval("window.__held.getAttribute('src') === null"))) {
+          t.fail('after HTTP ' + status + ', the removed video keeps its source');
+        }
       }
       await restoreFetch(t);
     }
@@ -750,7 +743,7 @@ module.exports = {
       t.fail('Download is not usable after a lost connection: ' + lostVideo.download);
     }
 
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'IMG_0201.JPG');
     await t.wait(`${stillLoadedJs('IMG_0201.JPG')} && ${BUTTON}`);
     await t.click('.live-button');
@@ -771,7 +764,7 @@ module.exports = {
     await t.shot('web-video-live-lost');
 
     // --- Screenshots for design review: dark phone, then light desktop.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'IMG_0201.JPG');
     await t.wait(`${stillLoadedJs('IMG_0201.JPG')} && ${BUTTON}`);
     await theme(t, 'dark');
@@ -780,9 +773,9 @@ module.exports = {
     await viewport(t, 1280, 900, 1, false);
     await theme(t, 'light');
     await frames(t);
-    await aboveThePicture(t, '#view > .live-button', 'the desktop Play motion button');
+    await aboveThePicture(t, '.stagepanel > .live-button', 'the desktop Play motion button');
     await t.shot('web-video-live-desktop');
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'IMG_0205.HEIC');
     await clipPicture(t, 'IMG_0205.HEIC');
     await buttonAboveClip(t, 'the desktop HEIC motion page');
@@ -796,7 +789,7 @@ module.exports = {
     await t.shot('web-video-heic-motion-dark');
     await theme(t, 'light');
     await viewport(t, 1280, 900, 1, false);
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'VID_0001.MOV');
     await videoPlayer(t, 'VID_0001.MOV');
     await noSidewaysScroll(t, 'the desktop video page');

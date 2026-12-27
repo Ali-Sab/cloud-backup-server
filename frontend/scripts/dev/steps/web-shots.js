@@ -110,18 +110,18 @@ async function main() {
       });
 
       await evaluate(cdp, "location.hash = '#/'; true");
-      await wait(cdp, "document.querySelector('#view .folder-card')");
+      await wait(cdp, "document.querySelector('#view .ledger a.fname')");
       await new Promise((resolve) => setTimeout(resolve, 250));
       await shot(cdp, path.join(outDir, 'folders-' + view.tag + '.png'));
 
       await evaluate(cdp, `(() => {
-        const a = Array.from(document.querySelectorAll('#view .folder-card .name'))
+        const a = Array.from(document.querySelectorAll('#view a.fname'))
           .find((link) => link.textContent === 'Camera');
         if (!a) throw new Error('no Camera folder');
         a.click();
         return true;
       })()`);
-      await wait(cdp, "document.querySelector('#view .types') && document.querySelector('#view .file-list .row')");
+      await wait(cdp, "document.querySelector('#view .kinds') && document.querySelector('#view .drow')");
       await new Promise((resolve) => setTimeout(resolve, 250));
       await shot(cdp, path.join(outDir, 'folder-' + view.tag + '.png'));
     }

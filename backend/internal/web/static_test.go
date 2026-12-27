@@ -212,8 +212,9 @@ func TestIndexHTMLShell(t *testing.T) {
 func TestAppJSFolderActionsOnlyAtTheTop(t *testing.T) {
 	src := readStatic(t, "static/app.js")
 	require.Regexp(t, `if \(isTop\) \{[\s\S]*manageFolderPanel\(token, id, folder\)`, src)
-	// The definition and the one guarded call: no other path can add the buttons.
-	require.Equal(t, 2, strings.Count(src, "manageFolderPanel("))
+	// The definition and the two guarded calls (a folder with files, an empty folder): no
+	// other path can add the buttons.
+	require.Equal(t, 3, strings.Count(src, "manageFolderPanel("))
 
 	tree := appSection(t, src, "function renderTreeInto(", "function manageFolderPanel(")
 	require.NotContains(t, tree, "'Rename'")
@@ -681,4 +682,17 @@ func TestAppJSStatesAndDialogs(t *testing.T) {
 	} {
 		require.Contains(t, src, want)
 	}
+}
+
+// TestAppJSSwipesBetweenPhotos keeps the swipe on a photo page.
+func TestAppJSSwipesBetweenPhotos(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, "addSwipe(photoBox, pnav);")
+}
+
+// TestAppJSAllFineTitleCountsUploads keeps the all-fine title that counts an upload as
+// well as a check.
+func TestAppJSAllFineTitleCountsUploads(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	require.Contains(t, src, "checked or updated in the last 7 days.")
 }

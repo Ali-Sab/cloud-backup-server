@@ -6,40 +6,29 @@
 // against the fake server (web-run.js, folder `Warnings`) on a phone viewport,
 // and cancels each dialog.
 
-const js = (value) => JSON.stringify(value);
+const { js, H1, DIALOG_OPEN, buttonJs, open } = require('../web-page');
 
 const PHONE = 'Phone import added this file. If a computer has a copy, it copies the file back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
 const COMPUTER = 'This file was on a computer at the last backup. A computer that still has it copies it back on its next backup, and the binned copy stays in the bin. Delete it on that computer too if you do not want it.';
 const ONLY = 'This is the only remaining version. The whole file goes to the bin.';
 const FILE = 'Move this file to the bin?';
-const version = (n) => 'Move version ' + n + ' of this file to the bin?';
+const version = (n) => 'Move version ' + n + ' to the bin?';
 
 const NAMES = ['phone.txt', 'mixed.txt', 'computer.txt', 'gone.txt'];
-const HEADING = "(document.querySelector('#view h2') || {}).textContent";
-const OPEN = "document.getElementById('confirm').open";
-const FILE_BUTTON = "Array.from(document.querySelectorAll('#view button'))"
-  + ".find((b) => b.textContent === 'Delete file from server')";
+const FILE_BUTTON = buttonJs('Delete file\u2026');
+const versionButtonJs = (n) => `document.querySelector('#view .vrow button[aria-label="Delete version ${n}"]')`;
 
-function linkJs(name) {
-  return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
-}
-
-function versionButtonJs(n) {
-  return `Array.from(document.querySelectorAll('#view .row'))
-    .filter((row) => (row.querySelector('.name') || {}).textContent === ${js('v ' + n)})
-    .flatMap((row) => Array.from(row.querySelectorAll('button')))
-    .find((b) => b.textContent === 'Delete version')`;
-}
+/** A closed dialog fires `close` on the next frame: let it pass before the next one opens. */
+const frames = (t) => t.eval('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
 
 async function follow(t, name) {
-  await t.wait(linkJs(name));
-  await t.eval(`(${linkJs(name)}).click(); true`);
-  await t.wait(`${HEADING} === ${js(name)}`);
+  await open(t, name);
+  await t.wait(`${H1} === ${js(name)}`);
 }
 
 async function openFile(t, name) {
   await t.eval("location.hash = '#/'; true");
-  await t.wait(`${HEADING} === 'Folders'`);
+  await t.wait(`${H1} === 'Folders'`);
   await follow(t, 'Warnings');
   await follow(t, name);
 }
@@ -47,11 +36,13 @@ async function openFile(t, name) {
 async function dialogIs(t, what, buttonJs, wanted) {
   await t.wait(buttonJs);
   await t.eval(`(${buttonJs}).click(); true`);
-  await t.wait(OPEN);
-  const state = await t.eval("Array.from(document.querySelectorAll('#confirm-msg p')).map((p) => p.textContent)");
+  await t.wait(DIALOG_OPEN);
+  const state = await t.eval(`[document.getElementById('dlgTitle').textContent,
+    ...Array.from(document.querySelectorAll('#dialog .warnbox span')).map((e) => e.textContent)]`);
   if (js(state) !== js(wanted)) t.fail(what + ' dialog is ' + js(state) + ', expected ' + js(wanted));
-  await t.click('#confirm-cancel');
-  await t.wait('!' + OPEN);
+  await t.click('#dlgCancel');
+  await t.wait('!' + DIALOG_OPEN);
+  await frames(t);
 }
 
 async function getFile(t, folderId, name) {
@@ -95,10 +86,11 @@ module.exports = {
     await dialogIs(t, 'the phone.txt version 2 delete', versionButtonJs(2), [version(2), PHONE]);
     await dialogIs(t, 'the phone.txt version 1 delete', versionButtonJs(1), [version(1)]);
     await t.eval(`(${FILE_BUTTON}).click(); true`);
-    await t.wait(OPEN);
+    await t.wait(DIALOG_OPEN);
     await t.shot('web-delete-warning-phone');
-    await t.click('#confirm-cancel');
-    await t.wait('!' + OPEN);
+    await t.click('#dlgCancel');
+    await t.wait('!' + DIALOG_OPEN);
+    await frames(t);
 
     // --- A computer sent one version of mixed.txt, so the computer warning applies.
     await openFile(t, 'mixed.txt');
@@ -107,7 +99,7 @@ module.exports = {
 
     await openFile(t, 'computer.txt');
     await dialogIs(t, 'the computer.txt file delete', FILE_BUTTON, [FILE, COMPUTER]);
-    await dialogIs(t, 'the computer.txt version 1 delete', versionButtonJs(1), [version(1), ONLY, COMPUTER]);
+    await dialogIs(t, 'the computer.txt version 1 delete', versionButtonJs(1), [version(1), ONLY + ' ' + COMPUTER]);
 
     // --- A missing file is on no computer.
     await openFile(t, 'gone.txt');

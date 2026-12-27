@@ -7,24 +7,21 @@
 // HARNESS_DAY_EXTRAS), on a phone viewport.
 
 const { TOKEN, DEVICE_NAME } = require('../../consts');
+const {
+  js, weekday, dayLong, dayShort, dayTitle, monthLong, monthShort, dateTime,
+  H1, STATE_TITLE, TOAST, DIALOG_OPEN, ROW_NAMES, ENTRIES,
+  linkJs, dayLinkJs, buttonJs, click, open, openDay, up, setSort,
+  CRUMB,
+} = require('../web-page');
 
-const js = (value) => JSON.stringify(value);
-
-const ROW_NAMES = "Array.from(document.querySelectorAll('#view .row a')).map((a) => a.textContent)";
-const MONTHS = "Array.from(document.querySelectorAll('#view h3.month')).map((h) => h.dataset.month)";
-const NOTICE = "(document.querySelector('#view p.notice') || {}).textContent === 'The file went to the bin.'";
-
-function linkJs(name) {
-  return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
-}
-
-async function open(t, name) {
-  await t.wait(linkJs(name));
-  await t.eval(`(${linkJs(name)}).click(); true`);
-}
+/** The whole path line: [text, tag, aria-current] of each step. */
+const PATH = `Array.from(document.querySelectorAll('#view .crumbs .crumb-full > :not(.sep)'))
+  .map((e) => [e.textContent, e.tagName, e.getAttribute('aria-current')])`;
+const pathOf = (...links) => links.map((text, i) => (i === links.length - 1 ? [text, 'SPAN', 'page'] : [text, 'A', null]));
+const rowOfDayJs = (dir) => `document.querySelector('#view .drow[data-day=${js(dir)}]')`;
 
 async function go(t, hash) {
-  await t.eval(`window.scrollTo(0, 0); location.hash = ${js(hash)}; true`);
+  await t.eval(`window.scrollTo({ top: 0, behavior: 'instant' }); location.hash = ${js(hash)}; true`);
 }
 
 async function hashIs(t, hash) {
@@ -46,42 +43,26 @@ async function noSidewaysScroll(t, what) {
   if (size[0] > size[1]) t.fail(what + ' scrolls sideways: ' + size[0] + ' px in ' + size[1] + ' px');
 }
 
-async function rows(t, names) {
+async function rows(t, names, expression = ROW_NAMES) {
   try {
-    await t.wait(`JSON.stringify(${ROW_NAMES}) === ${js(js(names))}`);
+    await t.wait(`JSON.stringify(${expression}) === ${js(js(names))}`);
   } catch (err) {
     t.checkCancelled();
-    t.fail('rows are ' + js(await t.eval(ROW_NAMES)) + ', expected ' + js(names));
+    t.fail('rows are ' + js(await t.eval(expression)) + ', expected ' + js(names));
   }
 }
 
-async function setSort(t, value) {
-  await t.wait("document.querySelector('select#sort')");
-  await t.eval(`(() => {
-    const select = document.querySelector('select#sort');
-    select.value = ${js(value)};
-    select.dispatchEvent(new Event('change'));
-    return true;
-  })()`);
-}
+/** The rows of the top of a folder: a day row by its folder name. */
+const entries = (t, names) => rows(t, names, ENTRIES);
 
-/** The same words as the page: the day of a date, then the rest of the folder name. */
-async function dayTitle(t, name) {
-  const [year, month, day] = name.slice(0, 10).split('-').map(Number);
-  const label = await t.eval(`new Date(${year}, ${month - 1}, ${day})
-    .toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})`);
-  return label + name.slice(10);
-}
-
-async function monthLabel(t, month) {
-  const [year, number] = month.split('-').map(Number);
-  return t.eval(`new Date(${year}, ${number - 1}, 1).toLocaleDateString(undefined, {month: 'long', year: 'numeric'})`);
-}
+/** A month heading in the outline: the month of its block, then its words. */
+const monthHead = (month) => month + ' = ' + monthLong(month);
 
 /** Headings and rows in page order. */
 async function outlineIs(t, wanted) {
-  const code = `Array.from(document.querySelectorAll('#view h3.month, #view .row')).map((e) => (
-    e.matches('h3.month') ? e.dataset.month + ' = ' + e.textContent : e.querySelector('a').textContent))`;
+  const code = `Array.from(document.querySelectorAll('#view h3.mtitle, #view .drow')).map((e) => (
+    e.matches('h3.mtitle') ? e.parentElement.id.replace(/^m-/, '') + ' = ' + e.textContent
+      : e.getAttribute('data-day') || e.querySelector('a.rowlink').textContent))`;
   try {
     await t.wait(`JSON.stringify(${code}) === ${js(js(wanted))}`);
   } catch (err) {
@@ -90,146 +71,197 @@ async function outlineIs(t, wanted) {
   }
 }
 
-/** The month jump: its label, a first choice `Choose` with no value, then the months in the order of the list. */
-async function jumpIs(t, labels) {
+/**
+ * The top of the page, and it stays there. A smooth month jump that still runs can
+ * take the page back after one instant scroll, so scroll again until ten frames agree.
+ */
+async function toTop(t) {
+  await t.waitFor(() => t.eval(`new Promise((done) => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    let left = 10;
+    const tick = () => {
+      if (window.scrollY !== 0) done(false);
+      else if (--left) requestAnimationFrame(tick);
+      else done(true);
+    };
+    requestAnimationFrame(tick);
+  })`), 'the page to stay at the top');
+}
+
+/** The month jump: a chip for each month in the order of the list, the first one current. */
+async function jumpIs(t, months) {
+  await t.wait("document.querySelector('#view .mchip')");
+  // A sort keeps the page scroll, so go to the top before the strip and the rows are measured.
+  await toTop(t);
   const state = await t.eval(`(() => {
-    const select = document.querySelector('#view select#month-jump');
-    if (!select) return null;
-    const label = select.closest('label');
-    const first = document.querySelector('#view h3.month');
-    const row = document.querySelector('#view .row');
-    const bottom = label.getBoundingClientRect().bottom;
+    const chips = Array.from(document.querySelectorAll('#view .mchip'));
+    const bottom = chips[0].closest('.monthstrip').getBoundingClientRect().bottom;
+    const first = document.querySelector('#view h3.mtitle');
+    const row = document.querySelector('#view .drow');
     return {
-      sortClass: label.classList.contains('sort'),
-      text: label.textContent.startsWith('Jump to month'),
-      value: select.value,
-      first: [select.options[0].value, select.options[0].textContent],
-      months: Array.from(select.options).slice(1).map((o) => o.textContent),
+      chips: chips.map((c) => [c.tagName, c.getAttribute('data-month'), c.textContent, c.getAttribute('aria-current')]),
       aboveList: bottom <= first.getBoundingClientRect().top && bottom <= row.getBoundingClientRect().top,
     };
   })()`);
-  const wanted = { sortClass: true, text: true, value: '', first: ['', 'Choose'], months: labels, aboveList: true };
+  const wanted = {
+    chips: months.map((month, i) => ['BUTTON', month, monthShort(month), i === 0 ? 'true' : null]),
+    aboveList: true,
+  };
   if (js(state) !== js(wanted)) t.fail('the month jump is ' + js(state) + ', expected ' + js(wanted));
 }
 
-async function jump(t, index) {
-  await t.eval(`(() => {
-    window.scrollTo(0, 0);
-    const select = document.querySelector('#view select#month-jump');
-    select.selectedIndex = ${index};
-    select.dispatchEvent(new Event('change'));
-    return true;
-  })()`);
+/**
+ * A click on a month chip from the top of the page. The heading lands under the sticky
+ * strip and takes the focus. The last month can be too near the end of the page.
+ */
+async function jumpTo(t, month) {
+  await toTop(t);
+  await click(t, `document.querySelector('#view .mchip[data-month="${month}"]')`);
+  const state = `(() => {
+    const head = document.querySelector('#m-${month} h3');
+    const chip = document.querySelector('#view .mchip[data-month="${month}"]');
+    const strip = chip.closest('.monthstrip').getBoundingClientRect().bottom;
+    return {
+      scrolled: window.scrollY > 0,
+      top: Math.round(head.getBoundingClientRect().top),
+      strip: Math.round(strip),
+      atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2,
+      focused: document.activeElement === head,
+      current: chip.getAttribute('aria-current'),
+    };
+  })()`;
+  try {
+    await t.wait(`(() => {
+      const s = ${state};
+      return s.scrolled && s.top >= s.strip - 1 && (s.top <= s.strip + 40 || s.atEnd)
+        && s.focused && s.current === 'true';
+    })()`);
+  } catch (err) {
+    t.checkCancelled();
+    t.fail('after a jump to ' + month + ': ' + js(await t.eval(state)));
+  }
 }
 
-/** Every row has class `tap`, and a point near each edge of it is on its own link. */
+/** A point near each edge of every `.drow` is on its own link. */
 async function rowsTappable(t, what) {
+  await t.wait("document.querySelector('#view .drow')");
+  await tapsHit(t, what, '#view .drow', 'a.rowlink');
+}
+
+async function tapsHit(t, what, rowSelector, linkSelector) {
+  // A toast of an earlier delete can lie over the last row.
+  await t.eval("(document.querySelector('#toast .tdismiss') || { click() {} }).click(); true");
   const bad = await t.eval(`(() => {
     const out = [];
-    const all = Array.from(document.querySelectorAll('#view .row'));
+    const all = Array.from(document.querySelectorAll(${js(rowSelector)}));
     if (all.length === 0) out.push('no rows');
     for (const row of all) {
-      const a = row.querySelector('a');
+      const a = row.querySelector(${js(linkSelector)});
       const name = a ? a.textContent : row.textContent;
-      if (!row.classList.contains('tap')) { out.push(name + ': no tap class'); continue; }
-      row.scrollIntoView({ block: 'center' });
+      row.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = row.getBoundingClientRect();
-      for (const [x, y] of [[r.right - 3, r.top + r.height / 2], [r.left + 3, r.bottom - 4],
-        [r.right - 3, r.top + 4]]) {
-        if (document.elementFromPoint(x, y) !== a) out.push(name + ': a tap at ' + [x, y] + ' misses the link');
+      for (const [x, y] of [[r.right - 3, r.top + r.height / 2], [r.left + 6, r.bottom - 6],
+        [r.right - 6, r.top + 6]]) {
+        const hit = document.elementFromPoint(x, y);
+        if (a === null || hit === null || !a.contains(hit)) out.push(name + ': a tap at ' + [x, y] + ' misses the link');
       }
     }
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' });
     return out;
   })()`);
   if (bad.length !== 0) t.fail(what + ': ' + js(bad.slice(0, 4)));
 }
 
-async function noTapRows(t, what) {
-  await t.wait("document.querySelector('#view .row button')");
-  const count = await t.eval("document.querySelectorAll('#view .row.tap').length");
-  if (count !== 0) t.fail(what + ': ' + count + ' rows with buttons are tappable as a whole');
+/** A row with buttons is not a link as a whole: its left middle is on no link or button. */
+async function noTapRows(t, what, rowSelector) {
+  await t.wait(`document.querySelector(${js('#view ' + rowSelector + ' button')})`);
+  const bad = await t.eval(`Array.from(document.querySelectorAll(${js('#view ' + rowSelector)})).filter((row) => {
+    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = row.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + 3, r.top + r.height / 2);
+    return hit === null || hit.closest('a, button') !== null;
+  }).length`);
+  if (bad !== 0) t.fail(what + ': ' + bad + ' rows with buttons are tappable as a whole');
 }
 
-async function inViewport(t, name) {
+async function inViewport(t, expression) {
   await t.wait(`(() => {
-    const a = ${linkJs(name)};
+    const a = ${expression};
     if (!a || window.scrollY <= 0) return false;
     const r = a.getBoundingClientRect();
     return r.top >= 0 && r.bottom <= window.innerHeight;
   })()`);
 }
 
-/** The page of a day folder: a path with only the folder name, then one heading with the day. */
+/** The page of a day folder: the path, a back link to the folder, then one heading with the day. */
 async function dayPageIs(t, title) {
-  await t.wait(`(document.querySelector('#view h2') || {}).textContent === ${js(title)}`);
+  await t.wait(`${H1} === ${js(title)}`);
   const state = await t.eval(`({
-    headings: Array.from(document.querySelectorAll('#view h2')).map((h) => h.textContent),
-    path: Array.from(document.querySelectorAll('#view .breadcrumb > *'))
-      .map((e) => [e.tagName, e.textContent, e.getBoundingClientRect().height >= 44]),
-    under: (() => {
-      const path = document.querySelector('#view .breadcrumb');
-      return path !== null && path.nextElementSibling === document.querySelector('#view h2');
-    })(),
-    types: document.querySelectorAll('#view .types').length,
+    headings: Array.from(document.querySelectorAll('#view h1')).map((h) => h.textContent),
+    path: ${PATH},
+    back: Array.from(document.querySelectorAll('#view .crumbs a')).filter((a) => a.getClientRects().length > 0)
+      .map((a) => [a.textContent, a.getBoundingClientRect().height >= 44]),
+    types: document.querySelectorAll('#view .kinds').length,
+    panels: document.querySelectorAll('#view .manage').length,
     folderButtons: Array.from(document.querySelectorAll('#view button'))
-      .filter((b) => b.textContent === 'Rename' || b.textContent === 'Delete from server').length,
+      .filter((b) => b.textContent === 'Rename' || b.textContent === 'Delete from server\\u2026').length,
   })`);
   const wanted = {
-    headings: [title], path: [['A', 'Camera', true]], under: true, types: 0, folderButtons: 0,
+    headings: [title], path: pathOf('Folders', 'Camera', title), back: [['Camera', true]],
+    types: 0, panels: 0, folderButtons: 0,
   };
   if (js(state) !== js(wanted)) t.fail('the day page is ' + js(state) + ', expected ' + js(wanted));
 }
 
-/** [h2, [day line text, on screen], step row] of a file page. */
-const FILE_STATE = `(() => {
-  const h2 = document.querySelector('#view h2');
-  const line = document.querySelector('#view h2 + p.day');
-  const meta = document.querySelector('.photo-nav .meta');
-  let row = null;
-  if (meta && meta.classList.contains('step-day')) {
-    const parts = Array.from(meta.children);
-    const stacked = parts.length === 2
-      && parts[1].getBoundingClientRect().top >= parts[0].getBoundingClientRect().bottom - 1;
-    row = { lines: parts.map((e) => e.textContent), stacked };
-  } else if (meta) {
-    row = meta.textContent;
-  }
-  return [h2 && h2.textContent, line && [line.textContent, line.getClientRects().length > 0], row];
+/** [h1, the line under it, the step row] of a file page. `day` is null when that line has no day. */
+const fileState = (day) => `(() => {
+  const h1 = document.querySelector('#view h1');
+  const sub = document.querySelector('#view .pagehead .sub');
+  const count = document.querySelector('.pnav .pcount');
+  const strong = count && count.querySelector('strong');
+  return [h1 && h1.textContent,
+    Boolean(sub) && sub.textContent.startsWith(${js(day)} + ' \\u00b7 ') && sub.getClientRects().length > 0,
+    count && count.getClientRects().length > 0
+      ? { strong: strong && [strong.textContent, getComputedStyle(strong).display], count: count.lastChild.textContent }
+      : null];
 })()`;
+
+const RAW_FILE_STATE = `[location.hash, (document.querySelector('#view h1') || {}).textContent,
+  (document.querySelector('#view .pagehead .sub') || {}).textContent,
+  (document.querySelector('.pnav .pcount') || {}).textContent]`;
 
 /**
  * A file page in a day folder: the file name, the day, the step count and the way back.
- * In day browsing the day is over the count in the step row and the day line is not on
- * screen. Else the day line shows.
+ * In day browsing the day is also over the count in the step row.
  */
 async function fileIs(t, path, count) {
   const parts = path.split('/');
-  const day = await dayTitle(t, parts[0]);
+  const day = dayLong(parts[0]);
   const byDay = await t.eval("location.hash.endsWith('&type=day')");
   // A step changes the address after the click, so take the mode from the wanted count.
   const dayMode = count === undefined ? byDay : /^\d+ of \d+$/.test(count);
-  const head = [parts[parts.length - 1], [day, !dayMode]];
+  const head = [parts[parts.length - 1], true];
   const wanted = count === undefined ? head
-    : [...head, dayMode ? { lines: [day, count], stacked: true } : count];
-  const code = count === undefined ? `${FILE_STATE}.slice(0, 2)` : FILE_STATE;
+    : [...head, { strong: dayMode ? [dayTitle(parts[0]), 'block'] : null, count }];
+  const code = count === undefined ? `${fileState(day)}.slice(0, 2)` : fileState(day);
   try {
     await t.wait(`JSON.stringify(${code}) === ${js(js(wanted))}`);
   } catch (err) {
     t.checkCancelled();
-    t.fail('expected ' + js([path, wanted]) + ', the page has ' + js(await t.eval(`[location.hash, ${FILE_STATE}]`)));
+    t.fail('expected ' + js([path, wanted]) + ', the page has ' + js(await t.eval(RAW_FILE_STATE)));
   }
 }
 
-/** A file page in day browsing with no step row: the day line is on screen. */
+/** A file page in day browsing with no step row: the line under the name still has the day. */
 async function dayLineShows(t, path) {
   const parts = path.split('/');
-  const wanted = [parts[parts.length - 1], [await dayTitle(t, parts[0]), true], null];
+  const wanted = [parts[parts.length - 1], true, null];
+  const code = fileState(dayLong(parts[0]));
   try {
-    await t.wait(`JSON.stringify(${FILE_STATE}) === ${js(js(wanted))}`);
+    await t.wait(`JSON.stringify(${code}) === ${js(js(wanted))}`);
   } catch (err) {
     t.checkCancelled();
-    t.fail('expected ' + js(wanted) + ' with no step row, the page has ' + js(await t.eval(FILE_STATE)));
+    t.fail('expected ' + js(wanted) + ' with no step row, the page has ' + js(await t.eval(RAW_FILE_STATE)));
   }
 }
 
@@ -246,14 +278,15 @@ async function step(t, id) {
   await t.click('#' + id);
 }
 
-async function backIs(t, hash) {
-  await t.wait("document.querySelector('#view a.back')");
+/** The back link of a file page names where it goes. */
+async function backIs(t, hash, text) {
+  await t.wait(`!!(${CRUMB})`);
   const state = await t.eval(`(() => {
-    const a = document.querySelector('#view a.back');
+    const a = ${CRUMB};
     return { text: a.textContent, href: a.getAttribute('href'), tall: a.getBoundingClientRect().height >= 44 };
   })()`);
-  const wanted = { text: 'Back', href: hash, tall: true };
-  if (js(state) !== js(wanted)) t.fail('the Back link is ' + js(state) + ', expected ' + js(wanted));
+  const wanted = { text, href: hash, tall: true };
+  if (js(state) !== js(wanted)) t.fail('the back link is ' + js(state) + ', expected ' + js(wanted));
 }
 
 async function patchFetch(t, rule) {
@@ -275,13 +308,14 @@ async function listsIs(t, count, what) {
 }
 
 async function confirmDelete(t) {
-  const button = `Array.from(document.querySelectorAll('#view button'))
-    .find((b) => b.textContent === 'Delete file from server')`;
+  const button = buttonJs('Delete file\u2026');
   await t.wait(button);
   await t.eval(`(${button}).click(); true`);
-  await t.wait("document.getElementById('confirm').open");
-  await t.click('#confirm-ok');
+  await t.wait(DIALOG_OPEN);
+  await t.click('#dlgOk');
 }
+
+const toastJs = (name) => `${TOAST} === ${js('Moved ' + name + ' to the bin.')}`;
 
 async function touch(t, type, touchPoints) {
   t.checkCancelled();
@@ -295,9 +329,9 @@ async function touch(t, type, touchPoints) {
  */
 async function swipe(t, selector, dx, dy, { x, fromBottom, holdMs, fingers = 1 } = {}) {
   const box = await t.eval(`(() => {
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' });
     const el = document.querySelector(${js(selector)});
-    el.scrollIntoView({ block: 'center' });
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = el.getBoundingClientRect();
     return { left: r.left, width: r.width, top: r.top, bottom: r.bottom, height: r.height };
   })()`);
@@ -359,24 +393,21 @@ module.exports = {
     const fileHash = (path, kind) => '#/f/' + folderId + '/file?path=' + encodeURIComponent(path)
       + (kind ? '&type=' + kind : '');
 
-    const mar15 = await dayTitle(t, '2026-03-15');
-    const feb10 = await dayTitle(t, '2026-02-10');
-    const jan20 = await dayTitle(t, '2026-01-20 Snow walk');
-    const jan05 = await dayTitle(t, '2026-01-05');
-    const march = await monthLabel(t, '2026-03');
-    const february = await monthLabel(t, '2026-02');
-    const january = await monthLabel(t, '2026-01');
+    const mar15 = '2026-03-15';
+    const feb10 = '2026-02-10';
+    const jan20 = '2026-01-20 Snow walk';
+    const jan05 = '2026-01-05';
+    const topNewest = ['Extras', mar15, feb10, jan20, jan05, 'old.png'];
 
     // --- The top of a folder: readable days under month headings.
     await open(t, 'Camera');
     await outlineIs(t, [
-      'Extras', '2026-03 = ' + march, mar15, '2026-02 = ' + february, feb10,
-      '2026-01 = ' + january, jan20, jan05, 'old.png',
+      'Extras', monthHead('2026-03'), mar15, monthHead('2026-02'), feb10,
+      monthHead('2026-01'), jan20, jan05, 'old.png',
     ]);
-    await jumpIs(t, [march, february, january]);
-    if (await t.eval("document.querySelectorAll('#view .breadcrumb').length") !== 0) {
-      t.fail('the folder top has a path line, which links only to itself');
-    }
+    await jumpIs(t, ['2026-03', '2026-02', '2026-01']);
+    const topPath = await t.eval(PATH);
+    if (js(topPath) !== js(pathOf('Folders', 'Camera'))) t.fail('the path line of the folder top is ' + js(topPath));
     await rowsTappable(t, 'the folder top');
     await noSidewaysScroll(t, 'the folder top');
     await t.shot('web-day-browse-top');
@@ -385,51 +416,44 @@ module.exports = {
     await t.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft' });
     await t.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft' });
     const ring = await t.eval(`(() => {
-      const a = ${linkJs(feb10)};
+      const a = ${dayLinkJs(feb10)};
       a.focus();
       const after = getComputedStyle(a, '::after');
       return {
         visible: a.matches(':focus-visible'),
         link: getComputedStyle(a).outlineStyle,
-        row: [after.outlineStyle, after.outlineWidth, after.left, after.right],
+        row: [after.outlineStyle, after.outlineWidth, after.outlineOffset, after.left, after.right],
       };
     })()`);
-    if (js(ring) !== js({ visible: true, link: 'none', row: ['solid', '3px', '-8px', '-8px'] })) {
+    if (js(ring) !== js({ visible: true, link: 'none', row: ['solid', '3px', '-3px', '0px', '0px'] })) {
       t.fail('the focus ring of a row is ' + js(ring));
     }
     await t.shot('web-day-browse-focus');
 
-    // --- The month jump scrolls to the heading and is ready for the next choice.
+    // --- The month jump scrolls to the heading under the strip and marks its chip.
     await viewport(t, 390, 420, 2, true);
-    const headingTop = (month) => `document.querySelector('#view h3.month[data-month="${month}"]')
-      .getBoundingClientRect().top`;
-    await t.eval('window.scrollTo(0, 0); true');
-    if (!(await t.eval(`${headingTop('2026-03')} > 100`))) t.fail('the March heading starts at the top');
-    for (const [index, month] of [[1, '2026-03'], [3, '2026-01'], [1, '2026-03']]) {
-      await jump(t, index);
-      // The last month can be too near the end of the page to reach the top.
-      await t.wait(`window.scrollY > 0 && ${headingTop(month)} >= -2 && (Math.abs(${headingTop(month)}) <= 2
-        || window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2)`);
-      const value = await t.eval("document.querySelector('#view select#month-jump').value");
-      if (value !== '') t.fail('after a jump the month control says ' + js(value));
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); true");
+    if (!(await t.eval("document.querySelector('#m-2026-03 h3').getBoundingClientRect().top > 100"))) {
+      t.fail('the March heading starts at the top');
     }
+    for (const month of ['2026-03', '2026-01', '2026-03']) await jumpTo(t, month);
     await viewport(t, 390, 844, 2, true);
 
     // --- The headings and the jump follow the sort order.
     await setSort(t, 'oldest');
     await outlineIs(t, [
-      'Extras', '2026-01 = ' + january, jan05, jan20, '2026-02 = ' + february, feb10,
-      '2026-03 = ' + march, mar15, 'old.png',
+      'Extras', monthHead('2026-01'), jan05, jan20, monthHead('2026-02'), feb10,
+      monthHead('2026-03'), mar15, 'old.png',
     ]);
-    await jumpIs(t, [january, february, march]);
+    await jumpIs(t, ['2026-01', '2026-02', '2026-03']);
     await setSort(t, 'newest');
-    await rows(t, ['Extras', mar15, feb10, jan20, jan05, 'old.png']);
+    await entries(t, topNewest);
 
     // --- A click at the right end of a day row opens the day.
     await viewport(t, 390, 420, 2, true);
     await t.eval(`(() => {
-      const row = (${linkJs(feb10)}).closest('.row');
-      row.scrollIntoView({ block: 'center' });
+      const row = ${rowOfDayJs(feb10)};
+      row.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = row.getBoundingClientRect();
       document.elementFromPoint(r.right - 3, r.top + r.height / 2).click();
       return true;
@@ -437,12 +461,12 @@ module.exports = {
     await hashIs(t, dayHash('2026-02-10'));
 
     // --- A day shows its photos and the videos of its Video folder. Not Live, not Video.
-    await dayPageIs(t, feb10);
+    await dayPageIs(t, dayTitle(feb10));
     await rows(t, ['VID_0001.MOV', 'IMG_0003.JPG', 'BURST_10.JPG', 'BURST_2.JPG']);
-    const dayRows = await t.eval(`Array.from(document.querySelectorAll('#view .row')).map((row) => [
-      row.querySelector('a').getAttribute('href'),
-      Array.from(row.querySelectorAll('.meta')).filter((m) => /^[\\d.]+ (B|KiB|MiB)$/.test(m.textContent)).length,
-      Array.from(row.querySelectorAll('.badge')).map((b) => b.textContent).join(),
+    const dayRows = await t.eval(`Array.from(document.querySelectorAll('#view .drow')).map((row) => [
+      row.querySelector('a.rowlink').getAttribute('href'),
+      Array.from(row.querySelectorAll('.dmeta')).filter((m) => /^[\\d.]+ (B|KiB|MiB)$/.test(m.textContent)).length,
+      Array.from(row.querySelectorAll('.chip.warn')).map((b) => b.textContent).join(),
     ])`);
     const wantedRows = [
       ['Video/VID_0001.MOV', ''], ['IMG_0003.JPG', ''], ['BURST_10.JPG', ''], ['BURST_2.JPG', 'Not on computer'],
@@ -453,18 +477,18 @@ module.exports = {
     // --- The folder top returns to the row of the day, once.
     await open(t, 'Camera');
     await hashIs(t, folderHash);
-    await inViewport(t, feb10);
+    await inViewport(t, dayLinkJs(feb10));
     await go(t, '#/');
     await t.wait(linkJs('Papers'));
     await go(t, folderHash);
-    await rows(t, ['Extras', mar15, feb10, jan20, jan05, 'old.png']);
+    await entries(t, topNewest);
     await frames(t);
     if (await t.eval('window.scrollY') !== 0) t.fail('a second visit of the folder top scrolls to the day again');
     await viewport(t, 390, 844, 2, true);
 
     // --- A clip with no photo stays in its day. A clip of a photo does not show.
     await go(t, dayHash('2026-01-05'));
-    await dayPageIs(t, jan05);
+    await dayPageIs(t, dayTitle(jan05));
     await rows(t, ['IMG_0002.JPG', 'IMG_0001.JPG', 'IMG_0099.MOV']);
     await setSort(t, 'oldest');
     await rows(t, ['IMG_0099.MOV', 'IMG_0001.JPG', 'IMG_0002.JPG']);
@@ -476,21 +500,22 @@ module.exports = {
     await fileIs(t, '2026-01-05/Live/IMG_0099.MOV', '3 of 3');
     await step(t, 'photo-next');
     await fileIs(t, '2026-01-20 Snow walk/IMG_0300.JPG', '1 of 2');
-    await open(t, 'Back');
-    await dayPageIs(t, jan20);
+    await up(t);
+    await dayPageIs(t, dayTitle(jan20));
     await setSort(t, 'newest');
     await rows(t, ['IMG_0301.JPG', 'IMG_0300.JPG']);
 
     // --- Another subfolder of a day comes first, above Sort. Other files have a plain link.
     await go(t, dayHash('2026-03-15'));
-    await dayPageIs(t, mar15);
+    await dayPageIs(t, dayTitle(mar15));
     await rows(t, ['Edits', 'notes.txt', 'IMG_0004.JPG', 'IMG_0005.JPG', 'VID_0002.MP4']);
     const mixed = await t.eval(`(() => {
-      const all = Array.from(document.querySelectorAll('#view .row'));
-      const sort = document.querySelector('#view select#sort').closest('label').getBoundingClientRect();
+      const all = Array.from(document.querySelectorAll('#view .drow'));
+      const sort = Array.from(document.querySelectorAll('#view select[data-sort]'))
+        .find((s) => s.getClientRects().length > 0).closest('label').getBoundingClientRect();
       return {
-        links: all.slice(0, 3).map((row) => row.querySelector('a').getAttribute('href')),
-        order: all[0].getBoundingClientRect().bottom <= sort.top && sort.bottom <= all[1].getBoundingClientRect().top,
+        links: all.slice(0, 3).map((row) => row.querySelector('a.rowlink').getAttribute('href')),
+        order: sort.bottom <= all[0].getBoundingClientRect().top,
       };
     })()`);
     const wantedMixed = {
@@ -506,7 +531,7 @@ module.exports = {
     await go(t, '#/');
     await t.wait(linkJs('Papers'));
     await go(t, dayHash('2026-03-15'));
-    await dayPageIs(t, mar15);
+    await dayPageIs(t, dayTitle(mar15));
     await t.eval(`(() => {
       window.__lists = 0;
       window.__gate = new Promise((resolve) => { window.__release = () => { resolve(); return true; }; });
@@ -527,19 +552,21 @@ module.exports = {
     await fileIs(t, '2026-03-15/IMG_0004.JPG', '1 of 3');
     await navEnds(t, true, false);
     await listsIs(t, 10, '19 files in pages of 2');
-    await backIs(t, dayHash('2026-03-15'));
+    await backIs(t, dayHash('2026-03-15'), dayTitle('2026-03-15'));
 
     // --- The version line says that the time is the backup time.
     const file = await t.fileResponse(folderId, '2026-03-15/IMG_0004.JPG');
     if (file.status !== 200) t.fail('GET IMG_0004.JPG answered ' + file.status);
     const current = file.body.file.current;
-    const backedUp = await t.eval(`new Date(${current.created_at}).toLocaleString()`);
-    const wantedLine = new RegExp('^Version 1 — backed up '
-      + backedUp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' — [\\d.]+ (B|KiB|MiB) — ');
-    const line = await t.eval(`Array.from(document.querySelectorAll('#view p.meta'))
-      .map((p) => p.textContent).find((x) => x.startsWith('Version ')) || ''`);
-    if (!wantedLine.test(line) || !line.endsWith(current.device_name || DEVICE_NAME)) {
-      t.fail('the version line is ' + js(line));
+    const version = await t.eval(`({
+      sub: document.querySelector('#view .pagehead .sub').textContent,
+      facts: Object.fromEntries(Array.from(document.querySelectorAll('#view .kv dt'))
+        .map((dt) => [dt.textContent, dt.nextElementSibling.textContent])),
+    })`);
+    if (!version.sub.endsWith(' \u00b7 Version 1')) t.fail('the line under the name is ' + js(version.sub));
+    if (version.facts['Backed up'] !== dateTime(current.created_at)
+      || version.facts.Device !== (current.device_name || DEVICE_NAME)) {
+      t.fail('the details are ' + js(version.facts) + ', expected the backup time ' + dateTime(current.created_at));
     }
     await noSidewaysScroll(t, 'a file page of a day');
     await t.shot('web-day-browse-file');
@@ -553,19 +580,19 @@ module.exports = {
     await step(t, 'photo-next');
     await fileIs(t, '2026-02-10/Video/VID_0001.MOV', '1 of 4');
     await hashIs(t, fileHash('2026-02-10/Video/VID_0001.MOV', 'day'));
-    await backIs(t, dayHash('2026-02-10'));
+    await backIs(t, dayHash('2026-02-10'), dayTitle('2026-02-10'));
     await step(t, 'photo-prev');
     await fileIs(t, '2026-03-15/VID_0002.MP4', '3 of 3');
 
     // --- The day page keeps the file list. The folder top drops it.
-    await open(t, 'Back');
-    await dayPageIs(t, mar15);
+    await up(t);
+    await dayPageIs(t, dayTitle(mar15));
     await open(t, 'IMG_0005.JPG');
     await fileIs(t, '2026-03-15/IMG_0005.JPG', '2 of 3');
     await listsIs(t, 10, 'a second file from a day page');
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'Camera');
-    await open(t, mar15);
+    await openDay(t, mar15);
     await open(t, 'IMG_0005.JPG');
     await fileIs(t, '2026-03-15/IMG_0005.JPG', '2 of 3');
     await listsIs(t, 20, 'a file after the folder top');
@@ -587,8 +614,8 @@ module.exports = {
     await go(t, fileHash('2026-03-15/IMG_0004.JPG', 'day'));
     await fileIs(t, '2026-03-15/IMG_0004.JPG', '1 of 2');
     await t.eval('window.__hide = false; true');
-    await open(t, 'Back');
-    await dayPageIs(t, mar15);
+    await up(t);
+    await dayPageIs(t, dayTitle(mar15));
     await open(t, 'IMG_0005.JPG');
     await fileIs(t, '2026-03-15/IMG_0005.JPG', '2 of 3');
     await listsIs(t, 2, 'a file that the kept list does not have');
@@ -679,7 +706,7 @@ module.exports = {
     await fileIs(t, '2026-02-10/Video/VID_0001.MOV', '1 of 4');
     await confirmDelete(t);
     await hashIs(t, dayHash('2026-02-10'));
-    await t.wait(NOTICE);
+    await t.wait(toastJs('VID_0001.MOV'));
     await rows(t, ['IMG_0003.JPG', 'BURST_10.JPG', 'BURST_2.JPG']);
     let gone = await t.fileResponse(folderId, '2026-02-10/Video/VID_0001.MOV');
     if (gone.status !== 404) t.fail('the deleted video answers ' + gone.status);
@@ -689,6 +716,7 @@ module.exports = {
     await fileIs(t, '2026-02-10/IMG_0003.JPG', '1 of 3');
     await confirmDelete(t);
     await hashIs(t, dayHash('2026-02-10'));
+    await t.wait(toastJs('IMG_0003.JPG'));
     await rows(t, ['IMG_0003.MOV', 'BURST_10.JPG', 'BURST_2.JPG']);
     gone = await t.fileResponse(folderId, '2026-02-10/IMG_0003.JPG');
     if (gone.status !== 404) t.fail('the deleted photo answers ' + gone.status);
@@ -700,67 +728,72 @@ module.exports = {
 
     // --- Back from a file scrolls the day to its row.
     await viewport(t, 390, 420, 2, true);
-    await t.eval('window.scrollTo(0, 0); true');
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); true");
     await open(t, 'BURST_2.JPG');
     await fileIs(t, '2026-02-10/BURST_2.JPG');
-    await open(t, 'Back');
+    await up(t);
     await hashIs(t, dayHash('2026-02-10'));
-    await inViewport(t, 'BURST_2.JPG');
+    await inViewport(t, linkJs('BURST_2.JPG'));
     await viewport(t, 390, 844, 2, true);
 
     // --- A link from Search keeps the steps and the Back of the folder of the file.
     await go(t, '#/search?f=' + folderId + '&q=BURST_10');
-    await rows(t, ['2026-02-10/BURST_10.JPG']);
+    await rows(t, ['BURST_10.JPG']);
+    const found = await t.eval("(document.querySelector('#view .drow .dsub') || {}).textContent");
+    if (found !== dayShort('2026-02-10')) t.fail('the search result shows the day ' + js(found));
     await rowsTappable(t, 'the search results');
-    await open(t, '2026-02-10/BURST_10.JPG');
+    await open(t, 'BURST_10.JPG');
     await fileIs(t, '2026-02-10/BURST_10.JPG', 'Photo 1 of 2');
-    await backIs(t, dayHash('2026-02-10'));
+    await backIs(t, dayHash('2026-02-10'), dayTitle('2026-02-10'));
 
     // --- The day type in an address outside a day folder is ignored.
-    for (const [path, dir] of [['old.png', ''], ['Extras/notes.txt', 'Extras']]) {
+    for (const [path, dir, parent] of [['old.png', '', 'Camera'], ['Extras/notes.txt', 'Extras', 'Extras']]) {
       await go(t, fileHash(path, 'day'));
-      await t.wait(`(document.querySelector('#view h2') || {}).textContent === ${js(path)}`);
-      await backIs(t, dayHash(dir));
-      if (await t.eval("document.querySelectorAll('#view p.day').length") !== 0) t.fail(path + ' shows a day');
+      const name = path.slice(path.lastIndexOf('/') + 1);
+      await t.wait(`${H1} === ${js(name)} && document.querySelector('#view .kv')`);
+      await backIs(t, dayHash(dir), parent);
+      const sub = await t.eval("document.querySelector('#view .pagehead .sub').textContent");
+      const days = [0, 1, 2, 3, 4, 5, 6].map((i) => weekday('2026-02-0' + (i + 1)));
+      if (days.some((day) => sub.includes(day))) t.fail(path + ' shows a day: ' + js(sub));
     }
 
     // --- The other lists have tappable rows. Rows with buttons do not.
     await go(t, '#/');
     await t.wait(linkJs('Papers'));
-    await rowsTappable(t, 'the folder list');
+    await tapsHit(t, 'the folder list', '#view .ledger tbody tr', 'a.fname');
     await go(t, '#/f/' + folderId + '/type?kind=photos');
-    await t.wait("document.querySelector('#view p.count')");
+    await t.wait("document.querySelector('#view .countline')");
     await rowsTappable(t, 'the Photos list');
     await go(t, fileHash('old.png'));
-    await noTapRows(t, 'the versions');
+    await noTapRows(t, 'the versions', '.vrow');
     await go(t, '#/devices');
-    await noTapRows(t, 'the devices');
+    await noTapRows(t, 'the devices', '.devrow');
 
     // --- A folder with one month has no jump. A folder that is not a day keeps its
     // name, its time order and the full path of its files.
     const tripId = await t.folderIdByName('Trip');
     await go(t, '#/f/' + tripId + '?dir=');
-    const may = await monthLabel(t, '2026-05');
-    await outlineIs(t, ['Scans', '2026-05 = ' + may, await dayTitle(t, '2026-05-01')]);
-    if (await t.eval("document.querySelectorAll('#month-jump').length") !== 0) {
-      t.fail('a folder with one month has a month jump');
-    }
+    await outlineIs(t, ['Scans', monthHead('2026-05'), '2026-05-01']);
+    const chips = await t.eval("Array.from(document.querySelectorAll('#view .mchip')).map((c) => c.textContent)");
+    if (js(chips) !== js([monthShort('2026-05')])) t.fail('a folder with one month has the chips ' + js(chips));
     await open(t, 'Scans');
     await rows(t, ['b.jpg', 'a.jpg']);
     await open(t, 'b.jpg');
-    await t.wait(`(document.querySelector('#view h2') || {}).textContent === 'Scans/b.jpg'
-      && (document.querySelector('.photo-nav .meta') || {}).textContent === 'Photo 1 of 2'`);
+    await t.wait(`${H1} === 'b.jpg'
+      && (document.querySelector('.pnav .pcount') || {}).textContent === 'Photo 1 of 2'`);
+    const scanPath = await t.eval(PATH);
+    if (js(scanPath) !== js(pathOf('Folders', 'Trip', 'Scans', 'b.jpg'))) t.fail('the path line of b.jpg is ' + js(scanPath));
 
     // --- A sign-out forgets the last day.
     await viewport(t, 390, 420, 2, true);
     await go(t, dayHash('2026-01-05'));
-    await dayPageIs(t, jan05);
+    await dayPageIs(t, dayTitle(jan05));
     await patchFetch(t, "() => Promise.resolve(new Response('{}', { status: 401 }))");
     await go(t, '#/devices');
     await t.wait("document.querySelector('#view').textContent.startsWith('You are signed out.')");
     await restoreFetch(t);
     await go(t, folderHash);
-    await rows(t, ['Extras', mar15, feb10, jan20, jan05, 'old.png']);
+    await entries(t, topNewest);
     await frames(t);
     if (await t.eval('window.scrollY') !== 0) t.fail('after a sign-out the folder top still scrolls to the day');
     await viewport(t, 390, 844, 2, true);
@@ -769,7 +802,7 @@ module.exports = {
     await theme(t, 'dark');
     await t.shot('web-day-browse-top-dark');
     await go(t, dayHash('2026-03-15'));
-    await dayPageIs(t, mar15);
+    await dayPageIs(t, dayTitle(mar15));
     await t.shot('web-day-browse-day-dark');
     await go(t, fileHash('2026-03-15/IMG_0004.JPG', 'day'));
     await fileIs(t, '2026-03-15/IMG_0004.JPG', '1 of 3');
@@ -780,7 +813,7 @@ module.exports = {
     await noSidewaysScroll(t, 'the desktop file page');
     await t.shot('web-day-browse-file-desktop');
     await go(t, folderHash);
-    await rows(t, ['Extras', mar15, feb10, jan20, jan05, 'old.png']);
+    await entries(t, topNewest);
     await noSidewaysScroll(t, 'the desktop folder top');
     await t.shot('web-day-browse-top-desktop');
 
@@ -794,10 +827,14 @@ module.exports = {
       + encodeURIComponent(snow + '/IMG_0300.JPG'), { method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN } });
     if (!removed.ok) t.fail('the delete from the other device answered ' + removed.status);
     await step(t, 'photo-next');
-    await t.wait("(document.querySelector('#view p.error') || {}).textContent === 'The request failed (HTTP 404).'");
-    await backIs(t, dayHash(snow));
-    await open(t, 'Back');
-    await dayPageIs(t, jan20);
+    await t.wait(`${STATE_TITLE} === 'This file is no longer in the backup'`);
+    const backTo = await t.eval(`(${linkJs('Back to Camera')}).getAttribute('href')`);
+    if (backTo !== folderHash) t.fail('Back to Camera goes to ' + js(backTo));
+    await open(t, 'Back to Camera');
+    await hashIs(t, folderHash);
+    await t.wait(`!!(${dayLinkJs(snow)})`);
+    await go(t, dayHash(snow));
+    await dayPageIs(t, dayTitle(jan20));
     await rows(t, ['IMG_0301.JPG']);
     // The newer day is Feb 10, so Previous is on and Next goes past the deleted file.
     await open(t, 'IMG_0301.JPG');
@@ -807,6 +844,25 @@ module.exports = {
 
     // The Back of a missing file with no type goes to its folder.
     await go(t, fileHash('Extras/gone.txt'));
-    await backIs(t, dayHash('Extras'));
+    await t.wait(`${STATE_TITLE} === 'This file is no longer in the backup'`);
+    const goneTo = await t.eval(`(${linkJs('Back to Camera')}).getAttribute('href')`);
+    if (goneTo !== folderHash) t.fail('Back to Camera of a missing file goes to ' + js(goneTo));
+
+    // --- A day page that is opened straight from the missing file reads the list again.
+    // The folder top drops the list by itself, so this goes past it.
+    await go(t, dayHash('2026-01-05'));
+    await dayPageIs(t, dayTitle(jan05));
+    await open(t, 'IMG_0001.JPG');
+    await fileIs(t, '2026-01-05/IMG_0001.JPG', '2 of 3');
+    t.checkCancelled();
+    const clip = await fetch(t.apiBaseUrl + '/backup/api/folders/' + folderId + '/file?path='
+      + encodeURIComponent('2026-01-05/Live/IMG_0099.MOV'), { method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN } });
+    if (!clip.ok) t.fail('the delete of the clip from the other device answered ' + clip.status);
+    await step(t, 'photo-next');
+    await t.wait(`${STATE_TITLE} === 'This file is no longer in the backup'`);
+    await go(t, dayHash('2026-01-05'));
+    await dayPageIs(t, dayTitle(jan05));
+    await open(t, 'IMG_0002.JPG');
+    await fileIs(t, '2026-01-05/IMG_0002.JPG', '1 of 2');
   },
 };

@@ -32,6 +32,9 @@ var publicRoutes = []string{
 	"GET /backup/",
 	"GET /backup/app.js",
 	"GET /backup/style.css",
+	"GET /backup/theme.js",
+	"GET /backup/fonts/inter-latin-wght-normal.woff2",
+	"GET /backup/fonts/jetbrains-mono-latin-wght-normal.woff2",
 }
 
 var sessionRoutes = []string{

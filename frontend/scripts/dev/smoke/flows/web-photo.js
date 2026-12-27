@@ -13,30 +13,12 @@ const { TOKEN } = require('../../consts');
 const DIR = '2026-11';
 const PHOTOS = 46; // IMG_0001 to IMG_0006 and IMG_0100 to IMG_0139.
 
-const js = (value) => JSON.stringify(value);
+const { js, H1, open, up, setSort, linkJs } = require('../web-page');
 
-function linkJs(name) {
-  return `Array.from(document.querySelectorAll('#view a')).find((a) => a.textContent === ${js(name)})`;
-}
-
-async function link(t, name) {
-  await t.eval(`(() => {
-    const a = ${linkJs(name)};
-    if (!a) throw new Error('no link: ' + ${js(name)});
-    a.click();
-    return true;
-  })()`);
-}
-
-async function open(t, name) {
-  await t.wait(linkJs(name));
-  await link(t, name);
-}
-
-const headingJs = (name, dir = DIR) => `(document.querySelector('#view h2') || {}).textContent === ${js(dir + '/' + name)}`;
+const headingJs = (name) => `${H1} === ${js(name)}`;
 
 async function photoIs(t, name, width, dir = DIR) {
-  await t.wait(`${headingJs(name, dir)} && (() => {
+  await t.wait(`${headingJs(name)} && (() => {
     const img = document.querySelector('img.photo');
     return img !== null && img.complete && img.naturalWidth === ${width} && img.alt === ${js(dir + '/' + name)};
   })()`);
@@ -47,18 +29,22 @@ async function photoIs(t, name, width, dir = DIR) {
 /** A step keeps the buttons under the thumb and keeps the keyboard on the same one. */
 async function stepKeptPlace(t, id) {
   await t.wait(`document.activeElement !== null && document.activeElement.id === ${js(id)}`);
-  await t.wait(`window.scrollY > 0 && Math.abs(document.querySelector('.photo-nav').getBoundingClientRect().top) <= 1`);
+  await t.wait(`window.scrollY > 0 && Math.abs(document.querySelector('.stagepanel').getBoundingClientRect().top) <= 1
+    && (() => {
+      const r = document.activeElement.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    })()`);
 }
 
-/** A photo that no step opened leaves the page at the top and takes no focus. */
+/** A photo that no step opened leaves the page at the top, with the focus on the heading. */
 async function leftAlone(t, what) {
   const state = await t.eval(`[
     window.scrollY,
-    document.activeElement === document.body,
+    document.activeElement === document.querySelector('#view h1'),
     (document.activeElement || {}).id || (document.activeElement || {}).tagName,
   ]`);
   if (state[0] !== 0) t.fail(what + ' scrolled the page to ' + state[0] + ' px');
-  if (state[1] !== true) t.fail(what + ' moved the focus to ' + js(state[2]));
+  if (state[1] !== true) t.fail(what + ' moved the focus from the heading to ' + js(state[2]));
 }
 
 /** The page can have no script context for a moment during a reload. */
@@ -137,7 +123,7 @@ async function endFakeHeicSupport(t) {
 /** The nav loads after the page, so wait for the count and then check the buttons. */
 async function navIs(t, n, prevDisabled, nextDisabled) {
   const text = 'Photo ' + n + ' of ' + PHOTOS;
-  await t.wait(`(document.querySelector('.photo-nav .meta') || {}).textContent === ${js(text)}`);
+  await t.wait(`(document.querySelector('.pnav .pcount') || {}).textContent === ${js(text)}`);
   const state = await t.eval(`[
     document.querySelector('#photo-prev').disabled,
     document.querySelector('#photo-next').disabled,
@@ -180,22 +166,33 @@ async function previewResponse(t, folderId, name) {
     + encodeURIComponent(DIR + '/' + name), { headers: { authorization: 'Bearer ' + TOKEN } });
 }
 
-async function noScriptRan(t) {
+async function noScriptRan(t, name) {
   const state = await t.eval('[typeof window.__pwned, document.title]');
-  if (state[0] !== 'undefined' || state[1] !== 'Cloud Backup') {
+  if (state[0] !== 'undefined' || state[1] !== name + ' \u00b7 Cloud Backup') {
     t.fail('uploaded content ran in the page: ' + js(state));
   }
 }
 
 /** The steps below expect the name order. */
-async function sortByName(t) {
-  await t.wait("document.getElementById('sort')");
-  await t.eval(`(() => {
-    const select = document.getElementById('sort');
-    select.value = 'name';
-    select.dispatchEvent(new Event('change'));
-    return true;
+const sortByName = (t) => setSort(t, 'name');
+
+async function touch(t, type, touchPoints) {
+  t.checkCancelled();
+  await t.cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+}
+
+/** One finger on `selector`, moved by `dx` across its middle. */
+async function swipe(t, selector, dx) {
+  const [x, y] = await t.eval(`(() => {
+    const el = document.querySelector(${js(selector)});
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2 - (${dx}) / 2, r.top + Math.min(100, r.height / 3)];
   })()`);
+  const points = (part) => [{ x: x + dx * part, y, id: 1 }];
+  await touch(t, 'touchStart', points(0));
+  for (const part of [0.25, 0.5, 0.75, 1]) await touch(t, 'touchMove', points(part));
+  await touch(t, 'touchEnd', []);
 }
 
 module.exports = {
@@ -247,6 +244,16 @@ module.exports = {
     await navIs(t, 3, false, false);
     await step(t, 'photo-prev');
     await photoIs(t, 'IMG_0002.JPG', 900);
+
+    // --- A swipe to the left shows the next photo. Then one step back.
+    await t.cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await swipe(t, '.photo-box', -120);
+    await photoIs(t, 'IMG_0003.PNG', 800);
+    await navIs(t, 3, false, false);
+    await t.cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await step(t, 'photo-prev');
+    await photoIs(t, 'IMG_0002.JPG', 900);
+
     await step(t, 'photo-next');
     await photoIs(t, 'IMG_0003.PNG', 800);
 
@@ -257,7 +264,7 @@ module.exports = {
     await shot(t, 'web-photo-error');
     await step(t, 'photo-next');
     await errorIs(t, 'IMG_0005.jpg');
-    await noScriptRan(t);
+    await noScriptRan(t, 'IMG_0005.jpg');
     for (const name of ['IMG_0004.jpg', 'IMG_0005.jpg']) {
       const res = await previewResponse(t, folderId, name);
       if (res.status !== 415) t.fail('preview of ' + name + ' answered ' + res.status + ', expected 415');
@@ -292,15 +299,15 @@ module.exports = {
 
     // --- Steps replace the history entry: one Back returns to the list.
     await t.eval('history.back(); true');
-    await t.wait(`document.querySelector('.breadcrumb')
+    await t.wait(`document.querySelector('.crumbs')
       && location.hash.startsWith('#/f/') && !location.hash.includes('/file')`);
 
     // --- Back from a photo far down the list scrolls to its row.
     await t.wait(linkJs('IMG_0130.JPG'));
-    await t.eval('window.scrollTo(0, 0); true');
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); true");
     await open(t, 'IMG_0130.JPG');
     await photoIs(t, 'IMG_0130.JPG', 64);
-    await open(t, 'Back');
+    await up(t);
     await t.wait(`(() => {
       const a = ${linkJs('IMG_0130.JPG')};
       if (!a || window.scrollY <= 0) return false;
@@ -318,7 +325,7 @@ module.exports = {
 
     // --- A browser with HEIC support asks for the listed version. These bytes are not
     // a picture, so it shows the usual error.
-    await open(t, 'Back');
+    await up(t);
     await t.wait(linkJs('IMG_0006.HEIC'));
     await fakeHeicSupport(t, null);
     await t.eval('performance.clearResourceTimings(); true');
@@ -331,7 +338,7 @@ module.exports = {
     }
 
     // --- A HEIC source that decodes shows inside its box, also on a short screen.
-    await open(t, 'Back');
+    await up(t);
     await fakeHeicSupport(t, '/backup/api/folders/' + folderId + '/file/preview?path='
       + encodeURIComponent(DIR + '/IMG_0002.JPG'));
     await viewport(t, 844, 390, 2, true);
@@ -356,7 +363,7 @@ module.exports = {
       if (!window.__heldSource) throw new Error('the HEIC photo has no source element');
       return true;
     })()`);
-    await open(t, 'Back');
+    await up(t);
     await t.wait(`!document.querySelector('.photo-box') && (${linkJs('notes.txt')})`);
     if (!(await t.eval('window.__heldSource.parentNode === null'))) {
       t.fail('the HEIC source stays in its picture after the page is left');
@@ -365,15 +372,15 @@ module.exports = {
     // --- A file that is not a photo keeps the plain file page.
     await open(t, 'notes.txt');
     await t.wait(`${headingJs('notes.txt')} && (${linkJs('Download')})`);
-    const extra = await t.eval("document.querySelectorAll('img.photo, .photo-nav, .photo-box').length");
+    const extra = await t.eval("document.querySelectorAll('img.photo, .pnav, .photo-box').length");
     if (extra !== 0) t.fail('the text file page has photo elements');
 
     // --- A direct load of a photo page has no list yet and still gets the steps.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'IMG_0002.JPG');
     await photoIs(t, 'IMG_0002.JPG', 900);
     // From the top, so that the reload has no scroll position to restore.
-    await t.eval('window.scrollTo(0, 0); window.__beforeReload = true; true');
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); window.__beforeReload = true; true");
     await t.cdp.send('Page.reload');
     await waitReloaded(t);
     await photoIs(t, 'IMG_0002.JPG', 900);
@@ -381,7 +388,7 @@ module.exports = {
     await leftAlone(t, 'a reload of a photo page');
 
     // --- Screenshots for design review: dark phone, then light desktop.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'IMG_0001.JPG');
     await photoIs(t, 'IMG_0001.JPG', 1200);
     await navIs(t, 1, true, false);
@@ -393,13 +400,13 @@ module.exports = {
     await shot(t, 'web-photo-desktop');
 
     // --- A folder with one photo has nothing to step to.
-    await open(t, 'Back');
+    await up(t);
     await open(t, 'Phone photos');
     await open(t, '2026-10');
     await open(t, 'IMG_0900.JPG');
     await photoIs(t, 'IMG_0900.JPG', 64, '2026-10');
-    const steps = await t.eval("document.querySelectorAll('#photo-prev, #photo-next, .photo-nav > *').length");
+    const steps = await t.eval("document.querySelectorAll('#photo-prev, #photo-next, .pnav > *').length");
     if (steps !== 0) t.fail('a one-photo folder shows ' + steps + ' step elements');
-    await noScriptRan(t);
+    await noScriptRan(t, 'IMG_0900.JPG');
   },
 };

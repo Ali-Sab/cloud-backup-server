@@ -106,6 +106,9 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/backup/", webUI.ServeHTTP)
 	r.Get("/backup/app.js", webUI.ServeHTTP)
 	r.Get("/backup/style.css", webUI.ServeHTTP)
+	r.Get("/backup/theme.js", webUI.ServeHTTP)
+	r.Get("/backup/fonts/inter-latin-wght-normal.woff2", webUI.ServeHTTP)
+	r.Get("/backup/fonts/jetbrains-mono-latin-wght-normal.woff2", webUI.ServeHTTP)
 
 	r.Group(func(r chi.Router) {
 		r.Use(s.oa.RequireSession)

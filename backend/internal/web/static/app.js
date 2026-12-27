@@ -1765,7 +1765,7 @@
         var head = document.getElementById('m-' + m.key);
         if (head) {
           head.scrollIntoView({block: 'start'});
-          head.focus({preventScroll: true});
+          head.querySelector('.mtitle').focus({preventScroll: true});
         }
         Array.prototype.forEach.call(chips.querySelectorAll('.mchip'), function (c) {
           if (c.getAttribute('data-month') === m.key) {
@@ -1807,6 +1807,28 @@
     return frag;
   }
 
+  // Back on a list, the page shows the row that the user left.
+  function returnToRow(attr, value) {
+    // A sort change or a reload keeps its own scroll.
+    if (currentRouteOpts && currentRouteOpts.keepScroll) {
+      return false;
+    }
+    var rows = view.querySelectorAll('.drow[' + attr + ']');
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].getAttribute(attr) === value) {
+        rows[i].scrollIntoView({block: 'center', behavior: 'instant'});
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function returnToList(id) {
+    var target = lastFile;
+    lastFile = null;
+    return target !== null && target.id === id && returnToRow('data-path', target.path);
+  }
+
   function dayRowNode(id, entry) {
     var name = entry.name;
     var key = name.slice(0, 10);
@@ -1814,6 +1836,7 @@
     var p = dayParts(key);
     var today = key === todayKey();
     var row = el('div', 'drow');
+    row.setAttribute('data-day', name);
     var tile = el('span', 'dtile' + (today ? ' today' : ''));
     tile.setAttribute('aria-hidden', 'true');
     tile.appendChild(el('span', 'dnum', String(p.d)));
@@ -1859,6 +1882,7 @@
 
   function fileRowNode(id, path, size, kind, subParts, chips) {
     var row = el('div', 'drow');
+    row.setAttribute('data-path', path);
     row.appendChild(fileIconNode(path));
     var text = el('span', 'dtext');
     var linkEl = link(fileHash(id, path, kind || null), '', 'rowlink');
@@ -2142,7 +2166,7 @@
     }
     var o = currentRouteOpts || {};
     if (o.keepScroll) {
-      window.scrollTo(0, o.scrollY);
+      window.scrollTo({top: o.scrollY, behavior: 'instant'});
       if (o.focusSelector) {
         var target = visibleQuery(o.focusSelector);
         if (target) {
@@ -2152,7 +2176,8 @@
       return;
     }
     if (initial) {
-      window.scrollTo(0, 0);
+      // Navigation does not animate. A scroll that still moves can also carry into the next page.
+      window.scrollTo({top: 0, behavior: 'instant'});
       var h1 = view.querySelector('h1');
       if (h1) {
         h1.focus({preventScroll: true});
@@ -2294,7 +2319,7 @@
     if (att.length === 0) {
       orb = 'ok';
       ic = 'check';
-      title = folders.length === 1 ? 'The folder was checked in the last 7 days.' : 'All ' + folders.length + ' folders checked in the last 7 days.';
+      title = folders.length === 1 ? 'The folder was checked or updated in the last 7 days.' : 'All ' + folders.length + ' folders checked or updated in the last 7 days.';
       sub = 'Nothing has needed attention in the last 7 days.';
     } else if (att.length === 1) {
       orb = 'warn';
@@ -2708,6 +2733,9 @@
         text: 'Files and day folders from this backup appear here.',
         compact: true
       }));
+      if (isTop) {
+        body.appendChild(manageFolderPanel(token, id, folder));
+      }
       settleRoute(token, false);
       return;
     }
@@ -2773,6 +2801,12 @@
     body.appendChild(grid);
     if (tree.truncated) {
       body.appendChild(el('p', 'note', 'The list is truncated.'));
+    }
+    if (!returnToList(id) && isTop && lastDay !== null && lastDay.id === id) {
+      returnToRow('data-day', lastDay.dir);
+    }
+    if (isTop) {
+      lastDay = null;
     }
     settleRoute(token, false);
   }
@@ -2993,7 +3027,7 @@
     if (truncated) {
       body.appendChild(el('p', 'note', 'The list is truncated.'));
     }
-    lastFile = null;
+    returnToList(id);
     settleRoute(token, false);
   }
 
@@ -3037,6 +3071,12 @@
       view.setAttribute('aria-busy', 'false');
       setHead(head, info.title, []);
       body.textContent = '';
+      var known = cachedFolder(id);
+      if (known) {
+        var errorBar = subbarNode();
+        errorBar.appendChild(kindBar(id, kind, known));
+        body.appendChild(errorBar);
+      }
       body.appendChild(errorBlock(err, function () {
         route();
       }));
@@ -3106,7 +3146,7 @@
       list.appendChild(fileRowNode(id, it.path, it.size, kind, subParts, chips));
     });
     body.appendChild(list);
-    lastFile = null;
+    returnToList(id);
     settleRoute(token, false);
   }
 
@@ -3121,6 +3161,8 @@
   function viewFile(token, id, filePath, kind) {
     var stepped = steppedBy;
     steppedBy = null;
+    // Set before the reads: the user can go Back while the file still loads.
+    lastFile = {id: id, path: filePath};
     clearView();
     view.setAttribute('aria-busy', 'true');
     var cached = cachedFolder(id);
@@ -3307,15 +3349,15 @@
       stagePanel.appendChild(photoBox);
       stageBlk.appendChild(stagePanel);
       stageBlk.appendChild(pnav);
+      addSwipe(photoBox, pnav);
       var shown = new Promise(function (resolve) {
         showPhoto(photoBox, previewURL(id, file.path, current.id), file.path, isHEICName(file.path), function (unsupported) {
           if (!unsupported && stepped !== null) {
-            stagePanel.scrollIntoView({block: 'start'});
+            stagePanel.scrollIntoView({block: 'start', behavior: 'instant'});
           }
           resolve(unsupported);
         });
       });
-      loadPhotoNav(token, pnav, id, file.path, stepped, kind);
       if (isLiveStillName(file.path)) {
         Promise.all([shown, findClip(id, file.path)]).then(function (results) {
           if (token !== routeToken || results[1] === null || !photoBox.isConnected) {
@@ -3323,7 +3365,7 @@
           }
           addLiveMotion(photoBox, previewURL(id, results[1].path, results[1].versionID), results[0], file.path, function () {
             if (stepped !== null) {
-              stagePanel.scrollIntoView({block: 'start'});
+              stagePanel.scrollIntoView({block: 'start', behavior: 'instant'});
             }
           });
         });
@@ -3335,9 +3377,6 @@
       vStage.appendChild(videoBox);
       stageBlk.appendChild(vStage);
       stageBlk.appendChild(pnav);
-      if (kind) {
-        loadPhotoNav(token, pnav, id, file.path, stepped, kind);
-      }
       addSwipe(videoBox, pnav);
       showVideo(videoBox, previewURL(id, file.path, current.id), file.path);
     }
@@ -3456,6 +3495,11 @@
     grid.appendChild(frail);
     grid.appendChild(versionsPanel);
     body.appendChild(grid);
+    // After the grid is in the page: a cached list draws the step buttons at once, and a
+    // button outside the page cannot take the focus.
+    if (mediaKind === 'photo' || (mediaKind === 'video' && kind)) {
+      loadPhotoNav(token, pnav, id, file.path, stepped, kind);
+    }
 
     deleteFileButton.addEventListener('click', function () {
       var warns = [];
@@ -3493,9 +3537,8 @@
       });
     });
     if (videoBox !== null && stepped !== null) {
-      body.querySelector('.stagepanel').scrollIntoView({block: 'start'});
+      body.querySelector('.stagepanel').scrollIntoView({block: 'start', behavior: 'instant'});
     }
-    lastFile = {id: id, path: file.path};
     settleRoute(token, false);
   }
 

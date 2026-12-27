@@ -292,8 +292,11 @@ module.exports = {
 
     // --- A list that does not load has no overall line. The dashboard stays
     // drawn: removing a link reloads the list in place.
+    // Every read is refused: a rule with no count fires once, and a background
+    // backup run can take that one before the dashboard reads the list.
     t.writeScenario([{
       match: { route: 'get-folders' },
+      count: 1000,
       action: { type: 'respond', status: 500, error: 'internal error' },
     }]);
     await t.eval(`(${t.cardJs(projectsId)}).querySelector('.remove-folder-btn').click(); true`);

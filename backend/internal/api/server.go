@@ -321,6 +321,8 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 		writeError(w, http.StatusConflict, "restore_folder_first")
 	case errors.Is(err, store.ErrRestoreFileFirst):
 		writeError(w, http.StatusConflict, "restore_file_first")
+	case errors.Is(err, store.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "version_conflict")
 	default:
 		log.Printf("error: %s: %s", op, blobstore.ErrorText(err))
 		writeError(w, http.StatusInternalServerError, serverErrMsg)

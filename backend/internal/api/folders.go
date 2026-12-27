@@ -49,7 +49,7 @@ func folderJSONOf(f store.FolderSummary) folderJSON {
 		ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt, FileCount: f.FileCount,
 		TotalBytes: f.TotalBytes, MissingCount: f.MissingCount, LastBackupAt: f.LastBackupAt,
 		LastCheckedAt: f.LastCheckedAt, NewestFileAt: f.NewestFileAt,
-		MissingFileCount: f.MissingFileCount,
+		MissingFileCount: f.MissingFileCount, ConflictCheck: true,
 	}
 }
 
@@ -88,7 +88,7 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	httpjson.Write(w, http.StatusCreated, folderJSON{ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt})
+	httpjson.Write(w, http.StatusCreated, folderJSON{ID: f.ID, Name: f.Name, CreatedAt: f.CreatedAt, ConflictCheck: true})
 }
 
 func (s *Server) renameFolder(w http.ResponseWriter, r *http.Request, p auth.Principal, f *store.Folder) {

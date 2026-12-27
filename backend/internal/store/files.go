@@ -8,6 +8,39 @@ import (
 	"strings"
 )
 
+// liveCurrentSHATx returns the current version sha of a live file at path, or "" when none.
+func liveCurrentSHATx(ctx context.Context, tx *sql.Tx, folderID int64, path string) (string, error) {
+	var sha string
+	err := tx.QueryRowContext(ctx, `SELECT v.sha256 FROM files f JOIN versions v ON v.id=f.current_version_id
+		WHERE f.folder_id=? AND f.path=? AND f.trash_id IS NULL`, folderID, path).Scan(&sha)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return sha, nil
+}
+
+// CheckUploadBase returns ErrVersionConflict when the upload's base expectation no longer holds.
+// Caller holds blobMu and the session gate. base "" expects no live current version; any other
+// base accepts current == base or current == sha (an idempotent retry), and nothing else.
+func (s *Store) CheckUploadBase(ctx context.Context, folderID int64, path, base, sha string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cur, err := liveCurrentSHATx(ctx, tx, folderID, path)
+	if err != nil {
+		return err
+	}
+	if baseConflict(&base, cur, sha, cur != "") {
+		return ErrVersionConflict
+	}
+	return nil
+}
+
 // fileSelect reads live files with their current version. Callers add a filter after it.
 const fileSelect = `SELECT f.id, f.folder_id, f.path, f.missing_since, v.id, v.version, v.sha256, v.size,
 	v.mtime_ms, v.created_at, v.restored_from_version_id, v.device_name

@@ -88,7 +88,12 @@ func (s *Server) scanEntries(w http.ResponseWriter, r *http.Request, p auth.Prin
 	}
 	out := make([]scanResultJSON, 0, len(results))
 	for _, res := range results {
-		out = append(out, scanResultJSON{Path: res.Path, Status: res.Status, InBin: res.InBin})
+		r := scanResultJSON{Path: res.Path, Status: res.Status, InBin: res.InBin}
+		if res.Current != nil {
+			cur := versionJSONOf(*res.Current)
+			r.Current = &cur
+		}
+		out = append(out, r)
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"results": out})
 }
@@ -129,7 +134,7 @@ func (s *Server) readAndApplyScan(w http.ResponseWriter, r *http.Request, p auth
 		}
 		if e.Kind == "dir" {
 			// A dir entry carries only its path.
-			if e.SHA256 != "" || e.Size != 0 || e.MtimeMs != 0 || e.RestoredFromVersionID != nil {
+			if e.SHA256 != "" || e.Size != 0 || e.MtimeMs != 0 || e.RestoredFromVersionID != nil || e.BaseSHA256 != nil {
 				writeError(w, http.StatusBadRequest, "invalid dir entry")
 				return nil, false
 			}
@@ -153,9 +158,18 @@ func (s *Server) readAndApplyScan(w http.ResponseWriter, r *http.Request, p auth
 			writeError(w, http.StatusBadRequest, "invalid restored_from_version_id")
 			return nil, false
 		}
+		var base *string
+		if e.BaseSHA256 != nil {
+			b := strings.ToLower(*e.BaseSHA256)
+			if b != "" && !blobstore.ValidSHA256(b) {
+				writeError(w, http.StatusBadRequest, "invalid base_sha256")
+				return nil, false
+			}
+			base = &b
+		}
 		entries = append(entries, store.ScanEntry{
 			Path: e.Path, SHA256: sha, Size: e.Size, MtimeMs: e.MtimeMs,
-			RestoredFromVersionID: e.RestoredFromVersionID,
+			RestoredFromVersionID: e.RestoredFromVersionID, RawBaseSHA256: base,
 		})
 	}
 

@@ -89,15 +89,34 @@ func (s *Store) ApplyScanEntries(ctx context.Context, userID, folderID, scanID i
 	return results, nil
 }
 
-// applyScanEntry decides one entry: unchanged, linked to a known blob, or upload.
+// baseConflict reports whether the client's base expectation no longer holds. base nil means no
+// check. An entry whose sha already equals the current version is unchanged, not a conflict.
+func baseConflict(base *string, curSHA, entrySHA string, hasCurrent bool) bool {
+	if base == nil {
+		return false
+	}
+	if hasCurrent && entrySHA == curSHA {
+		return false
+	}
+	if !hasCurrent {
+		return false
+	}
+	if *base == "" {
+		return true
+	}
+	return curSHA != *base
+}
+
+// applyScanEntry decides one entry: unchanged, conflict, linked to a known blob, or upload.
 func applyScanEntry(ctx context.Context, tx *sql.Tx, userID, folderID, scanID int64, deviceName string,
 	e ScanEntry, now int64, blobOK func(sha string, size int64) bool) (ScanResult, error) {
 	var fileID int64
 	var cur sql.NullString
+	var curID sql.NullInt64
 	live := true
-	err := tx.QueryRowContext(ctx, `SELECT f.id, v.sha256 FROM files f
+	err := tx.QueryRowContext(ctx, `SELECT f.id, f.current_version_id, v.sha256 FROM files f
 		LEFT JOIN versions v ON v.id=f.current_version_id
-		WHERE f.folder_id=? AND f.path=? AND f.trash_id IS NULL`, folderID, e.Path).Scan(&fileID, &cur)
+		WHERE f.folder_id=? AND f.path=? AND f.trash_id IS NULL`, folderID, e.Path).Scan(&fileID, &curID, &cur)
 	if errors.Is(err, sql.ErrNoRows) {
 		live = false
 	} else if err != nil {
@@ -109,6 +128,21 @@ func applyScanEntry(ctx context.Context, tx *sql.Tx, userID, folderID, scanID in
 			return ScanResult{}, err
 		}
 		return ScanResult{Path: e.Path, Status: "unchanged"}, nil
+	}
+
+	if baseConflict(e.RawBaseSHA256, cur.String, e.SHA256, live && cur.Valid) {
+		if _, err := tx.ExecContext(ctx, "UPDATE files SET last_seen_scan_id=?, missing_since=NULL WHERE id=?", scanID, fileID); err != nil {
+			return ScanResult{}, err
+		}
+		var vi VersionInfo
+		err := tx.QueryRowContext(ctx, `SELECT v.id, v.version, v.sha256, v.size, v.mtime_ms, v.created_at,
+			v.restored_from_version_id, v.device_name FROM versions v WHERE v.id=?`, curID.Int64).
+			Scan(&vi.ID, &vi.Version, &vi.SHA256, &vi.Size, &vi.MtimeMs, &vi.CreatedAt,
+				&vi.RestoredFromVersionID, &vi.DeviceName)
+		if err != nil {
+			return ScanResult{}, err
+		}
+		return ScanResult{Path: e.Path, Status: "conflict", Current: &vi}, nil
 	}
 
 	var blobSize int64

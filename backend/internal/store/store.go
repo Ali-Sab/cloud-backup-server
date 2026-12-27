@@ -21,6 +21,7 @@ var (
 	ErrInBin              = errors.New("in bin") // the folder is in the bin (the API maps it to 410)
 	ErrRestoreFolderFirst = errors.New("restore folder first")
 	ErrRestoreFileFirst   = errors.New("restore file first")
+	ErrVersionConflict    = errors.New("version changed on the server")
 )
 
 type Store struct {
@@ -179,6 +180,10 @@ type NewVersion struct {
 	DeviceName            string
 	ScanID                *int64
 	Now                   int64
+	// RawBaseSHA256 is nil when the request had no base expectation.
+	// "" means the client expects no live current version at Path.
+	// Otherwise it is the 64-hex sha the client expects as the current version.
+	RawBaseSHA256 *string
 }
 
 // InBin: a binned file exists at this path (when no live file existed),
@@ -231,11 +236,13 @@ type ScanEntry struct {
 	Path, SHA256, Kind    string // Kind is "" or "file" for a file, "dir" for a directory
 	Size, MtimeMs         int64
 	RestoredFromVersionID *int64
+	RawBaseSHA256         *string // nil no check; "" expects no live current; else expected current sha
 }
 
 type ScanResult struct {
-	Path, Status string // files: "unchanged" | "linked" | "upload"; dirs: "unchanged" | "created"
+	Path, Status string // files: "unchanged" | "linked" | "upload" | "conflict"; dirs: "unchanged" | "created"
 	InBin        bool
+	Current      *VersionInfo // set only when Status == "conflict"
 }
 
 // DirInfo is one dir row. It carries no content, so it is never binned.

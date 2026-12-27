@@ -31,6 +31,8 @@ type folderJSON struct {
 	NewestFileAt  *int64 `json:"newest_file_at"`
 
 	MissingFileCount int64 `json:"missing_file_count"`
+
+	ConflictCheck bool `json:"conflict_check"`
 }
 type exclusionsJSON struct {
 	Patterns []string `json:"patterns"`
@@ -60,17 +62,19 @@ type deviceJSON struct {
 	Current    bool   `json:"current"`
 }
 type scanEntryJSON struct {
-	Path                  string `json:"path"`
-	Kind                  string `json:"kind,omitempty"` // "" or "file" for a file, "dir" for a directory
-	SHA256                string `json:"sha256"`
-	Size                  int64  `json:"size"`
-	MtimeMs               int64  `json:"mtime_ms"`
-	RestoredFromVersionID *int64 `json:"restored_from_version_id,omitempty"`
+	Path                  string  `json:"path"`
+	Kind                  string  `json:"kind,omitempty"` // "" or "file" for a file, "dir" for a directory
+	SHA256                string  `json:"sha256"`
+	Size                  int64   `json:"size"`
+	MtimeMs               int64   `json:"mtime_ms"`
+	RestoredFromVersionID *int64  `json:"restored_from_version_id,omitempty"`
+	BaseSHA256            *string `json:"base_sha256,omitempty"`
 }
 type scanResultJSON struct {
-	Path   string `json:"path"`
-	Status string `json:"status"` // files: "unchanged" | "linked" | "upload"; dirs: "unchanged" | "created"
-	InBin  bool   `json:"in_bin"`
+	Path    string       `json:"path"`
+	Status  string       `json:"status"` // files: "unchanged" | "linked" | "upload" | "conflict"; dirs: "unchanged" | "created"
+	InBin   bool         `json:"in_bin"`
+	Current *versionJSON `json:"current,omitempty"`
 }
 type uploadResp struct {
 	VersionID int64 `json:"version_id"`

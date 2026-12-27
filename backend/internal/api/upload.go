@@ -74,6 +74,20 @@ func (s *Server) putContent(w http.ResponseWriter, r *http.Request, p auth.Princ
 		}
 		restored = &id
 	}
+	var base *string
+	if raw := r.Header.Get("X-Base-Sha256"); raw != "" {
+		if raw == "absent" {
+			empty := ""
+			base = &empty
+		} else {
+			b := strings.ToLower(raw)
+			if !blobstore.ValidSHA256(b) {
+				writeError(w, http.StatusBadRequest, "invalid X-Base-Sha256")
+				return
+			}
+			base = &b
+		}
+	}
 	var scanID int64
 	if q := r.URL.Query(); q.Has("scan_id") {
 		if scanID, ok = parseID(w, q.Get("scan_id")); !ok {
@@ -138,6 +152,7 @@ func (s *Server) putContent(w http.ResponseWriter, r *http.Request, p auth.Princ
 	res, err := s.recordUpload(r.Context(), p, f, pend, pre, store.NewVersion{
 		UserID: p.UserID, FolderID: f.ID, Path: rel, SHA256: sha, Size: size, MtimeMs: mtime,
 		RestoredFromVersionID: restored, DeviceName: p.DeviceName, Now: s.now().UnixMilli(),
+		RawBaseSHA256: base,
 	}, scanID)
 	if err != nil {
 		writeMutationError(w, "record upload", err)
@@ -167,6 +182,11 @@ func (s *Server) recordUpload(ctx context.Context, p auth.Principal, f *store.Fo
 			}
 			if open {
 				nv.ScanID = &scanID
+			}
+		}
+		if nv.RawBaseSHA256 != nil {
+			if err := s.st.CheckUploadBase(ctx, f.ID, nv.Path, *nv.RawBaseSHA256, nv.SHA256); err != nil {
+				return err
 			}
 		}
 		_, replaced, err := s.blobs.Commit(p.UserID, pend, pre)

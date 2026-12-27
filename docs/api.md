@@ -183,10 +183,18 @@ the file.
 | `X-File-Size` | yes | Exact body size in bytes |
 | `X-Mtime-Ms` | no | Modification time in ms. Default 0 |
 | `X-Restored-From-Version-Id` | no | Version that this upload restores. Ignored when it is not a version of the same file |
+| `X-Base-Sha256` | no | Expected current version sha. `absent` means this upload expects no live current version. Hex, upper case is accepted. Absent or empty means no check |
 | `scan_id` (query) | no | Open scan of this folder. An unknown or closed scan is ignored |
 
 Chunked bodies work when `X-File-Size` is given. A body that is longer than `X-File-Size` answers
 413 `request body too large`. A body that is shorter answers 400 `checksum or size mismatch`.
+
+`X-Base-Sha256` guards the upload against a newer current version. When the header is a sha, the
+upload is accepted only when the live file at the path has no current version, or its current sha
+equals the header, or its current sha equals the body sha (an idempotent retry). When the header is
+`absent`, the upload is accepted only when the path has no live current version. Otherwise the
+response is 409 `version_conflict`; the body is discarded, no blob is stored and no version row is
+made. A path with no live file, including a binned path, accepts any base.
 
 The response is `{version_id, version, created, in_bin}`. `created` is true when a new version
 row was made. `in_bin` is true when the same path or content has a binned version.
@@ -254,13 +262,25 @@ A scan has three steps:
 
 1. `POST .../scans` gives `scan_id`.
 2. `POST .../scans/{scanID}/entries` sends 1 to 1000 entries. Each entry has `path`, `sha256`,
-   `size`, `mtime_ms` and optionally `restored_from_version_id` and `kind`. `kind` is `""` or
-   `"file"` for a file (the default) and `"dir"` for a directory. Old clients can leave it out.
-   A dir entry carries only `path`; a dir entry with `sha256`, `size`, `mtime_ms` or
-   `restored_from_version_id` answers 400 `invalid dir entry`, and an unknown `kind` answers 400
-   `invalid kind`. A file result is `unchanged`, `linked` or `upload`. A dir result is `unchanged`
-   or `created`. A file result has `in_bin` when the path or content is binned. One bad entry
-   refuses the whole request.
+   `size`, `mtime_ms` and optionally `restored_from_version_id`, `base_sha256` and `kind`. `kind`
+   is `""` or `"file"` for a file (the default) and `"dir"` for a directory. Old clients can leave
+   it out. A dir entry carries only `path`; a dir entry with `sha256`, `size`, `mtime_ms`,
+   `restored_from_version_id` or `base_sha256` answers 400 `invalid dir entry`, and an unknown
+   `kind` answers 400 `invalid kind`.
+
+   `base_sha256` is optional and guards a file entry against a newer current version. Left out
+   means no check. `""` means the client expects no live current version at the path. A 64-hex
+   string (upper case is accepted) is the sha the client expects as the current version. Any other
+   value answers 400 `invalid base_sha256`. The check passes when the path has no live current
+   version, or the entry sha equals the current sha (unchanged), or the current sha equals
+   `base_sha256`. Otherwise the file result is `conflict` with a `current` version, and the scan
+   makes no version row and stores no blob. A conflict result still marks the file as seen, so
+   `finish` does not mark it missing.
+
+   A file result is `unchanged`, `linked`, `upload` or `conflict`. A dir result is `unchanged`
+   or `created`. A file result has `in_bin` when the path or content is binned. A conflict result
+   has `current`, the server's current version of the file. One bad entry refuses the whole
+   request.
 
    The body must arrive within 2 min, or the response is 408 `request body timeout`. The server
    processes at most 2 scan requests at once. A scan request that waits more than 30 s for a slot
@@ -374,7 +394,9 @@ also when it has the same name as an old one. To detect another account, compare
 
 **Folder** (one item of `folders`, and the body of 201): `id` int, `name` string, `created_at` int,
 `file_count` int, `total_bytes` int, `missing_count` int, `last_backup_at` int, nullable,
-`last_checked_at` int, nullable, `newest_file_at` int, nullable, `missing_file_count` int. The 201
+`last_checked_at` int, nullable, `newest_file_at` int, nullable, `missing_file_count` int,
+`conflict_check` bool. `conflict_check` is always `true` on this server; a client checks it to
+know that the server enforces `base_sha256` and `X-Base-Sha256`. The 201
 response sends the counts as 0 and the three times as `null`. `last_checked_at` is when the newest
 finished scan finished, if that scan was `complete` and `clean`; otherwise it is `null`. The server
 keeps finished scans for 7 days, so an older check can become `null`. `newest_file_at` is the latest `mtime_ms` of the current versions of the live files; a
@@ -417,11 +439,13 @@ in rule order. It is `[]` when there are none.
 
 **Scan entry** (one item of `entries` in the scan request): `path` string, `kind` string (optional;
 `""` or `"file"` for a file, `"dir"` for a directory), `sha256` string, `size` int, `mtime_ms` int.
-`restored_from_version_id` int is optional and can be left out. A dir entry carries only `path`;
-the other fields must be left out or empty.
+`restored_from_version_id` int is optional and can be left out. `base_sha256` string is optional
+and can be left out; `""` expects no live current version, and a 64-hex string expects that sha as
+the current version. A dir entry carries only `path`; the other fields must be left out or empty.
 
-**Scan result** (one item of `results`): `path` string, `status` (`unchanged`, `linked` or `upload`
-for files; `unchanged` or `created` for dirs), `in_bin` bool.
+**Scan result** (one item of `results`): `path` string, `status` (`unchanged`, `linked`, `upload`
+or `conflict` for files; `unchanged` or `created` for dirs), `in_bin` bool. A `conflict` result
+also has `current` (a version); the field is left out for other statuses.
 
 **Missing** (the finish response): `{missing}`, an int count of the files and dirs that the scan
 marked.
@@ -446,8 +470,10 @@ Errors are JSON: `{"error": "<message>"}`.
 | Status | Message | Meaning |
 |--------|---------|---------|
 | 400 | `invalid request body` | Body is not one valid JSON object of known fields, or the text is not valid |
-| 400 | `invalid dir entry` | A dir entry carries `sha256`, `size`, `mtime_ms` or `restored_from_version_id` |
+| 400 | `invalid dir entry` | A dir entry carries `sha256`, `size`, `mtime_ms`, `restored_from_version_id` or `base_sha256` |
 | 400 | `invalid kind` | Scan entry `kind` is not `""`, `"file"` or `"dir"` |
+| 400 | `invalid base_sha256` | Scan entry `base_sha256` is not `""` and not 64 hex characters |
+| 400 | `invalid X-Base-Sha256` | Upload header `X-Base-Sha256` is not `absent` and not 64 hex characters |
 | 400 | `checksum or size mismatch` | Upload body does not match its headers |
 | 400 | `confirm does not match` | A confirmation text is wrong |
 | 400 | `patterns must be an array of strings` | The exclusions body has no `patterns` array |
@@ -461,6 +487,7 @@ Errors are JSON: `{"error": "<message>"}`.
 | 403 | `excluded` | The path matches the folder's exclusion rules |
 | 404 | `not found` | Unknown item, or another user's item |
 | 409 | `scan is closed` | Scan is finished, unknown or of another folder |
+| 409 | `version_conflict` | Upload base expectation does not match the live current version |
 | 409 | `blob size mismatch` | Stored blob has another size |
 | 409 | `restore_folder_first` | File restore while its folder is in the bin |
 | 409 | `restore_file_first` | Version restore while its file is in the bin |

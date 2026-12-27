@@ -1035,8 +1035,13 @@ class BackupEngine {
         entry: old, local, server,
         forceUpload: Boolean(pending && hashed && pending.sha256 === local.sha256),
       });
-      // Full status hashes every changed file; a cheap scan hashes only when content is unknown.
-      if (!hashed && (!cheap || r.state === 'unknown')) {
+      // A cheap scan that has no base and an equal-size server row cannot trust the mtime
+      // rule: hash the file so identical content is not reported as server_newer.
+      const cheapEqualSizeNoBase = cheap && local.sha256 === null
+        && (!old || !old.serverSha256) && server !== null && server.size === e.size;
+      // Full status hashes every changed file; a cheap scan hashes only when content is unknown
+      // or a no-base equal-size server match may hide identical content.
+      if (!hashed && (!cheap || r.state === 'unknown' || cheapEqualSizeNoBase)) {
         if (cheap && (hashes += 1) > CHEAP_HASH_CAP) {
           complete = false;
           break;

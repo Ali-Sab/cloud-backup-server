@@ -4810,7 +4810,8 @@ describe('countChanges', () => {
   test('C3: a new file is counted with no hash and no index entry', async () => {
     const h = harnessWith({ 'old.txt': 'o' });
     setMtime(path.join(h.root, 'old.txt'), MTIME);
-    h.server.addVersion('old.txt', 'o');
+    // The server row is newer than the local mtime and has the same size, with no index base.
+    h.server.addVersion('old.txt', 'o', { mtime_ms: MTIME + 9000 });
     const before = indexText(h);
     write(h.root, 'sub/new.txt', 'brand new');
     h.hashFile.mockClear();
@@ -4818,7 +4819,38 @@ describe('countChanges', () => {
     const result = await h.engine.countChanges(ID);
 
     expect(result).toMatchObject({ ok: true, changed: 1, outdated: 0, fresh: 1 });
-    expect(h.hashFile).not.toHaveBeenCalled();
+    // The new file has no server row and is not hashed; old.txt hashes once to compare content.
+    expect(h.hashedPaths()).toEqual(['old.txt']);
+    expect(indexText(h)).toBe(before);
+  });
+
+  test('C4: no base and equal-size server content hashes once and counts done with no index write', async () => {
+    const h = harnessWith({ 'note.txt': 'same' });
+    setMtime(path.join(h.root, 'note.txt'), MTIME);
+    h.server.addVersion('note.txt', 'same', { mtime_ms: MTIME + 9000 });
+    const before = indexText(h);
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({
+      ok: true, changed: 0, outdated: 0, fresh: 1, conflicts: 0, serverNewer: 0,
+    });
+    expect(h.hashedPaths()).toEqual(['note.txt']);
+    expect(indexText(h)).toBe(before);
+  });
+
+  test('C4: no base, equal size and server newer mtime with different content is server_newer, with no index write', async () => {
+    const h = harnessWith({ 'note.txt': 'bbbb' });
+    setMtime(path.join(h.root, 'note.txt'), MTIME);
+    h.server.addVersion('note.txt', 'aaaa', { mtime_ms: MTIME + 9000 });
+    const before = indexText(h);
+
+    const result = await h.engine.countChanges(ID);
+
+    expect(result).toMatchObject({
+      ok: true, changed: 0, outdated: 0, fresh: 0, conflicts: 0, serverNewer: 1,
+    });
+    expect(h.hashedPaths()).toEqual(['note.txt']);
     expect(indexText(h)).toBe(before);
   });
 

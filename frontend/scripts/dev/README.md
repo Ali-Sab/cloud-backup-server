@@ -215,6 +215,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `cancel-download` | a server-only 300 KiB file whose response stalls after 64 KiB (`stall` rule): clicks the cloud icon of its row, waits for `Cancel` and `Downloading…`, clicks Cancel, downloads it again with no stall; then opens a folder of three files stalled on the second, clicks Download and Cancel in the bar, and runs it again | the row turns to `Cancel` (title `Cancel download`) and back with the toast `Download cancelled` and no red toast, the fake counts one closed download connection well before the 25 s stall ends, no file and no `.cbtmp-` name stays on the PC, the server record is unchanged, the plain download matches the server sha and drops the cloud icon; the bar says `Cancelled. 1 of 3 downloaded.` at once, the job record reads `done` 1, `failed` 0 and no failures, only the finished file exists, and the rerun gets the other two; Cancel clicks on the row repeat until the row takes one, as the row ignores a click in its first 400 ms |
 | `backup-failure-notice` | `HARNESS_FAST_RETRY=1`: auto-backup on, fails two uploads of `notify.txt`, turns the Notifications switch off in Settings, fails two uploads of `notify2.txt` | two failed runs give one notice that names the folder, the recovery gives no second one, the switch is saved to the config and read back, and with it off two failed runs give no notice |
 | `update-settings` | `HARNESS_FAKE_UPDATER=1`: opens Settings, checks for updates, downloads and installs the fake 9.9.9, then closes and reopens Settings | the version and the idle text show first; Check turns the action into Download; Download passes 50% and ends ready to install; Install writes `<root>/update-install.json` with `{"installed":"9.9.9"}`; the reopened panel still says ready to install |
+| `newer-server-conflict` | backs up Documents, writes a newer `notes/todo.md` on the server, scans changes, downloads it from the row, edits `readme.txt` and `versions.txt` locally with newer server versions, backs up each, and resolves the conflicts keep-local then use-server | a newer server file is offer-only (card `Newer on server · 1 file` in `warn`, nothing uploaded, local bytes and index base unchanged until the download click, then local bytes and server `mtime_ms` match the server); a two-sided edit stops the backup with the toast `1 file changed here and on the server`, card `Conflict · 1 file changed here and on the server` in `warn`, unchanged server current/count and local bytes, and the index keeps the baseline base; the modal shows the local size and Modified date, the server version, size and Modified date, labels both `On this PC` and `On the server`, and offers `Keep this PC's version` and `Use the server version`; keep-local uploads this PC's version as the new current and keeps the old server version in history; use-server restores the server version locally with its mtime, keeps the local edit as a version, and updates the index base with no `pendingRestore` |
 
 ### Tray probe
 
@@ -661,6 +662,8 @@ assert fires, revert. All of these are recorded here.
 | `narrow-layout` (320) | remove `.file-browser-header .breadcrumb-area { flex: 1 1 100% }` | `folder title overflows its area: 145 > 129` |
 | `server-folders` | revert the chevron icon size to 'sm' | `2026-03-15 arrow is 14x14, expected 16x16` |
 | `server-folders` | revert `.tree-toggle` colour to `var(--color-muted)` | `2026-03-15 arrow colour is rgb(110, 102, 88), expected the text colour rgb(40, 36, 29)` |
+| `newer-server-conflict` | `frontend/src/main/sync-state.js`: make the `server_newer` branch return `outdated` | `timed out waiting for: (() => { … return !!span && span.textContent === "Newer on server · 1 file" && span.dataset.tone === "warn"; })()` |
+| `newer-server-conflict` | `frontend/src/main/sync-state.js`: make the `conflict` branch return `outdated` | `timed out waiting for: Array.from(document.querySelectorAll('#toast-container .toast')).some((el) => el.textContent.includes("1 file changed here and on the server"))` |
 
 Defensive, not mutation-provable: the `probeResult` nonce+action guard in
 `dashboard-live-state.js` prevents a result from another probe action
@@ -723,5 +726,9 @@ stays 0 while its `last_backup_at` reads three days back.
   `main-media.test.js` then fails, first `a file of 2.5 MiB reads back exactly,
   in several chunks with no handle kept open`.
 - import routes: the run advances one file per status read, not on a timer.
+- It advertises `conflict_check: true` on folders and implements `base_sha256`,
+  the `X-Base-Sha256` request header, conflict responses and the `x-mtime-ms`
+  upload header (`putServerFile` is the smoke client helper, which sends
+  `x-mtime-ms` from its `mtimeMs` option).
 - It is a development tool. Do not use it as a contract test; the Jest and Go
   suites own that.

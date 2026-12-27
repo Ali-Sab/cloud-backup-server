@@ -54,3 +54,28 @@ test('the name comes from nameOf for an error record', () => {
   });
   expect(status.update()).toBe('Last error in Documents');
 });
+
+test('a conflict in a done folder gives the decision tooltip', () => {
+  const { status, applied } = make({
+    getSnapshot: () => ({
+      running: [],
+      linked: [7],
+      states: { 7: { state: 'done' } },
+      changes: { 7: { ok: true, changed: 0, conflicts: 1, serverNewer: 0 } },
+    }),
+  });
+  expect(status.update()).toBe('1 file needs a decision');
+  expect(applied).toEqual(['1 file needs a decision']);
+});
+
+test('changes with conflicts and newer versions sum into the decision tooltip', () => {
+  const { status } = make({
+    getSnapshot: () => ({
+      running: [],
+      linked: [7],
+      states: { 7: { state: 'done' } },
+      changes: { 7: { ok: true, changed: 0, conflicts: 2, serverNewer: 3 } },
+    }),
+  });
+  expect(status.update()).toBe('5 files need a decision');
+});

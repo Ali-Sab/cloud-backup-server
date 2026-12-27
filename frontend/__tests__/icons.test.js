@@ -11,7 +11,7 @@ const { ICONS, SIZES, icon, setButtonIcon } = Icons;
 const NAMES = [
   'moon', 'sun', 'x', 'chevron-right', 'chevron-down', 'info', 'eye',
   'cloud-download', 'cloud-upload', 'trash', 'circle-check', 'arrow-up',
-  'circle-slash', 'circle',
+  'circle-slash', 'circle', 'alert-triangle',
 ];
 
 const svgOf = (el) => el.querySelector('svg.icon');
@@ -25,8 +25,16 @@ describe('Icons surface', () => {
     expect(typeof setButtonIcon).toBe('function');
   });
 
-  test('has exactly the 14 expected names', () => {
+  test('has exactly the 15 expected names', () => {
     expect(Object.keys(ICONS).sort()).toEqual([...NAMES].sort());
+    expect(Object.keys(ICONS)).toHaveLength(15);
+  });
+
+  test('alert-triangle carries the Lucide path from the contract', () => {
+    expect(ICONS['alert-triangle']).toBe(
+      'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z '
+      + 'M12 9v4 M12 17h.01',
+    );
   });
 });
 

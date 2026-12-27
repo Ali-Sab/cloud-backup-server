@@ -3159,8 +3159,23 @@ describe('file browser on the engine', () => {
     expect(styles).not.toMatch(/\.file-item:hover\s+\.file-info-btn/);
 
     // Five fixed tracks: the word sits in column 1, the rest shift by one.
-    expect(styles).toMatch(/\.file-actions\s*\{[^}]*grid-template-columns:\s*[\d.]+px\s+38px\s+38px\s+24px\s+24px/);
+    // The third track fits the newest label buttons without overflowing.
+    expect(styles).toMatch(/\.file-actions\s*\{[^}]*grid-template-columns:\s*104px\s+38px\s+84px\s+24px\s+24px/);
     expect(styles).toMatch(/\.file-actions \.file-status-text\s*\{[^}]*grid-column:\s*1[^}]*justify-self:\s*end/);
+    expect(styles).toMatch(/\.file-actions \.conflict-resolve-btn\s*\{[^}]*grid-column:\s*3/);
+
+    // Narrow screens put the status word on its own line and keep the label
+    // track wide enough for the Resolve button.
+    expect(styles).toMatch(/@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.file-actions\s*\{[^}]*grid-template-columns:\s*32px\s+84px\s+24px\s+24px/);
+    expect(styles).toMatch(/@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.file-actions \.file-status-text\s*\{[^}]*grid-column:\s*1 \/ -1/);
+
+    // The new newer-on-server and conflict states have their own colours and rows.
+    expect(styles).toMatch(/\.file-status-text\.server-newer\s*\{[^}]*color:\s*var\(--color-primary\)/);
+    expect(styles).toMatch(/\.backup-status\.server-newer\s*\{[^}]*color:\s*var\(--color-primary\)/);
+    expect(styles).toMatch(/\.file-status-text\.conflict\s*\{[^}]*color:\s*var\(--color-error\)/);
+    expect(styles).toMatch(/\.backup-status\.conflict\s*\{[^}]*color:\s*var\(--color-error\)/);
+    expect(styles).toMatch(/\.file-item\.newer-file\s*\{/);
+    expect(styles).toMatch(/\.file-item\.conflict-file\s*\{/);
   });
 
   test('F3: Backup Now calls backupFolder(currentFolderId)', async () => {
@@ -5903,7 +5918,7 @@ describe('file tree chevron toggle', () => {
 });
 
 describe('file browser without the icon module', () => {
-  const STATUS_GLYPHS = ['⊘', '✓', '↑', '○'];
+  const STATUS_GLYPHS = ['⊘', '✓', '↑', '↓', '⚠', '○'];
 
   // A text fallback button: non-empty glyph, no SVG.
   function textGlyphButton(el) {
@@ -5918,6 +5933,7 @@ describe('file browser without the icon module', () => {
     expect(window.Icons).toBeUndefined();
     env.bridge.readDirectory.mockResolvedValue(entriesResponse([
       fileEntry('a.txt'), fileEntry('b.txt'), fileEntry('c.txt'), fileEntry('d.txt'),
+      fileEntry('e.txt'), fileEntry('f.txt'),
       dirEntry('photos'),
     ]));
     env.bridge.localStatus.mockResolvedValue(statusesResponse(
@@ -5925,6 +5941,8 @@ describe('file browser without the icon module', () => {
         { path: 'a.txt', status: 'done' },
         { path: 'b.txt', status: 'outdated' },
         { path: 'c.txt', status: 'new' },
+        { path: 'e.txt', status: 'server_newer' },
+        { path: 'f.txt', status: 'conflict' },
       ],
       [{ path: 'gone/doc.pdf', missing_since: 1, current: { size: 1234, mtime_ms: 12 } }],
       { skippedPaths: ['d.txt'] },
@@ -5947,6 +5965,8 @@ describe('file browser without the icon module', () => {
     expect(text(badge('b.txt', 'Local file has changed — backup outdated'))).toBe('↑');
     expect(text(badge('c.txt', 'Not backed up'))).toBe('○');
     expect(text(badge('d.txt', 'Skipped'))).toBe('⊘');
+    expect(text(badge('e.txt', 'A newer version is on the server'))).toBe('↓');
+    expect(text(badge('f.txt', 'Changed on this PC and on the server'))).toBe('⚠');
 
     // The folder chevron is a text glyph, and clicking it keeps the text path.
     const toggle = rowFor('photos').querySelector('.tree-toggle');
@@ -5962,6 +5982,8 @@ describe('file browser without the icon module', () => {
     expect(textGlyphButton(rowFor('a.txt').querySelector('.cloud-archive-btn'))).toBe('☁');
     expect(textGlyphButton(rowFor('a.txt').querySelector('.file-info-btn'))).toBe('ⓘ');
     expect(textGlyphButton(rowFor('a.txt').querySelector('.file-preview-btn'))).toBe('🔍');
+    expect(textGlyphButton(rowFor('e.txt').querySelector('.newer-download-btn'))).toBe('↓');
+    expect(text(rowFor('f.txt').querySelector('.conflict-resolve-btn'))).toBe('⚠Resolve…');
     expect(textGlyphButton($('#file-search-clear'))).toBe('×');
   });
 });
@@ -8078,5 +8100,618 @@ describe('F6b: cancel of a single-file download', () => {
     await click(downloadBtn());
     expect(statusWord()).toBe('Downloading…');
     expect(cancelBtn().disabled).toBe(false);
+  });
+});
+
+describe('newer on server and conflict states', () => {
+  const CONFLICT = 'conflict.txt';
+  const NEWER = 'newer.txt';
+  const MODIFIED = 1700000000000;
+  const dateOf = (ms = MODIFIED) => window.DateFormat.formatDateTime(ms);
+  const details = (currentExtra = {}) => ({
+    file: {
+      current: {
+        id: 21, version: 3, sha256: 'c'.repeat(64), size: 4096,
+        mtime_ms: MODIFIED, created_at: MODIFIED - 1000,
+        restored_from_version_id: null, device_name: 'Old laptop', ...currentExtra,
+      },
+      missing_since: null,
+    },
+    versions: [],
+  });
+  const fileRoute = (name) => 'GET /backup/api/folders/1/file?path=' + name;
+  const entryFor = (name, size = 2048) => fileEntry(name, { size, modified: MODIFIED });
+
+  async function showStates(statuses, entries, extra = {}) {
+    const env = load({});
+    env.bridge.readDirectory.mockResolvedValue(entriesResponse(entries));
+    env.bridge.localStatus.mockResolvedValue(statusesResponse(
+      statuses, extra.cloud || [], extra,
+    ));
+    await openFiles(env);
+    return env;
+  }
+
+  async function openMenu(name) {
+    rowFor(name).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+    await settle();
+    return document.getElementById('file-context-menu');
+  }
+
+  async function openConflict(name = CONFLICT) {
+    await click(rowFor(name).querySelector('.conflict-resolve-btn'));
+    return $('#conflict-modal');
+  }
+
+  async function nextFrame() {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  test('NR1: server_newer and conflict rows show their words, marks, row classes and buttons', async () => {
+    const env = await showStates([
+      { path: CONFLICT, status: 'conflict' },
+      { path: NEWER, status: 'server_newer' },
+      { path: 'done.txt', status: 'done' },
+    ], [entryFor(CONFLICT), entryFor(NEWER), entryFor('done.txt', 10)]);
+    expect(env.bridge.localStatus).toHaveBeenCalled();
+
+    const newerRow = rowFor(NEWER);
+    expect(newerRow.classList.contains('newer-file')).toBe(true);
+    expect(newerRow.classList.contains('conflict-file')).toBe(false);
+    expect(text(newerRow.querySelector('.file-status-text'))).toBe('Newer on server');
+    expect(newerRow.querySelector('.file-status-text').classList.contains('server-newer')).toBe(true);
+    expectStatusMark(
+      badge(NEWER, 'A newer version is on the server'),
+      'server-newer', 'A newer version is on the server', 'cloud-download',
+    );
+    const newerBtn = newerRow.querySelector('.newer-download-btn');
+    expectIconButton(newerBtn, '16', 'cloud-download');
+    expect(newerBtn.getAttribute('title')).toBe('Download newer version');
+    expect(newerBtn.getAttribute('aria-label')).toBe('Download newer version');
+    expect(newerRow.querySelector('.cloud-archive-btn')).toBeNull();
+
+    const conflictRow = rowFor(CONFLICT);
+    expect(conflictRow.classList.contains('conflict-file')).toBe(true);
+    expect(conflictRow.classList.contains('newer-file')).toBe(false);
+    expect(text(conflictRow.querySelector('.file-status-text'))).toBe('Conflict');
+    expect(conflictRow.querySelector('.file-status-text').classList.contains('conflict')).toBe(true);
+    expectStatusMark(
+      badge(CONFLICT, 'Changed on this PC and on the server'),
+      'conflict', 'Changed on this PC and on the server', 'alert-triangle',
+    );
+    const resolveBtn = conflictRow.querySelector('.conflict-resolve-btn');
+    expect(resolveBtn).toBeTruthy();
+    expect(resolveBtn.getAttribute('title')).toBe('Resolve conflict');
+    expect(text(resolveBtn)).toBe('Resolve…');
+    const { ICONS } = require('../src/renderer/icons');
+    const svg = resolveBtn.querySelector('svg.icon');
+    expect(svg).toBeTruthy();
+    expect(svg.getAttribute('width')).toBe('14');
+    expect(svg.getAttribute('height')).toBe('14');
+    expect(svg.querySelector('path').getAttribute('d')).toBe(ICONS['alert-triangle']);
+    expect(conflictRow.querySelector('.cloud-archive-btn')).toBeNull();
+    expect(conflictRow.querySelector('.newer-download-btn')).toBeNull();
+
+    expect(rowFor('done.txt').querySelector('.cloud-archive-btn')).toBeTruthy();
+  });
+
+  test('NR2: folder rows aggregate conflict over newer, and newer over new and outdated', async () => {
+    const entries = [
+      dirEntry('mix'), fileEntry('mix/conflict.txt'), fileEntry('mix/newer.txt'),
+      fileEntry('mix/old.txt'), fileEntry('mix/new.txt'),
+      dirEntry('newermix'), fileEntry('newermix/newer.txt'),
+      fileEntry('newermix/old.txt'), fileEntry('newermix/new.txt'),
+    ];
+    const statuses = [
+      { path: 'mix/conflict.txt', status: 'conflict' },
+      { path: 'mix/newer.txt', status: 'server_newer' },
+      { path: 'mix/old.txt', status: 'outdated' },
+      { path: 'mix/new.txt', status: 'new' },
+      { path: 'newermix/newer.txt', status: 'server_newer' },
+      { path: 'newermix/old.txt', status: 'outdated' },
+      { path: 'newermix/new.txt', status: 'new' },
+    ];
+    await showStates(statuses, entries);
+
+    const mix = rowFor('mix');
+    expect(text(mix.querySelector('.file-status-text'))).toBe('Conflict');
+    expect(mix.querySelector('.file-status-text').classList.contains('conflict')).toBe(true);
+    expectStatusMark(
+      badge('mix', 'Folder has a file changed here and on the server'),
+      'conflict', 'Folder has a file changed here and on the server', 'alert-triangle',
+    );
+
+    const newerMix = rowFor('newermix');
+    expect(text(newerMix.querySelector('.file-status-text'))).toBe('Newer on server');
+    expect(newerMix.querySelector('.file-status-text').classList.contains('server-newer')).toBe(true);
+    expectStatusMark(
+      badge('newermix', 'Folder has a newer version on the server'),
+      'server-newer', 'Folder has a newer version on the server', 'cloud-download',
+    );
+  });
+
+  test('NR2b: an empty folder keeps its own conflict or newer status', async () => {
+    await showStates(
+      [{ path: 'emptyconf', status: 'conflict' }, { path: 'emptynewer', status: 'server_newer' }],
+      [dirEntry('emptyconf'), dirEntry('emptynewer')],
+    );
+    expect(text(rowFor('emptyconf').querySelector('.file-status-text'))).toBe('Conflict');
+    expect(badge('emptyconf', 'Folder has a file changed here and on the server')).toBeTruthy();
+    expect(text(rowFor('emptynewer').querySelector('.file-status-text'))).toBe('Newer on server');
+    expect(badge('emptynewer', 'Folder has a newer version on the server')).toBeTruthy();
+  });
+
+  test('NR3: Download newer version calls restoreVersion, reloads and toasts', async () => {
+    const env = await showStates([{ path: NEWER, status: 'server_newer' }], [entryFor(NEWER)]);
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    const statuses = env.bridge.localStatus.mock.calls.length;
+    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: false }));
+
+    await click(rowFor(NEWER).querySelector('.newer-download-btn'));
+
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: NEWER });
+    expect(env.bridge.readDirectory.mock.calls.length).toBeGreaterThan(reads);
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(statuses);
+    expect(env.toast).toHaveBeenCalledWith('Downloaded the newer version: newer.txt', 'success');
+  });
+
+  test('NR3b: a newer download keeps the folder id it started in', async () => {
+    const env = await showStates([{ path: NEWER, status: 'server_newer' }], [entryFor(NEWER)]);
+    const gate = deferred();
+    env.bridge.restoreVersion.mockReturnValue(gate.promise);
+
+    rowFor(NEWER).querySelector('.newer-download-btn').click();
+    await settle();
+    await window.Files.show(2, '/home/u/Other');
+    await settle();
+    gate.resolve(ok({ status: 'restored', preserved: false }));
+    await settle();
+
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: NEWER });
+  });
+
+  test('NR4: a double click starts one restore and the guard clears after an error', async () => {
+    const env = await showStates([{ path: NEWER, status: 'server_newer' }], [entryFor(NEWER)]);
+    const gate = deferred();
+    env.bridge.restoreVersion.mockReturnValue(gate.promise);
+    const btn = rowFor(NEWER).querySelector('.newer-download-btn');
+    btn.click();
+    btn.click();
+    await settle();
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(1);
+
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    gate.resolve(fail('version_conflict'));
+    await settle();
+    expect(env.toast).toHaveBeenCalledWith(
+      'The file changed on the server. Open the folder to check it again.', 'error',
+    );
+    expect(env.bridge.readDirectory.mock.calls.length).toBe(reads);
+
+    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: false }));
+    await click(rowFor(NEWER).querySelector('.newer-download-btn'));
+    expect(env.bridge.restoreVersion).toHaveBeenCalledTimes(2);
+  });
+
+  test('NR4b: a cancelled or signed_out newer download takes the existing action paths', async () => {
+    const env = await showStates([{ path: NEWER, status: 'server_newer' }], [entryFor(NEWER)]);
+    env.bridge.restoreVersion.mockResolvedValue(fail('cancelled'));
+    await click(rowFor(NEWER).querySelector('.newer-download-btn'));
+    expect(env.toast).toHaveBeenCalledWith('Download cancelled', 'info');
+
+    const check = jest.spyOn(window.Auth, 'checkSession').mockImplementation(() => {});
+    env.toast.mockClear();
+    env.bridge.restoreVersion.mockResolvedValue(fail('signed_out'));
+    await click(rowFor(NEWER).querySelector('.newer-download-btn'));
+    expect(check).toHaveBeenCalled();
+    expect(env.toast).not.toHaveBeenCalled();
+    check.mockRestore();
+  });
+
+  test('NR5: the context menu offers Download newer version from server and starts it', async () => {
+    const env = await showStates([{ path: NEWER, status: 'server_newer' }], [entryFor(NEWER)]);
+    const menu = await openMenu(NEWER);
+    expect(text(menu)).toContain('Download newer version from server');
+
+    await click(btnIn(menu, 'Download newer version from server'));
+    expect(document.getElementById('file-context-menu')).toBeNull();
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: NEWER });
+    expect(env.toast).toHaveBeenCalledWith('Downloaded the newer version: newer.txt', 'success');
+  });
+
+  test('NR6: the context menu offers Delete cloud backup on a server_newer row and a conflict row', async () => {
+    const env = await showStates([
+      { path: NEWER, status: 'server_newer' },
+      { path: CONFLICT, status: 'conflict' },
+    ], [entryFor(NEWER), entryFor(CONFLICT)]);
+    env.routes[fileRoute(NEWER)] = () => http(200, details());
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    env.routes['DELETE /backup/api/folders/1/file?path=' + NEWER] = () => http(200, {});
+    env.routes['DELETE /backup/api/folders/1/file?path=' + CONFLICT] = () => http(200, {});
+
+    const newerMenu = await openMenu(NEWER);
+    expect(text(newerMenu)).toContain('Delete cloud backup');
+    await click(btnIn(newerMenu, 'Delete cloud backup'));
+    expect(window.confirm).toHaveBeenLastCalledWith(
+      'Move "newer.txt" and all its versions to the server bin? It is kept for 90 days. '
+      + 'This file was on a computer at the last backup. The next backup will copy it again '
+      + 'unless you delete it there too.',
+    );
+    expect(deletes(env)).toContainEqual({ method: 'DELETE', path: '/backup/api/folders/1/file?path=' + NEWER });
+    expect(toasts(env)).toContain('Moved "newer.txt" to the server bin.');
+
+    const conflictMenu = await openMenu(CONFLICT);
+    expect(text(conflictMenu)).toContain('Delete cloud backup');
+    await click(btnIn(conflictMenu, 'Delete cloud backup'));
+    expect(window.confirm).toHaveBeenLastCalledWith(
+      'Move "conflict.txt" and all its versions to the server bin? It is kept for 90 days. '
+      + 'This file was on a computer at the last backup. The next backup will copy it again '
+      + 'unless you delete it there too.',
+    );
+    expect(deletes(env)).toContainEqual({ method: 'DELETE', path: '/backup/api/folders/1/file?path=' + CONFLICT });
+    expect(toasts(env)).toContain('Moved "conflict.txt" to the server bin.');
+  });
+
+  test('CM1: Resolve opens the modal with local and server details and the three buttons', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+
+    const modal = await openConflict();
+    expect(modal).toBeTruthy();
+    expect(modal.classList.contains('modal-overlay')).toBe(true);
+    const card = modal.querySelector('.modal-card');
+    expect(card).toBeTruthy();
+    expect(card.getAttribute('role')).toBe('dialog');
+    expect(card.getAttribute('aria-modal')).toBe('true');
+    expect(card.getAttribute('aria-labelledby')).toBe('conflict-modal-title');
+    expect(text(modal.querySelector('.modal-title'))).toBe(CONFLICT);
+    expect(text(modal.querySelector('.conflict-intro'))).toBe(
+      'This file changed on this PC and on the server since the last sync. '
+      + 'Choose which version stays current. The other one stays in the version history.',
+    );
+    expect(text(modal.querySelector('.conflict-local'))).toBe('2.0 KB · Modified ' + dateOf());
+    expect(text(modal.querySelector('.conflict-server')))
+      .toBe('v3 · 4.0 KB · Modified ' + dateOf() + ' · Old laptop');
+    expect(env.bridge.apiRequest.mock.calls.map(([r]) => r.path))
+      .toContain('/backup/api/folders/1/file?path=' + CONFLICT);
+
+    const keep = modal.querySelector('.conflict-keep-local-btn');
+    const use = modal.querySelector('.conflict-use-server-btn');
+    const cancel = modal.querySelector('.modal-close');
+    expect(text(keep)).toBe("Keep this PC's version");
+    expect(text(use)).toBe('Use the server version');
+    expect(text(cancel)).toBe('Cancel');
+    expect(cancel.classList.contains('modal-action-btn')).toBe(true);
+    expect(cancel.classList.contains('modal-close')).toBe(true);
+    expect(keep.disabled).toBe(false);
+    expect(use.disabled).toBe(false);
+  });
+
+  test('CM2: the server half starts Loading with Use disabled, then fills in without a device', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    const gate = deferred();
+    env.routes[fileRoute(CONFLICT)] = () => gate.promise;
+
+    const modal = await openConflict();
+    expect(text(modal.querySelector('.conflict-server'))).toBe('Loading…');
+    expect(modal.querySelector('.conflict-use-server-btn').disabled).toBe(true);
+    expect(modal.querySelector('.conflict-keep-local-btn').disabled).toBe(false);
+
+    gate.resolve(http(200, details({ device_name: null })));
+    await settle();
+    expect(text(modal.querySelector('.conflict-server')))
+      .toBe('v3 · 4.0 KB · Modified ' + dateOf());
+    expect(modal.querySelector('.conflict-use-server-btn').disabled).toBe(false);
+  });
+
+  test('CM2b: Use stays disabled after a failed keep-local while server info still loads', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    const gate = deferred();
+    env.routes[fileRoute(CONFLICT)] = () => gate.promise;
+    await openConflict();
+    env.bridge.backupFile.mockResolvedValue(fail('version_conflict'));
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+    expect($('#conflict-modal')).toBeTruthy();
+    expect($('#conflict-modal .conflict-keep-local-btn').disabled).toBe(false);
+    expect($('#conflict-modal .conflict-use-server-btn').disabled).toBe(true);
+
+    gate.resolve(http(200, details()));
+    await settle();
+    expect($('#conflict-modal .conflict-use-server-btn').disabled).toBe(false);
+  });
+
+  test('CM3: a failed server read says so and keeps Use the server version disabled', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(404, { error: 'not found' });
+
+    const modal = await openConflict();
+    expect(text(modal.querySelector('.conflict-server'))).toBe('Could not load the server version.');
+    expect(modal.querySelector('.conflict-use-server-btn').disabled).toBe(true);
+    expect(modal.querySelector('.conflict-keep-local-btn').disabled).toBe(false);
+  });
+
+  test('CM4: Keep this PC\'s version uploads the file, reloads and toasts the version', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    env.bridge.backupFile.mockResolvedValue(ok({ status: 'uploaded', version: 4 }));
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    const statuses = env.bridge.localStatus.mock.calls.length;
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+
+    expect(env.bridge.backupFile).toHaveBeenCalledWith(1, CONFLICT);
+    expect(env.bridge.restoreVersion).not.toHaveBeenCalled();
+    expect($('#conflict-modal')).toBeNull();
+    expect(env.bridge.readDirectory.mock.calls.length).toBeGreaterThan(reads);
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(statuses);
+    expect(env.toast).toHaveBeenCalledWith("Uploaded this PC's version as v4", 'success');
+  });
+
+  test('CM5: Keep this PC\'s version when unchanged says the server already matches', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    env.bridge.backupFile.mockResolvedValue(ok({ status: 'unchanged' }));
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+    expect(env.toast).toHaveBeenCalledWith('The server already has this version', 'info');
+    expect($('#conflict-modal')).toBeNull();
+  });
+
+  test('CM6: Use the server version restores it and reports where the local file went', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: true }));
+    const reads = env.bridge.readDirectory.mock.calls.length;
+    const statuses = env.bridge.localStatus.mock.calls.length;
+
+    await click($('#conflict-modal .conflict-use-server-btn'));
+
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: CONFLICT });
+    expect(env.bridge.backupFile).not.toHaveBeenCalled();
+    expect($('#conflict-modal')).toBeNull();
+    expect(env.bridge.readDirectory.mock.calls.length).toBeGreaterThan(reads);
+    expect(env.bridge.localStatus.mock.calls.length).toBeGreaterThan(statuses);
+    expect(env.toast).toHaveBeenCalledWith(
+      'The server version is now in this folder. '
+      + 'The previous local file was saved on the server as a version.',
+      'success',
+    );
+  });
+
+  test('CM6b: Use the server version without preserve and with a pending upload toasts correctly', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+
+    await openConflict();
+    env.bridge.restoreVersion.mockResolvedValue(ok({ status: 'restored', preserved: false }));
+    await click($('#conflict-modal .conflict-use-server-btn'));
+    expect(env.toast).toHaveBeenCalledWith('The server version is now in this folder.', 'success');
+
+    await openConflict();
+    env.bridge.restoreVersion.mockResolvedValue(ok({
+      status: 'restored', preserved: false, uploaded: false,
+    }));
+    await click($('#conflict-modal .conflict-use-server-btn'));
+    expect(env.toast).toHaveBeenCalledWith(
+      'The server version is now in this folder. '
+      + 'It is not backed up yet — the next backup will retry.',
+      'info',
+    );
+  });
+
+  test('CM7: conflict action errors toast, leave the modal open and keep buttons usable', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    env.bridge.backupFile.mockResolvedValue(fail('version_conflict'));
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+    expect(env.toast).toHaveBeenCalledWith(
+      'The file changed on the server. Open the folder to check it again.', 'error',
+    );
+    expect($('#conflict-modal')).toBeTruthy();
+    expect($('#conflict-modal .conflict-keep-local-btn').disabled).toBe(false);
+    expect($('#conflict-modal .conflict-use-server-btn').disabled).toBe(false);
+
+    const check = jest.spyOn(window.Auth, 'checkSession').mockImplementation(() => {});
+    env.toast.mockClear();
+    env.bridge.restoreVersion.mockResolvedValue(fail('signed_out'));
+    await click($('#conflict-modal .conflict-use-server-btn'));
+    expect(check).toHaveBeenCalled();
+    expect(env.toast).not.toHaveBeenCalled();
+    expect($('#conflict-modal')).toBeTruthy();
+    check.mockRestore();
+  });
+
+  test('CM7b: a throwing bridge gives the default error toast and leaves the modal open', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    env.bridge.backupFile.mockRejectedValue(new Error('gone'));
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+    expect(env.toast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error');
+    expect($('#conflict-modal')).toBeTruthy();
+    expect($('#conflict-modal .conflict-keep-local-btn').disabled).toBe(false);
+  });
+
+  test('CM8: the context menu offers Resolve conflict… and opens the modal', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    const menu = await openMenu(CONFLICT);
+    expect(text(menu)).toContain('Resolve conflict…');
+
+    await click(btnIn(menu, 'Resolve conflict…'));
+    expect(document.getElementById('file-context-menu')).toBeNull();
+    expect($('#conflict-modal')).toBeTruthy();
+    expect(text($('#conflict-modal .modal-title'))).toBe(CONFLICT);
+  });
+
+  test('CM9: the metadata modal shows the new labels, actions, and closes before acting', async () => {
+    const env = await showStates([
+      { path: NEWER, status: 'server_newer' },
+      { path: CONFLICT, status: 'conflict' },
+    ], [entryFor(NEWER), entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+
+    await click(rowFor(NEWER).querySelector('.file-info-btn'));
+    let modal = $('#metadata-modal');
+    expect(backupRow(modal)).toBe('Newer version on the server');
+    expect(modal.querySelector('.modal-action-archive')).toBeNull();
+    await click(btnIn(modal, 'Download newer version'));
+    expect($('#metadata-modal')).toBeNull();
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: NEWER });
+    expect(env.toast).toHaveBeenCalledWith('Downloaded the newer version: newer.txt', 'success');
+
+    await click(rowFor(CONFLICT).querySelector('.file-info-btn'));
+    modal = $('#metadata-modal');
+    expect(backupRow(modal)).toBe('Changed on this PC and on the server');
+    await click(btnIn(modal, 'Resolve conflict…'));
+    expect($('#metadata-modal')).toBeNull();
+    expect($('#conflict-modal')).toBeTruthy();
+  });
+
+  test('CM10: Cancel, Escape and an overlay click close the conflict modal with no action', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+
+    await openConflict();
+    expect($('#conflict-modal')).toBeTruthy();
+    await click(btnIn($('#conflict-modal'), 'Cancel'));
+    expect($('#conflict-modal')).toBeNull();
+
+    await openConflict();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect($('#conflict-modal')).toBeNull();
+
+    await openConflict();
+    await click($('#conflict-modal'));
+    expect($('#conflict-modal')).toBeNull();
+
+    expect(env.bridge.backupFile).not.toHaveBeenCalled();
+    expect(env.bridge.restoreVersion).not.toHaveBeenCalled();
+  });
+
+  test('CM11: Keep this PC\'s version keeps the folder id the modal opened in', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    await window.Files.show(2, '/home/u/Other');
+    await settle();
+    expect($('#conflict-modal')).toBeTruthy();
+    env.bridge.backupFile.mockResolvedValue(ok({ status: 'uploaded', version: 4 }));
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+
+    expect(env.bridge.backupFile).toHaveBeenCalledWith(1, CONFLICT);
+    expect(env.toast).toHaveBeenCalledWith("Uploaded this PC's version as v4", 'success');
+  });
+
+  test('CM11b: Use the server version keeps the folder id it started in', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    await settle();
+    const gate = deferred();
+    env.bridge.restoreVersion.mockReturnValue(gate.promise);
+
+    await click($('#conflict-modal .conflict-use-server-btn'));
+    await window.Files.show(2, '/home/u/Other');
+    await settle();
+    gate.resolve(ok({ status: 'restored', preserved: false }));
+    await settle();
+
+    expect(env.bridge.restoreVersion).toHaveBeenCalledWith({ folderId: 1, path: CONFLICT });
+    expect(env.toast).toHaveBeenCalledWith('The server version is now in this folder.', 'success');
+  });
+
+  test('CM12: the conflict modal focuses Cancel first and traps Tab at its edges', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    const modal = await openConflict();
+    await settle();
+    await nextFrame();
+
+    const keep = modal.querySelector('.conflict-keep-local-btn');
+    const use = modal.querySelector('.conflict-use-server-btn');
+    const cancel = modal.querySelector('.modal-close');
+    expect(use.disabled).toBe(false);
+    expect(document.activeElement).toBe(cancel);
+
+    cancel.focus();
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(forward);
+    expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(keep);
+
+    keep.focus();
+    const back = new KeyboardEvent('keydown', {
+      key: 'Tab', shiftKey: true, bubbles: true, cancelable: true,
+    });
+    document.dispatchEvent(back);
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(cancel);
+  });
+
+  test('CM13: while an action is busy, Escape and the overlay click do not close the modal', async () => {
+    const env = await showStates([{ path: CONFLICT, status: 'conflict' }], [entryFor(CONFLICT)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    await openConflict();
+    await settle();
+    const gate = deferred();
+    env.bridge.backupFile.mockReturnValue(gate.promise);
+
+    await click($('#conflict-modal .conflict-keep-local-btn'));
+    expect($('#conflict-modal .conflict-keep-local-btn').disabled).toBe(true);
+    expect($('#conflict-modal .conflict-use-server-btn').disabled).toBe(true);
+    expect($('#conflict-modal .modal-close').disabled).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect($('#conflict-modal')).toBeTruthy();
+
+    await click($('#conflict-modal'));
+    expect($('#conflict-modal')).toBeTruthy();
+
+    gate.resolve(ok({ status: 'uploaded', version: 4 }));
+    await settle();
+    expect($('#conflict-modal')).toBeNull();
+    expect(env.bridge.backupFile).toHaveBeenCalledTimes(1);
+  });
+
+  test('CM14: a late resolve of an older conflict modal does not close a newer one', async () => {
+    const OTHER = 'other-conflict.txt';
+    const env = await showStates([
+      { path: CONFLICT, status: 'conflict' },
+      { path: OTHER, status: 'conflict' },
+    ], [entryFor(CONFLICT), entryFor(OTHER)]);
+    env.routes[fileRoute(CONFLICT)] = () => http(200, details());
+    env.routes[fileRoute(OTHER)] = () => http(200, details());
+    await openConflict(CONFLICT);
+    await settle();
+    const firstOverlay = $('#conflict-modal');
+    const gate = deferred();
+    env.bridge.backupFile.mockReturnValue(gate.promise);
+    await click(btnIn(firstOverlay, "Keep this PC's version"));
+    expect(env.bridge.backupFile).toHaveBeenCalledWith(1, CONFLICT);
+
+    const secondOverlay = await openConflict(OTHER);
+    await settle();
+    expect(secondOverlay).toBeTruthy();
+    expect(secondOverlay).not.toBe(firstOverlay);
+    expect(firstOverlay.isConnected).toBe(false);
+    expect(text(secondOverlay.querySelector('.modal-title'))).toBe(OTHER);
+
+    gate.resolve(ok({ status: 'uploaded', version: 4 }));
+    await settle();
+
+    expect($('#conflict-modal')).toBe(secondOverlay);
+    expect(text(secondOverlay.querySelector('.modal-title'))).toBe(OTHER);
+    expect(secondOverlay.querySelector('.conflict-keep-local-btn').disabled).toBe(false);
   });
 });

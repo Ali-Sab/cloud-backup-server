@@ -15,6 +15,8 @@ window.DateFormat = require('../src/renderer/date-format');
 const {
   engineSummaryToast,
   restoreResultText,
+  newerDownloadText,
+  conflictResultText,
   actionErrorText,
   formatDate,
   formatBackupStatusLabel,
@@ -136,6 +138,66 @@ describe('engineSummaryToast', () => {
   test('done with no counts and no warning gives null', () => {
     expect(engineSummaryToast(summary({}))).toBeNull();
   });
+
+  test('added and updated counts come first in the contract order, type success', () => {
+    expect(engineSummaryToast(summary({
+      added: 2, updated: 3, dirsCreated: 1, linked: 4, unchanged: 5,
+    }))).toEqual({
+      message: 'Backup: 2 added, 3 updated, 1 folder added, 4 already on the server, 5 unchanged',
+      type: 'success',
+    });
+  });
+
+  test('uploaded is used only when added and updated are zero', () => {
+    expect(engineSummaryToast(summary({ added: 1, updated: 0, uploaded: 2 })))
+      .toEqual({ message: 'Backup: 1 added', type: 'success' });
+    expect(engineSummaryToast(summary({ added: 0, updated: 2, uploaded: 5 })))
+      .toEqual({ message: 'Backup: 2 updated', type: 'success' });
+  });
+
+  test.each([
+    [1, '1 file changed here and on the server'],
+    [2, '2 files changed here and on the server'],
+  ])('%s conflict(s) use the right plural and type info', (conflicts, part) => {
+    expect(engineSummaryToast(summary({ conflicts })))
+      .toEqual({ message: 'Backup: ' + part, type: 'info' });
+  });
+
+  test.each([
+    [1, '1 newer version on the server'],
+    [3, '3 newer versions on the server'],
+  ])('%s newer version(s) use the right plural and type info', (serverNewer, part) => {
+    expect(engineSummaryToast(summary({ serverNewer })))
+      .toEqual({ message: 'Backup: ' + part, type: 'info' });
+  });
+
+  test('conflicts and newer versions follow the other counts and keep type info', () => {
+    expect(engineSummaryToast(summary({
+      added: 1,
+      updated: 1,
+      unchanged: 2,
+      skipped: [{ path: 's', reason: 'user' }],
+      excluded: 1,
+      conflicts: 2,
+      serverNewer: 1,
+    }))).toEqual({
+      message: 'Backup: 1 added, 1 updated, 2 unchanged, 1 skipped, 1 excluded, '
+        + '2 files changed here and on the server, 1 newer version on the server',
+      type: 'info',
+    });
+  });
+
+  test('errors keep type error and come before conflicts and newer versions', () => {
+    expect(engineSummaryToast(summary({
+      errors: [{ path: 'a', code: 'read_failed' }],
+      conflicts: 1,
+      serverNewer: 2,
+    }))).toEqual({
+      message: 'Backup: 1 failed, 1 file changed here and on the server, '
+        + '2 newer versions on the server',
+      type: 'error',
+    });
+  });
 });
 
 describe('downloadFailureText', () => {
@@ -180,6 +242,55 @@ describe('restoreResultText', () => {
   });
 });
 
+describe('newerDownloadText', () => {
+  test('names the downloaded file', () => {
+    expect(newerDownloadText('photo.jpg')).toBe('Downloaded the newer version: photo.jpg');
+  });
+});
+
+describe('conflictResultText', () => {
+  test('keep-local says which version the upload made', () => {
+    expect(conflictResultText('keep-local', { status: 'uploaded', version: 4 }))
+      .toBe("Uploaded this PC's version as v4");
+  });
+
+  test('keep-local when the server already matches says so', () => {
+    expect(conflictResultText('keep-local', { status: 'unchanged' }))
+      .toBe('The server already has this version');
+  });
+
+  test('keep-local whose upload did not run adds the pending restore text', () => {
+    expect(conflictResultText('keep-local', { status: 'uploaded', version: 4, uploaded: false }))
+      .toBe("Uploaded this PC's version as v4. It is not backed up yet — the next backup will retry.");
+  });
+
+  test('use-server says where the previous local file went when it was preserved', () => {
+    expect(conflictResultText('use-server', { status: 'restored', preserved: true }))
+      .toBe('The server version is now in this folder. '
+        + 'The previous local file was saved on the server as a version.');
+  });
+
+  test('use-server without a preserved file is one sentence', () => {
+    expect(conflictResultText('use-server', { status: 'restored', preserved: false }))
+      .toBe('The server version is now in this folder.');
+  });
+
+  test('use-server whose follow-up upload failed appends the pending restore text', () => {
+    expect(conflictResultText('use-server', {
+      status: 'restored', preserved: false, uploaded: false,
+    })).toBe('The server version is now in this folder. '
+      + 'It is not backed up yet — the next backup will retry.');
+  });
+
+  test('a preserved use-server with a failed upload keeps one period between sentences', () => {
+    expect(conflictResultText('use-server', {
+      status: 'restored', preserved: true, uploaded: false,
+    })).toBe('The server version is now in this folder. '
+      + 'The previous local file was saved on the server as a version. '
+      + 'It is not backed up yet — the next backup will retry.');
+  });
+});
+
 describe('actionErrorText', () => {
   test.each([
     ['file_in_use', 'Close the file in other programs and try again.'],
@@ -203,6 +314,7 @@ describe('actionErrorText', () => {
     ['server_unavailable', 'Could not reach the server. Try again later.'],
     ['unsupported_path', 'This file is not backed up by this app.'],
     ['excluded', "This file is excluded by the folder's rules."],
+    ['version_conflict', 'The file changed on the server. Open the folder to check it again.'],
   ])('%s gives its exact text', (code, message) => {
     expect(actionErrorText(code)).toBe(message);
   });
@@ -244,11 +356,13 @@ describe('formatDate', () => {
 
 describe('formatBackupStatusLabel', () => {
   test.each([
-    ['done',     'Backed up ✓'],
-    ['outdated', 'Changed since last backup'],
-    ['new',      'Not backed up'],
-    [undefined,  'Not backed up'],
-    ['',         'Not backed up'],
+    ['done',         'Backed up ✓'],
+    ['outdated',     'Changed since last backup'],
+    ['server_newer', 'Newer version on the server'],
+    ['conflict',     'Changed on this PC and on the server'],
+    ['new',          'Not backed up'],
+    [undefined,      'Not backed up'],
+    ['',             'Not backed up'],
   ])('status %s → %s', (status, expected) => {
     expect(formatBackupStatusLabel(status)).toBe(expected);
   });

@@ -84,7 +84,8 @@ if (typeof module !== 'undefined') {
   const PROGRESS_LINE_COALESCE_MS = 100;
   const _progressLineTimers = new Map(); // folderId -> { timer, lastAt }
 
-  // Files not backed up per folder, from the main process: folderId -> {ok, changed}.
+  // Files not backed up per folder, from the main process:
+  // folderId -> {ok, changed, conflicts, serverNewer}.
   const changes = new Map();
 
   // The data behind the overall line, from the last folder list.
@@ -297,7 +298,12 @@ if (typeof module !== 'undefined') {
           const id = Number(key);
           const entry = data[key];
           if (Number.isSafeInteger(id) && entry && typeof entry === 'object') {
-            changes.set(id, { ok: entry.ok === true, changed: Number(entry.changed) || 0 });
+            changes.set(id, {
+              ok: entry.ok === true,
+              changed: Number(entry.changed) || 0,
+              conflicts: Number(entry.conflicts) || 0,
+              serverNewer: Number(entry.serverNewer) || 0,
+            });
           }
         }
       } catch {
@@ -675,7 +681,12 @@ if (typeof module !== 'undefined') {
     electronAPI.onFolderChanges(function (event) {
       const id = event ? event.folderId : NaN;
       if (!Number.isSafeInteger(id)) return;
-      changes.set(id, { ok: event.ok === true, changed: Number(event.changed) || 0 });
+      changes.set(id, {
+        ok: event.ok === true,
+        changed: Number(event.changed) || 0,
+        conflicts: Number(event.conflicts) || 0,
+        serverNewer: Number(event.serverNewer) || 0,
+      });
       updateLiveLine(id);
     });
   }

@@ -128,8 +128,10 @@ function formatDate(ms) {
  * @returns {string}
  */
 function formatBackupStatusLabel(status) {
-  if (status === 'done')     return 'Backed up ✓';
-  if (status === 'outdated') return 'Changed since last backup';
+  if (status === 'done')         return 'Backed up ✓';
+  if (status === 'outdated')     return 'Changed since last backup';
+  if (status === 'server_newer') return 'Newer version on the server';
+  if (status === 'conflict')     return 'Changed on this PC and on the server';
   return 'Not backed up';
 }
 
@@ -172,8 +174,15 @@ function engineSummaryToast(summary) {
 
   const errors = Array.isArray(s.errors) ? s.errors : [];
   const skipped = Array.isArray(s.skipped) ? s.skipped : [];
+  const added = Number(s.added) || 0;
+  const updated = Number(s.updated) || 0;
+  const conflicts = Number(s.conflicts) || 0;
+  const serverNewer = Number(s.serverNewer) || 0;
   const parts = [];
-  if (s.uploaded > 0) parts.push(s.uploaded + ' uploaded');
+  if (added > 0) parts.push(added + ' added');
+  if (updated > 0) parts.push(updated + ' updated');
+  // Old callers and fixtures without added/updated keep the single uploaded count.
+  if (added === 0 && updated === 0 && s.uploaded > 0) parts.push(s.uploaded + ' uploaded');
   if (s.dirsCreated > 0) {
     parts.push(s.dirsCreated + (s.dirsCreated === 1 ? ' folder added' : ' folders added'));
   }
@@ -182,6 +191,12 @@ function engineSummaryToast(summary) {
   if (errors.length > 0) parts.push(errors.length + ' failed');
   if (skipped.length > 0) parts.push(skipped.length + ' skipped');
   if (s.excluded > 0) parts.push(s.excluded + ' excluded');
+  if (conflicts > 0) {
+    parts.push(conflicts + (conflicts === 1 ? ' file changed here and on the server' : ' files changed here and on the server'));
+  }
+  if (serverNewer > 0) {
+    parts.push(serverNewer + (serverNewer === 1 ? ' newer version on the server' : ' newer versions on the server'));
+  }
 
   if (s.inBinReadded > 0) {
     const sentence = s.inBinReadded
@@ -196,7 +211,7 @@ function engineSummaryToast(summary) {
   if (parts.length === 0) return null;
   return {
     message: 'Backup: ' + parts.join(', '),
-    type: errors.length ? 'error' : 'success',
+    type: errors.length ? 'error' : (conflicts > 0 || serverNewer > 0) ? 'info' : 'success',
   };
 }
 
@@ -218,6 +233,33 @@ function restoreResultText(result, version) {
   }
   if (r.uploaded !== false) return text;
   // The preserved sentence already ends with a period; the others need one added.
+  return text + (text.endsWith('.') ? ' ' : '. ') + PENDING_RESTORE_TEXT;
+}
+
+/** The toast for a successful download of a newer server version.
+ *  @param {string} name
+ *  @returns {string} */
+function newerDownloadText(name) {
+  return 'Downloaded the newer version: ' + name;
+}
+
+/** The toast for a conflict resolution chosen in the conflict modal.
+ *  @param {'keep-local'|'use-server'} kind
+ *  @param {{status?:string, version?:number, preserved?:boolean, uploaded?:boolean}} result
+ *  @returns {string} */
+function conflictResultText(kind, result) {
+  const r = result || {};
+  let text;
+  if (kind === 'keep-local') {
+    text = r.status === 'unchanged'
+      ? 'The server already has this version'
+      : "Uploaded this PC's version as v" + r.version;
+  } else {
+    text = r.preserved
+      ? 'The server version is now in this folder. The previous local file was saved on the server as a version.'
+      : 'The server version is now in this folder.';
+  }
+  if (r.uploaded !== false) return text;
   return text + (text.endsWith('.') ? ' ' : '. ') + PENDING_RESTORE_TEXT;
 }
 
@@ -270,6 +312,8 @@ function actionErrorText(code) {
       return 'A download is already running.';
     case 'name_clash':
       return 'A file with the same name, but different capital letters, is already there.';
+    case 'version_conflict':
+      return 'The file changed on the server. Open the folder to check it again.';
     case 'signed_out':
       return null;
     default:
@@ -409,8 +453,8 @@ function cloudOnlyDirEntries(cloudPaths, localPaths) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { engineSummaryToast, restoreResultText, actionErrorText,
-    downloadFailureText,
+  module.exports = { engineSummaryToast, restoreResultText, newerDownloadText, conflictResultText,
+    actionErrorText, downloadFailureText,
     formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
     findLiveClip, filterTree, sortEntries, nodeTotals, cloudOnlyDirEntries };
 }
@@ -586,6 +630,55 @@ if (typeof module !== 'undefined') {
     return node;
   }
 
+  // Shared modal scaffold: overlay click and Escape close unless canClose says
+  // no, Tab stays inside the card, and the caller adds the title/body/actions.
+  function makeModal(opts) {
+    const overlay = make('div', undefined, {
+      id: opts.id,
+      class: 'modal-overlay' + (opts.overlayClass ? ' ' + opts.overlayClass : ''),
+    });
+    const card = make('div', undefined, {
+      class: 'modal-card' + (opts.cardClass ? ' ' + opts.cardClass : ''),
+      role: 'dialog',
+    });
+    card.setAttribute('aria-modal', 'true');
+    if (opts.labelledBy) card.setAttribute('aria-labelledby', opts.labelledBy);
+    if (opts.label) card.setAttribute('aria-label', opts.label);
+
+    function canClose() {
+      return !opts.canClose || opts.canClose();
+    }
+    function close() {
+      if (overlay._keyHandler) document.removeEventListener('keydown', overlay._keyHandler);
+      overlay.remove();
+    }
+    overlay._close = close;
+    overlay.addEventListener('click', function (e) {
+      if (e.target === overlay && canClose()) close();
+    });
+    overlay._keyHandler = function (e) {
+      if (e.key === 'Escape') {
+        if (canClose()) close();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = Array.from(card.querySelectorAll(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        )).filter(function (el) { return !el.disabled; });
+        if (focusable.length === 0) { e.preventDefault(); return; }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault(); first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', overlay._keyHandler);
+    return { overlay: overlay, card: card, close: close };
+  }
+
   // ---- Public interface ---------------------------------------------------
 
   async function show(folderId, folderPath, folderName) {
@@ -662,6 +755,7 @@ if (typeof module !== 'undefined') {
     closeMetadataModal();
     closePreviewModal();
     closeCompareModal();
+    closeConflictModal();
   }
 
   // ---- Scaffold -----------------------------------------------------------
@@ -1468,6 +1562,8 @@ if (typeof module !== 'undefined') {
     skipped: { icon: 'circle-slash', glyph: '⊘', className: 'skipped', label: 'Skipped', text: 'Skipped' },
     done: { icon: 'circle-check', glyph: '✓', className: 'done', label: 'Backed up', text: 'Backed up' },
     outdated: { icon: 'arrow-up', glyph: '↑', className: 'outdated', label: 'Local file has changed — backup outdated', text: 'Out of date' },
+    server_newer: { icon: 'cloud-download', glyph: '↓', className: 'server-newer', label: 'A newer version is on the server', text: 'Newer on server' },
+    conflict: { icon: 'alert-triangle', glyph: '⚠', className: 'conflict', label: 'Changed on this PC and on the server', text: 'Conflict' },
     new: { icon: 'circle', glyph: '○', className: 'local-only', label: 'Not backed up', text: 'Not backed up' },
   };
 
@@ -1510,18 +1606,26 @@ if (typeof module !== 'undefined') {
     });
   }
 
-  // A folder is only as backed up as its worst path: an unbacked path makes it
-  // new, a changed one makes it outdated. The walk is over the listed subtree,
-  // so a child the scan could not read has no status and still makes it new.
-  // An empty folder falls back to its own dir row, so it is done only once the
-  // server has that row.
+  // A folder is only as backed up as its worst path, in the order conflict >
+  // server_newer > new > outdated. A non-cloud child whose status is not in
+  // the allow-list (done, outdated, server_newer, conflict) makes it new. The
+  // walk is over the listed subtree, so a child the scan could not read has no
+  // status and still makes it new. An empty folder falls back to its own dir
+  // row, so it is done only once the server has that row.
   const FOLDER_STATUS_LABELS = {
     done: 'Folder backed up',
     outdated: 'Folder has changes not backed up',
     new: 'Folder not backed up yet',
+    server_newer: 'Folder has a newer version on the server',
+    conflict: 'Folder has a file changed here and on the server',
   };
 
+  const FOLDER_CHILD_STATUSES = new Set(['done', 'outdated', 'server_newer', 'conflict']);
+
   function folderStatus(relPath, node) {
+    let conflict = false;
+    let serverNewer = false;
+    let hasNew = false;
     let outdated = false;
     let hasContent = false;
     const stack = node ? [node] : [];
@@ -1541,9 +1645,11 @@ if (typeof module !== 'undefined') {
               hasContent = true;
             } else {
               const status = uploadStatus.get(path);
-              if (status !== 'done' && status !== 'outdated') return 'new';
               hasContent = true;
-              if (status === 'outdated') outdated = true;
+              if (!FOLDER_CHILD_STATUSES.has(status)) hasNew = true;
+              else if (status === 'conflict') conflict = true;
+              else if (status === 'server_newer') serverNewer = true;
+              else if (status === 'outdated') outdated = true;
             }
           }
         }
@@ -1552,10 +1658,14 @@ if (typeof module !== 'undefined') {
     }
     if (!hasContent) {
       const own = uploadStatus.get(relPath);
-      if (own === 'done' || own === 'outdated') return own;
+      if (FOLDER_CHILD_STATUSES.has(own)) return own;
       return 'new';
     }
-    return outdated ? 'outdated' : 'done';
+    if (conflict) return 'conflict';
+    if (serverNewer) return 'server_newer';
+    if (hasNew) return 'new';
+    if (outdated) return 'outdated';
+    return 'done';
   }
 
   function buildDirectoryRow(name, entry, node, relPath, fullNode) {
@@ -1629,6 +1739,8 @@ if (typeof module !== 'undefined') {
       class: 'file-item list-row'
         + (isCloudOnly ? ' cloud-only' : '')
         + (status === 'outdated' ? ' outdated-file' : '')
+        + (status === 'server_newer' ? ' newer-file' : '')
+        + (status === 'conflict' ? ' conflict-file' : '')
         + (skipped ? ' skipped-file' : ''),
     });
 
@@ -1694,7 +1806,27 @@ if (typeof module !== 'undefined') {
       actions.appendChild(buildStatusText(skipped ? 'skipped' : (status || 'new')));
       actions.appendChild(buildStatusSlot(skipped ? 'skipped' : (status || 'new')));
 
-      if (!neverBackedUp) {
+      if (status === 'server_newer') {
+        const newerBtn = make('button', undefined, {
+          class: 'newer-download-btn',
+          title: 'Download newer version',
+          'aria-label': 'Download newer version',
+        });
+        setIconButton(newerBtn, 'cloud-download', 'md', '↓');
+        newerBtn.addEventListener('click', function () { downloadNewerFile(relPath); });
+        actions.appendChild(newerBtn);
+      } else if (status === 'conflict') {
+        const resolveBtn = make('button', undefined, {
+          class: 'conflict-resolve-btn',
+          title: 'Resolve conflict',
+          'aria-label': 'Resolve conflict',
+        });
+        if (window.Icons) resolveBtn.appendChild(window.Icons.icon('alert-triangle', 'sm'));
+        else resolveBtn.appendChild(document.createTextNode('⚠'));
+        resolveBtn.appendChild(make('span', 'Resolve…'));
+        resolveBtn.addEventListener('click', function () { openConflictModal(entry); });
+        actions.appendChild(resolveBtn);
+      } else if (!neverBackedUp) {
         const archiveBtn = make('button', undefined, {
           class: 'cloud-archive-btn', title: 'Archive to cloud and remove local copy',
         });
@@ -1753,7 +1885,30 @@ if (typeof module !== 'undefined') {
       menu.appendChild(skipItem);
     }
 
-    if (entry.isCloudOnly || skipped || status === 'done' || status === 'outdated') {
+    if (!entry.isCloudOnly && entry.link !== true) {
+      if (status === 'server_newer') {
+        const newerItem = make('button', 'Download newer version from server', {
+          class: 'context-menu-item',
+        });
+        newerItem.addEventListener('click', function () {
+          closeMenu();
+          downloadNewerFile(relPath);
+        });
+        menu.appendChild(newerItem);
+      } else if (status === 'conflict') {
+        const resolveItem = make('button', 'Resolve conflict…', {
+          class: 'context-menu-item',
+        });
+        resolveItem.addEventListener('click', function () {
+          closeMenu();
+          openConflictModal(entry);
+        });
+        menu.appendChild(resolveItem);
+      }
+    }
+
+    if (entry.isCloudOnly || skipped || status === 'done' || status === 'outdated'
+      || status === 'server_newer' || status === 'conflict') {
       const delItem = make('button', 'Delete cloud backup', {
         class: 'context-menu-item context-menu-item--danger',
       });
@@ -1917,36 +2072,209 @@ if (typeof module !== 'undefined') {
     }
   }
 
-  async function downloadCloudFile(relativePath) {
-    if (!currentFolderId) return;
+  // Guarded restore for downloads: binds the call to the folder it started in,
+  // keeps one request per folder+path, and maps failures to the shared toasts.
+  async function restoreWithGuard(relativePath, inFlight, hooks) {
+    if (!currentFolderId) return null;
     const folderId = currentFolderId;
     const key = downloadKey(folderId, relativePath);
-    if (fileDownloads.has(key)) return;
-    fileDownloads.add(key);
-    fileDownloadStart.set(key, Date.now());
-    paintDownloadRows(relativePath);
+    if (inFlight.has(key)) return null;
+    inFlight.add(key);
+    if (hooks && hooks.onStart) hooks.onStart(folderId, key);
     let r;
     try {
       r = await electronAPI.restoreVersion({ folderId, path: relativePath });
     } catch {
       r = { ok: false, error: { code: 'internal_error' } };
     }
-    fileDownloads.delete(key);
-    fileDownloadStart.delete(key);
-    fileCancelling.delete(key);
-    if (folderId === currentFolderId) paintDownloadRows(relativePath);
+    if (hooks && hooks.onSettled) hooks.onSettled(folderId, key);
+    else inFlight.delete(key);
 
     if (!r || !r.ok) {
       const code = (r && r.error && r.error.code) || 'internal_error';
       if (code === 'signed_out') window.Auth.checkSession();
       else if (code === 'cancelled') window.UI.toast('Download cancelled', 'info');
       else window.UI.toast(actionErrorText(code), 'error');
-      return;
+      return null;
     }
+    return r;
+  }
 
+  async function downloadCloudFile(relativePath) {
+    const result = await restoreWithGuard(relativePath, fileDownloads, {
+      onStart: function (folderId, key) {
+        fileDownloadStart.set(key, Date.now());
+        paintDownloadRows(relativePath);
+      },
+      onSettled: function (folderId, key) {
+        fileDownloads.delete(key);
+        fileDownloadStart.delete(key);
+        fileCancelling.delete(key);
+        if (folderId === currentFolderId) paintDownloadRows(relativePath);
+      },
+    });
+    if (!result) return;
     const listed = await refreshDirectory();
     if (listed) loadBackupStatuses();
     window.UI.toast('Downloaded: ' + relativePath.split('/').pop(), 'success');
+  }
+
+  // One download per newer server version, as folderId + newline + path.
+  const newerDownloads = new Set();
+
+  async function downloadNewerFile(relativePath) {
+    const result = await restoreWithGuard(relativePath, newerDownloads);
+    if (!result) return;
+    const listed = await refreshDirectory();
+    if (listed) loadBackupStatuses();
+    window.UI.toast(newerDownloadText(relativePath.split('/').pop()), 'success');
+  }
+
+  // ---- Conflict resolution ------------------------------------------------
+
+  function closeConflictModal() {
+    const modal = document.getElementById('conflict-modal');
+    if (!modal) return;
+    if (modal._close) { modal._close(); return; }
+    if (modal._keyHandler) document.removeEventListener('keydown', modal._keyHandler);
+    modal.remove();
+  }
+
+  async function openConflictModal(entry) {
+    closeConflictModal();
+    const folderId = currentFolderId;
+    let busy = false;
+    let serverLoaded = false;
+
+    const modal = makeModal({
+      id: 'conflict-modal',
+      cardClass: 'conflict-card',
+      labelledBy: 'conflict-modal-title',
+      canClose: function () { return !busy; },
+    });
+    const overlay = modal.overlay;
+    const card = modal.card;
+    const close = modal.close;
+
+    const header = make('div', undefined, { class: 'modal-header' });
+    header.appendChild(make('span', entry.isDirectory ? '📁' : '📄', { class: 'modal-title-icon' }));
+    header.appendChild(make('h3', entry.name, {
+      class: 'modal-title', id: 'conflict-modal-title',
+    }));
+
+    const body = make('div', undefined, { class: 'modal-body' });
+    body.appendChild(make('p',
+      'This file changed on this PC and on the server since the last sync. '
+      + 'Choose which version stays current. The other one stays in the version history.',
+      { class: 'conflict-intro' }));
+
+    const list = make('dl', undefined, { class: 'meta-list conflict-list' });
+    list.appendChild(make('dt', 'On this PC', { class: 'meta-label' }));
+    list.appendChild(make('dd',
+      formatSize(entry.size || 0) + ' · Modified ' + formatDate(entry.modified),
+      { class: 'meta-value conflict-local' }));
+    list.appendChild(make('dt', 'On the server', { class: 'meta-label' }));
+    const serverValue = make('dd', 'Loading…', { class: 'meta-value conflict-server' });
+    list.appendChild(serverValue);
+    body.appendChild(list);
+
+    const actions = make('div', undefined, { class: 'modal-actions' });
+    const keepBtn = make('button', "Keep this PC's version", {
+      class: 'modal-action-btn conflict-keep-local-btn',
+    });
+    const useBtn = make('button', 'Use the server version', {
+      class: 'modal-action-btn conflict-use-server-btn',
+    });
+    useBtn.disabled = true;
+    const cancelBtn = make('button', 'Cancel', {
+      class: 'modal-action-btn modal-close',
+    });
+    actions.appendChild(keepBtn);
+    actions.appendChild(useBtn);
+    actions.appendChild(cancelBtn);
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(actions);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    requestAnimationFrame(function () { cancelBtn.focus(); });
+    requestAnimationFrame(function () { overlay.classList.add('modal-visible'); });
+
+    function setBusy(value) {
+      busy = value;
+      keepBtn.disabled = value;
+      useBtn.disabled = value || !serverLoaded;
+      cancelBtn.disabled = value;
+    }
+
+    cancelBtn.addEventListener('click', function () {
+      if (document.getElementById('conflict-modal') === overlay) close();
+    });
+
+    if (folderId && window.API && typeof window.API.getFile === 'function') {
+      window.API.getFile(folderId, entry.relativePath).then(function (resp) {
+        return resp.json().then(function (data) { return { resp, data }; });
+      }).then(function (result) {
+        if (document.getElementById('conflict-modal') !== overlay) return;
+        const resp = result.resp;
+        if (!resp.ok) {
+          serverValue.textContent = 'Could not load the server version.';
+          return;
+        }
+        const data = result.data || {};
+        const current = data.file && data.file.current;
+        if (!current) {
+          serverValue.textContent = 'Could not load the server version.';
+          return;
+        }
+        const modified = current.mtime_ms || current.created_at;
+        let text = 'v' + current.version + ' · ' + formatSize(current.size || 0)
+          + ' · Modified ' + formatDate(modified);
+        if (current.device_name) text += ' · ' + current.device_name;
+        serverValue.textContent = text;
+        serverLoaded = true;
+        setBusy(busy);
+      }).catch(function () {
+        if (document.getElementById('conflict-modal') !== overlay) return;
+        serverValue.textContent = 'Could not load the server version.';
+      });
+    } else {
+      serverValue.textContent = 'Could not load the server version.';
+    }
+
+    async function resolve(kind) {
+      if (busy) return;
+      if (!folderId) return;
+      setBusy(true);
+      let r;
+      try {
+        r = kind === 'keep-local'
+          ? await electronAPI.backupFile(folderId, entry.relativePath)
+          : await electronAPI.restoreVersion({ folderId, path: entry.relativePath });
+      } catch {
+        r = { ok: false, error: { code: 'internal_error' } };
+      }
+      if (!r || !r.ok) {
+        const code = (r && r.error && r.error.code) || 'internal_error';
+        if (code === 'signed_out') window.Auth.checkSession();
+        else window.UI.toast(actionErrorText(code), 'error');
+        if (document.getElementById('conflict-modal') === overlay) setBusy(false);
+        return;
+      }
+      if (document.getElementById('conflict-modal') === overlay) close();
+      const result = r.data || {};
+      const listed = await refreshDirectory();
+      if (listed) loadBackupStatuses();
+      const type = (kind === 'keep-local'
+        ? result.status === 'unchanged'
+        : result.status === 'already') || result.uploaded === false
+        ? 'info' : 'success';
+      window.UI.toast(conflictResultText(kind, result), type);
+    }
+
+    keepBtn.addEventListener('click', function () { resolve('keep-local'); });
+    useBtn.addEventListener('click', function () { resolve('use-server'); });
   }
 
   // ---- Delete cloud backup ------------------------------------------------
@@ -2205,12 +2533,33 @@ if (typeof module !== 'undefined') {
         });
         actions.appendChild(dlBtn);
       } else if (!entry.link && !entry.neverBackedUp) {
-        const archiveBtn = make('button', 'Make cloud-only (removes local copy)', {
-          class: 'modal-action-btn modal-action-archive',
-          title: 'Upload if needed, then delete the local copy',
-        });
-        archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
-        actions.appendChild(archiveBtn);
+        const status = uploadStatus.get(entry.relativePath);
+        if (status === 'server_newer') {
+          const newerBtn = make('button', 'Download newer version', {
+            class: 'modal-action-btn modal-action-download',
+          });
+          newerBtn.addEventListener('click', function () {
+            closeMetadataModal();
+            downloadNewerFile(entry.relativePath);
+          });
+          actions.appendChild(newerBtn);
+        } else if (status === 'conflict') {
+          const resolveBtn = make('button', 'Resolve conflict…', {
+            class: 'modal-action-btn modal-action-archive',
+          });
+          resolveBtn.addEventListener('click', function () {
+            closeMetadataModal();
+            openConflictModal(entry);
+          });
+          actions.appendChild(resolveBtn);
+        } else {
+          const archiveBtn = make('button', 'Make cloud-only (removes local copy)', {
+            class: 'modal-action-btn modal-action-archive',
+            title: 'Upload if needed, then delete the local copy',
+          });
+          archiveBtn.addEventListener('click', function () { moveToCloudOnly(entry); });
+          actions.appendChild(archiveBtn);
+        }
       }
 
       card.appendChild(actions);

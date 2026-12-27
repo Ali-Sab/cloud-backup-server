@@ -473,6 +473,68 @@ describe('folderCardStatus with the change scan', () => {
   });
 });
 
+describe('folderCardStatus with conflicts and newer server versions', () => {
+  const linked = serverFolder(HOUR, HOUR, { path: '/home/u/Docs' });
+  const scan = (extra) => ({ ok: true, changed: 0, ...extra });
+
+  test.each([
+    [1, 'Conflict · 1 file changed here and on the server'],
+    [3, 'Conflict · 3 files changed here and on the server'],
+  ])('%s conflict(s) give the warn text', (conflicts, text) => {
+    expect(folderCardStatus(linked, undefined, NOW, true, scan({ conflicts })))
+      .toEqual(status(text, 'warn'));
+  });
+
+  test.each([
+    [1, 'Newer on server · 1 file'],
+    [2, 'Newer on server · 2 files'],
+  ])('%s newer server file(s) give the warn text', (serverNewer, text) => {
+    expect(folderCardStatus(linked, undefined, NOW, true, scan({ serverNewer })))
+      .toEqual(status(text, 'warn'));
+  });
+
+  test('conflict wins over newer on server, changed and a fresh check', () => {
+    const change = scan({ changed: 5, conflicts: 2, serverNewer: 3 });
+    expect(folderCardStatus(linked, undefined, NOW, true, change))
+      .toEqual(status('Conflict · 2 files changed here and on the server', 'warn'));
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, false, change))
+      .toEqual(status('Conflict · 2 files changed here and on the server', 'warn'));
+  });
+
+  test('newer on server wins over changed and a fresh check', () => {
+    const change = scan({ changed: 5, serverNewer: 2 });
+    expect(folderCardStatus(linked, undefined, NOW, true, change))
+      .toEqual(status('Newer on server · 2 files', 'warn'));
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, false, change))
+      .toEqual(status('Newer on server · 2 files', 'warn'));
+  });
+
+  test('an old change object with only changed keeps the Out of date and clean results', () => {
+    expect(folderCardStatus(linked, undefined, NOW, true, { ok: true, changed: 2 }))
+      .toEqual(status('Out of date · 2 files waiting to back up', 'warn'));
+    expect(folderCardStatus(linked, { state: 'done' }, NOW, true, { ok: true, changed: 0 }))
+      .toEqual(UP_TO_DATE);
+  });
+
+  test('a failed scan with conflict and newer counts never shows them', () => {
+    const change = { ok: false, changed: 0, conflicts: 2, serverNewer: 3 };
+    expect(folderCardStatus(linked, undefined, NOW, true, change))
+      .toEqual(status('Checked 1 hour ago', 'info'));
+  });
+
+  test('running, queued, paused and failed still win over decision counts', () => {
+    const change = scan({ conflicts: 1, serverNewer: 1 });
+    expect(folderCardStatus(linked, { state: 'running' }, NOW, true, change))
+      .toEqual(status('Backing up', 'busy'));
+    expect(folderCardStatus(linked, { state: 'queued' }, NOW, true, change))
+      .toEqual(status('Waiting to back up', 'busy'));
+    expect(folderCardStatus(linked, { state: 'paused' }, NOW, true, change))
+      .toEqual(status('Backup paused', 'warn'));
+    expect(folderCardStatus(linked, { state: 'error' }, NOW, true, change))
+      .toEqual(status('Backup failed', 'bad'));
+  });
+});
+
 describe('overallStatus with an out-of-date card', () => {
   const linked = serverFolder(HOUR, HOUR, { path: '/home/u/Docs' });
   const card = (change) => folderCardStatus(linked, undefined, NOW, true, change);
@@ -554,6 +616,48 @@ describe('trayTooltipText with the change scan', () => {
 
   test('changes for a folder that is not linked are ignored', () => {
     expect(trayTooltipText(snap({ 7: ok(0), 8: ok(0), 99: ok(6) }), nameOf)).toBe('All folders up to date');
+  });
+
+  test('a conflict or newer version in an all-done folder asks for a decision', () => {
+    expect(trayTooltipText(snap({
+      7: { ok: true, changed: 0, conflicts: 1, serverNewer: 0 }, 8: ok(0),
+    }), nameOf)).toBe('1 file needs a decision');
+    expect(trayTooltipText(snap({
+      7: { ok: true, changed: 0, conflicts: 0, serverNewer: 1 }, 8: ok(0),
+    }), nameOf)).toBe('1 file needs a decision');
+  });
+
+  test('decision counts sum conflicts and newer files across linked folders', () => {
+    expect(trayTooltipText(snap({
+      7: { ok: true, changed: 0, conflicts: 1, serverNewer: 1 },
+      8: { ok: true, changed: 0, conflicts: 0, serverNewer: 2 },
+    }), nameOf)).toBe('4 files need a decision');
+    // Unlinked folders do not add to the count.
+    expect(trayTooltipText(snap({
+      7: { ok: true, changed: 0, conflicts: 1, serverNewer: 0 },
+      8: ok(0),
+      99: { ok: true, changed: 0, conflicts: 5, serverNewer: 5 },
+    }), nameOf)).toBe('1 file needs a decision');
+  });
+
+  test('out of date still wins over decision counts', () => {
+    expect(trayTooltipText(snap({
+      7: { ok: true, changed: 2, conflicts: 1, serverNewer: 1 }, 8: ok(0),
+    }), nameOf)).toBe('2 files to back up');
+  });
+
+  test('running, queued, error, paused and watch failed still win over decisions', () => {
+    const changes = {
+      7: { ok: true, changed: 0, conflicts: 1, serverNewer: 0 }, 8: ok(0),
+    };
+    expect(trayTooltipText(snap(changes, { running: [7] }), nameOf)).toBe('Backing up 1 folder');
+    expect(trayTooltipText(snap(changes, { queued: [7] }), nameOf)).toBe('Waiting to back up 1 folder');
+    expect(trayTooltipText(snap(changes, { unclean: { 8: { failed: true, at: 1 } } }), nameOf))
+      .toBe('Last error in Projects');
+    expect(trayTooltipText({ ...snap(changes), states: { 7: { state: 'paused', reason: 'signed_out' } } }, nameOf))
+      .toBe('Backup paused · signed out');
+    expect(trayTooltipText({ ...snap(changes), states: { 7: { folderId: 7, state: 'watch_failed' } } }, nameOf))
+      .toBe('Watching Documents failed · retrying');
   });
 });
 

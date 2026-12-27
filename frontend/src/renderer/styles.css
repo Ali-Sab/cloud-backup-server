@@ -550,7 +550,6 @@ input.input-error:focus {
   column-gap: 10px;
   align-items: center;
 }
-
 .file-item {
   gap: 10px;
   padding: 8px 4px;
@@ -567,7 +566,7 @@ input.input-error:focus {
   display: grid;
   /* Fixed first track: a content-sized track would vary per row and the
      marks would stop aligning across rows. */
-  grid-template-columns: 96px 38px 38px 24px 24px;
+  grid-template-columns: 104px 38px 84px 24px 24px;
   gap: 10px;
   align-items: center;
   justify-items: center;
@@ -579,7 +578,9 @@ input.input-error:focus {
 .file-actions .cloud-download-btn { grid-column: 2; }
 .file-actions .cloud-cancel-btn { grid-column: 2 / span 2; }
 .file-actions .cloud-archive-btn,
-.file-actions .cloud-delete-btn { grid-column: 3; }
+.file-actions .cloud-delete-btn,
+.file-actions .newer-download-btn,
+.file-actions .conflict-resolve-btn { grid-column: 3; }
 .file-actions .file-info-btn { grid-column: 4; }
 .file-actions .file-preview-btn { grid-column: 5; }
 .file-item .file-name { color: var(--color-text); }
@@ -605,7 +606,25 @@ input.input-error:focus {
 /* The fixed slots are wider than a very narrow card, which then cut the status text. */
 @media (max-width: 400px) {
   .file-browser .card { padding-left: 12px; padding-right: 12px; }
-  .file-actions { grid-template-columns: 96px 32px 32px 24px 24px; gap: 4px; }
+}
+
+/* Below this width the fixed status and action slots cannot share one line
+   with the button labels, so the status word takes its own line. */
+@media (max-width: 440px) {
+  .file-actions {
+    grid-template-columns: 32px 84px 24px 24px;
+    gap: 4px;
+  }
+  .file-actions .file-status-text { grid-column: 1 / -1; grid-row: 1; justify-self: end; }
+  .file-actions .icon-slot,
+  .file-actions .cloud-download-btn { grid-column: 1; grid-row: 2; }
+  .file-actions .cloud-cancel-btn { grid-column: 1 / span 2; grid-row: 2; }
+  .file-actions .cloud-archive-btn,
+  .file-actions .cloud-delete-btn,
+  .file-actions .newer-download-btn,
+  .file-actions .conflict-resolve-btn { grid-column: 2; grid-row: 2; }
+  .file-actions .file-info-btn { grid-column: 3; grid-row: 2; }
+  .file-actions .file-preview-btn { grid-column: 4; grid-row: 2; }
 }
 
 /* The worded status beside the mark. The words differ, so colour is never the
@@ -623,16 +642,20 @@ input.input-error:focus {
    out of date (5.02:1 light). */
 .file-status-text.local-only { color: var(--color-text); }
 .file-status-text.outdated { color: var(--color-warning); }
+.file-status-text.server-newer { color: var(--color-primary); }
+.file-status-text.conflict { color: var(--color-error); }
 
 .backup-status {
   /* These size the text glyph fallback, not the SVG (which carries its own 16 px). */
   font-size: 0.8rem;
   font-weight: 600;
 }
-.backup-status.done       { color: var(--color-success); }
-.backup-status.outdated   { color: var(--color-warning); }
-.backup-status.error      { color: var(--color-error); }
-.backup-status.local-only { color: var(--color-muted); }
+.backup-status.done         { color: var(--color-success); }
+.backup-status.outdated     { color: var(--color-warning); }
+.backup-status.server-newer { color: var(--color-primary); }
+.backup-status.conflict     { color: var(--color-error); }
+.backup-status.error        { color: var(--color-error); }
+.backup-status.local-only   { color: var(--color-muted); }
 
 /* Cloud-only files: the icon and the size stay secondary; the name keeps
    full text colour — the row is still actionable. */
@@ -685,41 +708,52 @@ input.input-error:focus {
   border-color: var(--color-primary);
   background: rgba(79, 142, 247, 0.1);
 }
-
-.cloud-delete-btn {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  width: 32px;
-  height: 24px;
-  color: var(--color-error);
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-  margin-left: 4px;
-}
-.cloud-delete-btn:hover {
-  border-color: var(--color-error);
-  background: rgba(248, 113, 113, 0.1);
-}
-
+.newer-download-btn,
+.cloud-delete-btn,
 .cloud-archive-btn {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 32px;
+  height: 24px;
   background: transparent;
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  width: 32px;
-  height: 24px;
-  color: var(--color-warning);
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
+.newer-download-btn { color: var(--color-primary); }
+.newer-download-btn:hover {
+  border-color: var(--color-primary);
+  background: rgba(79, 142, 247, 0.1);
+}
+
+.conflict-resolve-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 5px;
+  background: transparent;
+  border: 1px solid var(--color-error);
+  border-radius: 4px;
+  color: var(--color-error);
+  font-size: 0.72rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.conflict-resolve-btn:hover { background: rgba(248, 113, 113, 0.1); }
+
+.cloud-delete-btn { color: var(--color-error); margin-left: 4px; }
+.cloud-delete-btn:hover {
+  border-color: var(--color-error);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.cloud-archive-btn { color: var(--color-warning); }
 .cloud-archive-btn:hover {
   border-color: var(--color-warning);
   background: rgba(245, 158, 11, 0.1);
@@ -729,6 +763,7 @@ input.input-error:focus {
    room for the icon, and the SVG shrinks to zero. */
 .icon-slot,
 .cloud-download-btn,
+.newer-download-btn,
 .cloud-delete-btn,
 .cloud-archive-btn { padding: 0; }
 .backup-status.uploading {
@@ -1060,6 +1095,14 @@ input.input-error:focus {
   border-left: 3px solid var(--color-warning);
   padding-left: 6px;
 }
+.file-item.newer-file {
+  border-left: 3px solid var(--color-primary);
+  padding-left: 6px;
+}
+.file-item.conflict-file {
+  border-left: 3px solid var(--color-error);
+  padding-left: 6px;
+}
 
 /* ---- Dev-mode notice ---- */
 .dev-note {
@@ -1343,6 +1386,13 @@ input.input-error:focus {
   min-height: 0;
 }
 
+.conflict-intro {
+  margin-bottom: 14px;
+  font-size: 0.9rem;
+  color: var(--color-text);
+}
+.conflict-card .modal-actions { flex-wrap: wrap; }
+
 .meta-list {
   display: grid;
   grid-template-columns: 110px 1fr;
@@ -1375,6 +1425,8 @@ input.input-error:focus {
   padding: 8px 16px;
   border-radius: 6px;
   cursor: pointer;
+  background: transparent;
+  color: var(--color-text);
   border: 1px solid var(--color-border);
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }

@@ -90,6 +90,15 @@ function folderCardStatus(folder, record, now, autoBackup, change) {
   if (state === 'running') return { text: 'Backing up', tone: 'busy' };
   if (state === 'queued') return { text: 'Waiting to back up', tone: 'busy' };
   const scanned = Boolean(change && change.ok);
+  if (scanned && change.conflicts > 0) {
+    return {
+      text: 'Conflict · ' + plural(change.conflicts, 'file') + ' changed here and on the server',
+      tone: 'warn',
+    };
+  }
+  if (scanned && change.serverNewer > 0) {
+    return { text: 'Newer on server · ' + plural(change.serverNewer, 'file'), tone: 'warn' };
+  }
   if (scanned && change.changed > 0) {
     // With automatic backup on, a run will start by itself.
     const tail = autoBackup === false ? ' to back up' : ' waiting to back up';
@@ -142,9 +151,12 @@ function trayTooltipText(snapshot, nameOf) {
   const scans = snapshot.changes && typeof snapshot.changes === 'object' ? snapshot.changes : {};
   const scanOf = (id) => scans[id];
   let outOfDate = 0;
+  let decisions = 0;
   for (const id of linked) {
     const scan = scanOf(id);
-    if (scan && scan.ok && scan.changed > 0) outOfDate += scan.changed;
+    if (!scan) continue;
+    if (scan.ok && scan.changed > 0) outOfDate += scan.changed;
+    decisions += (Number(scan.conflicts) || 0) + (Number(scan.serverNewer) || 0);
   }
   const outText = outOfDate + (outOfDate === 1 ? ' file' : ' files') + ' to back up';
   if (snapshot.started === true && snapshot.enabled === false) {
@@ -184,6 +196,9 @@ function trayTooltipText(snapshot, nameOf) {
     return 'Watching ' + (name || 'a folder') + ' failed · retrying';
   }
   if (outOfDate > 0) return outText;
+  if (decisions > 0) {
+    return decisions + (decisions === 1 ? ' file needs a decision' : ' files need a decision');
+  }
   if (linked.length > 0
     && linked.every((id) => states[id] && states[id].state === 'done' && !unclean[id]
       && scanOf(id) && scanOf(id).ok && scanOf(id).changed === 0)) {

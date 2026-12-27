@@ -164,13 +164,12 @@ module.exports = {
     await t.waitRowClass('stall-set', 'is-dir');
     await t.clickRowButton('stall-set', '.file-name');
     await t.wait(buttonReads('Download 3 files'), 20000);
-    await t.autoConfirm();
     t.writeScenario([{
       match: { route: 'get-file-content', path: second.path },
       count: 1,
       action: { type: 'stall', bytes: 65536, ms: 25000 },
     }]);
-    await t.click('#download-all-btn');
+    await t.downloadFromView();
     await t.waitFor(() => t.scenarioHit(), 'the stalled second file');
     await t.wait(barHas('Downloading 2 of 3'));
     expectLocal(t, first);
@@ -202,7 +201,7 @@ module.exports = {
     // A new run gets the rest.
     t.clearScenario();
     await t.wait(buttonReads('Download 2 files'), 20000);
-    await t.click('#download-all-btn');
+    await t.downloadFromView();
     await t.wait(barHas('Downloaded 2 files.'), 30000);
     for (const f of SET) {
       expectLocal(t, f);

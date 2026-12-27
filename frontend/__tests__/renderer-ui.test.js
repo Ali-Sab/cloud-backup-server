@@ -199,6 +199,7 @@ function load(state = {}, storage = {}, options = {}) {
   env.downloadListeners = [];
   bridge.onDownloadProgress = jest.fn((cb) => { env.downloadListeners.push(cb); return () => {}; });
   bridge.downloadAll = jest.fn(async () => ok({ started: false, reason: 'nothing' }));
+  bridge.downloadList = jest.fn(async () => ok({ files: [] }));
   bridge.cancelDownload = jest.fn(async () => ok());
   bridge.cancelRestore = jest.fn(async () => ok({ cancelled: true }));
   bridge.getDownload = jest.fn(async () => ok(null));
@@ -7048,6 +7049,28 @@ describe('download a whole folder', () => {
   const bar = () => $('#download-bar');
   const barText = () => (shown(bar()) ? text(bar()) : '');
   const barButton = (label) => (shown(bar()) ? button(bar(), label) : undefined);
+  const dialog = () => $('#download-modal');
+  const inDialog = (selector) => $('#download-modal ' + selector);
+  const confirmBtn = () => inDialog('.download-confirm-btn');
+  const cancelBtn = () => inDialog('.modal-close');
+  const search = () => inDialog('#download-search');
+  const title = () => text(inDialog('#download-modal-title'));
+  const summary = () => text(inDialog('.download-summary'));
+  const rows = () => [...document.querySelectorAll('#download-modal .download-list li')];
+  const names = (list = rows()) => list.map((li) => li.querySelector('.download-name').textContent);
+  const visibleNames = () => names(rows().filter(shown));
+  const asListed = (files, prefix) => files
+    .filter((f) => prefix === '' || f.path.startsWith(prefix + '/'))
+    .map((f) => ({ path: f.path, size: f.current.size }));
+  /** The main process answers the list from the same fixture as the statuses. */
+  const listFrom = (env, files) => env.bridge.downloadList
+    .mockImplementation(async (_folderId, prefix) => ok({ files: asListed(files, prefix) }));
+
+  /** Clicks the header button, then Download in the list dialog. */
+  async function startFromButton() {
+    await click(dlButton());
+    await click(confirmBtn());
+  }
 
   async function emit(env, state) {
     for (const cb of env.downloadListeners) cb(state);
@@ -7057,6 +7080,7 @@ describe('download a whole folder', () => {
   async function browse(cloudOnly = CLOUD, extra = {}, setup = () => {}) {
     const env = await signedInHome([folder(1, 'Docs'), folder(2, 'Other')], { 1: ROOT, 2: '/home/u/Other' });
     env.bridge.localStatus.mockResolvedValue(statusesResponse([], cloudOnly, extra));
+    listFrom(env, cloudOnly);
     setup(env);
     await openFiles(env, 1, ROOT);
     return env;
@@ -7071,7 +7095,7 @@ describe('download a whole folder', () => {
   /** Clicks the header button and starts a job that the bridge accepts. */
   async function startJob(env, state = job()) {
     env.bridge.downloadAll.mockResolvedValue(ok({ started: true, state }));
-    await click(dlButton());
+    await startFromButton();
   }
 
   describe('the header button', () => {
@@ -7135,11 +7159,16 @@ describe('download a whole folder', () => {
     ])('at %s, asks with the count, size and place', async (_label, dirs, prefix, n, size, place) => {
       const env = await browse();
       for (const d of dirs) await openDir(d);
-      await startJob(env, job({ prefix, total: n }));
-      expect(window.confirm.mock.calls).toEqual([[
-        `Download ${n} files (${size}) to this PC? They go into ${place}. Files already on this PC are not changed.`,
-      ]]);
+      env.bridge.downloadAll.mockResolvedValue(ok({ started: true, state: job({ prefix, total: n }) }));
+      await click(dlButton());
+      expect(title()).toBe(`Download ${n} files?`);
+      expect(summary()).toBe(`${size} into ${place}. Files already on this PC are not changed.`);
+      expect(text(confirmBtn())).toBe(`Download ${n} files`);
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+      await click(confirmBtn());
       expect(env.bridge.downloadAll.mock.calls).toEqual([[1, prefix]]);
+      expect(dialog()).toBeNull();
+      expect(window.confirm).not.toHaveBeenCalled();
     });
 
     test('a nested view sends its whole path', async () => {
@@ -7150,11 +7179,18 @@ describe('download a whole folder', () => {
       expect(env.bridge.downloadAll.mock.calls).toEqual([[1, '2026-03-1/Live']]);
     });
 
-    test('a refused confirm starts nothing', async () => {
+    test.each([
+      ['Cancel', () => click(cancelBtn())],
+      ['Escape', async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await settle();
+      }],
+    ])('%s in the dialog starts nothing and leaves no dialog', async (_label, refuse) => {
       const env = await browse();
-      window.confirm.mockReturnValue(false);
       await click(dlButton());
-      expect(window.confirm).toHaveBeenCalledTimes(1);
+      expect(dialog()).toBeTruthy();
+      await refuse();
+      expect(dialog()).toBeNull();
       expect(env.bridge.downloadAll).not.toHaveBeenCalled();
       expect(shown(bar())).toBe(false);
       expect(dlButton().disabled).toBe(false);
@@ -7166,7 +7202,7 @@ describe('download a whole folder', () => {
     test('too little space shows in the bar with both sizes, until Dismiss', async () => {
       const env = await browse();
       env.bridge.downloadAll.mockResolvedValue(ok(SHORT));
-      await click(dlButton());
+      await startFromButton();
       expect(barText()).toContain(SHORT_TEXT);
       expect(barButton('Cancel')).toBeUndefined();
       expect(toasts(env)).toEqual([]);
@@ -7180,7 +7216,7 @@ describe('download a whole folder', () => {
     test('the space message belongs to its folder only', async () => {
       const env = await browse();
       env.bridge.downloadAll.mockResolvedValue(ok(SHORT));
-      await click(dlButton());
+      await startFromButton();
       await openFiles(env, 2, '/home/u/Other');
       expect(barText()).not.toContain('Not enough space');
     });
@@ -7188,7 +7224,7 @@ describe('download a whole folder', () => {
     test('a refused start says why', async () => {
       const env = await browse();
       env.bridge.downloadAll.mockResolvedValue(fail('root_unavailable'));
-      await click(dlButton());
+      await startFromButton();
       expect(toasts(env)).toContain('Folder is not available.');
       expect(shown(bar())).toBe(false);
       expect(dlButton().disabled).toBe(false);
@@ -7420,7 +7456,7 @@ describe('download a whole folder', () => {
       const env = await browse();
       const answer = deferred();
       env.bridge.downloadAll.mockReturnValue(answer.promise);
-      await click(dlButton());
+      await startFromButton();
       return { env, answer };
     }
 
@@ -7465,7 +7501,7 @@ describe('download a whole folder', () => {
       await emit(env, job({ state: 'cancelled', done: 1 }));
       expect(barText()).toContain('Cancelled.');
       env.bridge.downloadAll.mockReturnValue(deferred().promise);
-      await click(dlButton());
+      await startFromButton();
       expect(barText()).toContain('Getting ready…');
       expect(barText()).not.toContain('Cancelled.');
     });
@@ -7521,12 +7557,347 @@ describe('download a whole folder', () => {
     ])('for %s uses one kind of slash', async (_label, root, place) => {
       const env = await signedInHome([folder(1, 'Docs')], { 1: root });
       env.bridge.localStatus.mockResolvedValue(statusesResponse([], CLOUD));
+      listFrom(env, CLOUD);
       await openFiles(env, 1, root);
       await openDir('2026-03-1');
       await openDir('Live');
-      window.confirm.mockReturnValue(false);
       await click(dlButton());
-      expect(window.confirm.mock.calls[0][0]).toContain(' into ' + place + '. Files already');
+      expect(summary()).toContain(' into ' + place + '. Files already');
+    });
+  });
+
+  describe('the list dialog', () => {
+    const LOADING = 'Reading the list of files… A running backup of this folder finishes first.';
+    const MIXED = [
+      cloudFile('trip/Zebra.JPG', 1024), cloudFile('trip/apple.txt', 2048),
+      cloudFile('trip/sub/Needle.txt', 5), cloudFile('other.bin', 7),
+    ];
+
+    /** Opens the dialog in the folder `trip`. */
+    async function inTrip() {
+      const env = await browse(MIXED);
+      await openDir('trip');
+      await click(dlButton());
+      return env;
+    }
+
+    /** Clicks the header button; the list answer is held. */
+    async function loading(cloudOnly = CLOUD) {
+      const env = await browse(cloudOnly);
+      const answer = deferred();
+      env.bridge.downloadList.mockReturnValue(answer.promise);
+      await click(dlButton());
+      return { env, answer };
+    }
+
+    async function type(value) {
+      search().value = value;
+      search().dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+    }
+
+    async function escape(target) {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await settle();
+    }
+
+    test('is a labelled dialog with the search box focused', async () => {
+      await inTrip();
+      await new Promise((r) => setTimeout(r, 100));
+      const box = inDialog('[role="dialog"]');
+      expect(box.getAttribute('aria-modal')).toBe('true');
+      expect(box.getAttribute('aria-labelledby')).toBe('download-modal-title');
+      expect(box.classList.contains('download-card')).toBe(true);
+      expect(dialog().classList.contains('modal-visible')).toBe(true);
+      expect(search().type).toBe('search');
+      expect(search().getAttribute('placeholder')).toBe('Search files…');
+      expect(search().getAttribute('aria-label')).toBe('Search the files to download');
+      expect(document.activeElement).toBe(search());
+      expect(text(cancelBtn())).toBe('Cancel');
+    });
+
+    test('lists every file relative to the view, with its size, in the given order', async () => {
+      const env = await inTrip();
+      expect(env.bridge.downloadList.mock.calls).toEqual([[1, 'trip']]);
+      expect(names()).toEqual(['Zebra.JPG', 'apple.txt', 'sub/Needle.txt']);
+      expect(rows().map((li) => text(li.querySelector('.download-size')))).toEqual(['1.0 KB', '2.0 KB', '5 B']);
+      expect(title()).toBe('Download 3 files?');
+      expect(summary()).toBe('3.0 KB into ' + ROOT + '/trip. Files already on this PC are not changed.');
+      expect(visibleNames()).toHaveLength(3);
+      expect(shown(inDialog('.download-shown'))).toBe(false);
+      expect(shown(inDialog('.file-search-empty'))).toBe(false);
+      expect(confirmBtn().disabled).toBe(false);
+    });
+
+    test('at the top the names are whole paths', async () => {
+      await browse(MIXED);
+      await click(dlButton());
+      expect(names()).toEqual(['trip/Zebra.JPG', 'trip/apple.txt', 'trip/sub/Needle.txt', 'other.bin']);
+    });
+
+    test('shows the answer of the main process, not the count the view had', async () => {
+      const env = await browse();
+      expect(text(dlButton())).toBe('Download 3 files');
+      env.bridge.downloadList.mockResolvedValue(ok({ files: [{ path: 'late.txt', size: 9 }] }));
+      await click(dlButton());
+      expect(env.bridge.downloadList.mock.calls).toEqual([[1, '']]);
+      expect(names()).toEqual(['late.txt']);
+      expect(title()).toBe('Download 1 file?');
+      expect(summary()).toBe('9 B into ' + ROOT + '. Files already on this PC are not changed.');
+      expect(text(confirmBtn())).toBe('Download 1 file');
+    });
+
+    test('while the list is read, Download is disabled and starts nothing', async () => {
+      const { env, answer } = await loading();
+      expect(title()).toBe('Download files');
+      expect(summary()).toBe(LOADING);
+      expect(text(confirmBtn())).toBe('Download');
+      expect(confirmBtn().disabled).toBe(true);
+      expect(rows()).toHaveLength(0);
+      await click(confirmBtn());
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+      expect(dialog()).toBeTruthy();
+      answer.resolve(ok({ files: asListed(CLOUD, '') }));
+      await settle();
+      expect(confirmBtn().disabled).toBe(false);
+      expect(rows()).toHaveLength(3);
+    });
+
+    test.each([
+      ['the list', ok({ files: asListed(CLOUD, '') })],
+      ['an empty list', ok({ files: [] })],
+      ['a failure', fail('root_unavailable')],
+    ])('Cancel while loading, then %s, changes nothing', async (_label, response) => {
+      const { env, answer } = await loading();
+      await click(cancelBtn());
+      expect(dialog()).toBeNull();
+      answer.resolve(response);
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+      expect(toasts(env)).toEqual([]);
+      expect(shown(bar())).toBe(false);
+      expect(dlButton().disabled).toBe(false);
+    });
+
+    test('text typed while the list loads filters the rows when they arrive', async () => {
+      const { answer } = await loading(MIXED);
+      await type('needle');
+      answer.resolve(ok({ files: asListed(MIXED, '') }));
+      await settle();
+      expect(visibleNames()).toEqual(['trip/sub/Needle.txt']);
+      expect(text(inDialog('.download-shown'))).toBe('Showing 1 of 4 files. Download gets all 4 files.');
+    });
+
+    test('search ignores case, says how many are shown, and Download still gets all', async () => {
+      const env = await inTrip();
+      env.bridge.downloadAll.mockResolvedValue(ok({ started: true, state: job({ prefix: 'trip' }) }));
+      await type('NEEDLE');
+      expect(visibleNames()).toEqual(['sub/Needle.txt']);
+      expect(rows()).toHaveLength(3);
+      const count = inDialog('.download-shown');
+      expect(shown(count)).toBe(true);
+      expect(count.getAttribute('aria-live')).toBe('polite');
+      expect(text(count)).toBe('Showing 1 of 3 files. Download gets all 3 files.');
+      expect(shown(inDialog('.file-search-empty'))).toBe(false);
+      expect(title()).toBe('Download 3 files?');
+      expect(text(confirmBtn())).toBe('Download 3 files');
+      await type('zebra.j');
+      expect(visibleNames()).toEqual(['Zebra.JPG']);
+      await click(confirmBtn());
+      expect(env.bridge.downloadAll.mock.calls).toEqual([[1, 'trip']]);
+      expect(dialog()).toBeNull();
+    });
+
+    test('a search with no match says so, and clearing it shows every row again', async () => {
+      await inTrip();
+      await type('zzz');
+      expect(visibleNames()).toEqual([]);
+      expect(shown(inDialog('.file-search-empty'))).toBe(true);
+      expect(text(inDialog('.file-search-empty'))).toBe('No files match your search.');
+      expect(text(inDialog('.download-shown'))).toBe('Showing 0 of 3 files. Download gets all 3 files.');
+      await type('');
+      expect(visibleNames()).toHaveLength(3);
+      expect(shown(inDialog('.file-search-empty'))).toBe(false);
+      expect(shown(inDialog('.download-shown'))).toBe(false);
+    });
+
+    test('search looks at the name in the view, not at the path above it', async () => {
+      await inTrip();
+      await type('trip');
+      expect(visibleNames()).toEqual([]);
+      await type('sub/');
+      expect(visibleNames()).toEqual(['sub/Needle.txt']);
+    });
+
+    const clearBtn = () => inDialog('#download-search-clear');
+    /** A real click moves the focus to the button first. */
+    async function clear() {
+      clearBtn().focus();
+      await click(clearBtn());
+    }
+
+    test('the clear button shows only while the search has text', async () => {
+      await inTrip();
+      expect(clearBtn().getAttribute('aria-label')).toBe('Clear search');
+      expect(clearBtn().getAttribute('type')).toBe('button');
+      expect(shown(clearBtn())).toBe(false);
+      await type('a');
+      expect(shown(clearBtn())).toBe(true);
+      await type('');
+      expect(shown(clearBtn())).toBe(false);
+    });
+
+    test.each(['needle', 'zzz'])('the clear button empties the search "%s" and shows every row', async (query) => {
+      const env = await inTrip();
+      await type(query);
+      await clear();
+      expect(dialog()).toBeTruthy();
+      expect(search().value).toBe('');
+      expect(visibleNames()).toEqual(['Zebra.JPG', 'apple.txt', 'sub/Needle.txt']);
+      expect(shown(inDialog('.download-shown'))).toBe(false);
+      expect(shown(inDialog('.file-search-empty'))).toBe(false);
+      expect(shown(clearBtn())).toBe(false);
+      expect(document.activeElement).toBe(search());
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('text cleared while the list loads leaves every row when they arrive', async () => {
+      const { answer } = await loading(MIXED);
+      await type('needle');
+      await clear();
+      expect(search().value).toBe('');
+      expect(shown(clearBtn())).toBe(false);
+      answer.resolve(ok({ files: asListed(MIXED, '') }));
+      await settle();
+      expect(visibleNames()).toHaveLength(4);
+      expect(shown(inDialog('.download-shown'))).toBe(false);
+    });
+
+    test('an expired sign-in closes the dialog, and a late answer does nothing', async () => {
+      const { env, answer } = await loading();
+      expect(dialog()).toBeTruthy();
+      env.app.signedIn = false;
+      env.authExpired();
+      await settle();
+      expectSignInCard();
+      expect(dialog()).toBeNull();
+      answer.resolve(ok({ files: asListed(CLOUD, '') }));
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('Escape with search text keeps the dialog; Escape with an empty box closes it', async () => {
+      await inTrip();
+      await type('apple');
+      await escape(search());
+      expect(dialog()).toBeTruthy();
+      await type('');
+      await escape(search());
+      expect(dialog()).toBeNull();
+    });
+
+    test.each([
+      ['a refusal', (env) => env.bridge.downloadList.mockResolvedValue(fail('root_unavailable')),
+        'Folder is not available.'],
+      ['a lost call', (env) => env.bridge.downloadList.mockRejectedValue(new Error('ipc')), ''],
+    ])('%s closes the dialog and shows an error toast', async (_label, change, words) => {
+      const env = await browse();
+      change(env);
+      await click(dlButton());
+      expect(env.bridge.downloadList).toHaveBeenCalledTimes(1);
+      expect(dialog()).toBeNull();
+      expect(env.toast).toHaveBeenCalledTimes(1);
+      expect(env.toast.mock.calls[0][1]).toBe('error');
+      if (words) expect(env.toast.mock.calls[0][0]).toBe(words);
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('signed_out checks the session and shows no toast', async () => {
+      const env = await browse();
+      env.bridge.downloadList.mockResolvedValue(fail('signed_out'));
+      const session = jest.spyOn(window.Auth, 'checkSession').mockImplementation(() => {});
+      await click(dlButton());
+      expect(session).toHaveBeenCalledTimes(1);
+      expect(toasts(env)).toEqual([]);
+      expect(dialog()).toBeNull();
+    });
+
+    test('an empty list closes the dialog, says so and reads the statuses again', async () => {
+      const env = await browse();
+      env.bridge.downloadList.mockResolvedValue(ok({ files: [] }));
+      const reads = env.bridge.localStatus.mock.calls.length;
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], []));
+      await click(dlButton());
+      expect(dialog()).toBeNull();
+      expect(env.toast.mock.calls).toEqual([['No files to download.', 'info']]);
+      expect(env.bridge.localStatus.mock.calls.length).toBe(reads + 1);
+      expect(shown(dlButton())).toBe(false);
+    });
+
+    test.each([
+      ['opening another folder', (env) => openFiles(env, 2, '/home/u/Other')],
+      ['closing the folder view', async () => { window.Files.hide(); await settle(); }],
+    ])('%s closes the dialog, and a late answer does nothing', async (_label, leave) => {
+      const { env, answer } = await loading();
+      expect(dialog()).toBeTruthy();
+      await leave(env);
+      expect(dialog()).toBeNull();
+      answer.resolve(ok({ files: asListed(CLOUD, '') }));
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(toasts(env)).toEqual([]);
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('a second click replaces the dialog, and the first answer is dropped', async () => {
+      const env = await browse();
+      const first = deferred();
+      const second = deferred();
+      env.bridge.downloadList.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      await click(dlButton());
+      await click(dlButton());
+      expect(document.querySelectorAll('#download-modal')).toHaveLength(1);
+      second.resolve(ok({ files: [{ path: 'second.txt', size: 1 }] }));
+      await settle();
+      first.resolve(ok({ files: [{ path: 'first.txt', size: 1 }] }));
+      await settle();
+      expect(names()).toEqual(['second.txt']);
+    });
+
+    test('a job that starts while the dialog is open stops a second start', async () => {
+      const env = await browse();
+      await click(dlButton());
+      expect(confirmBtn().disabled).toBe(false);
+      await emit(env, job());
+      await click(confirmBtn());
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+    });
+
+    test('b and / do nothing behind the dialog, and b works again after it', async () => {
+      const env = await browse();
+      const press = async (key) => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        await settle();
+      };
+      await click(dlButton());
+      expect(dialog()).toBeTruthy();
+      await press('b');
+      expect(env.bridge.backupFolder).not.toHaveBeenCalled();
+      await press('/');
+      expect(document.activeElement).not.toBe($('#file-search-input'));
+      await click(cancelBtn());
+      await press('b');
+      expect(env.bridge.backupFolder).toHaveBeenCalledTimes(1);
+    });
+
+    test('a server file name is shown as text, never as markup', async () => {
+      await browse([cloudFile(XSS)]);
+      await click(dlButton());
+      expect(names()).toEqual([XSS]);
+      expect(dialog().querySelector('img')).toBeNull();
     });
   });
 

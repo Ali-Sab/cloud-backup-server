@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeMedia: invoke('media:close', 1),
   getSchedulerState: invoke('scheduler:state', 0),
   downloadAll: invoke('download:start', 2),
+  downloadList: invoke('download:list', 2),
   cancelDownload: invoke('download:cancel', 0),
   getDownload: invoke('download:state', 0),
   getChanges: invoke('changes:get', 0),

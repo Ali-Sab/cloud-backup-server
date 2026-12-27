@@ -152,6 +152,141 @@ describe('what is downloaded', () => {
   });
 });
 
+describe('the list of the files of a view', () => {
+  const sized = () => [item('z', 3), item('d/b', 5), item('d/e/a', 0), item('dx/a', 7)];
+
+  test('with an empty prefix, every cloud-only file in the given order, and nothing else happens', async () => {
+    const t = setup(sized());
+    await expect(t.downloader.list(ID, '')).resolves.toStrictEqual({
+      files: [
+        { path: 'z', size: 3 }, { path: 'd/b', size: 5 }, { path: 'd/e/a', size: 0 }, { path: 'dx/a', size: 7 },
+      ],
+    });
+    const { exclusions } = t;
+    expect(t.engine.getExclusions).toHaveBeenCalledTimes(1);
+    expect(t.engine.localStatus.mock.calls).toEqual([[ID, { exclusions }]]);
+    await delay(10);
+    expect(t.engine.downloadMissing).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(t.statfs).not.toHaveBeenCalled();
+    expect(t.downloader.state()).toBeNull();
+    expect(listTree(t.root)).toEqual([]);
+  });
+
+  test.each([
+    ['d', [{ path: 'd/b', size: 5 }, { path: 'd/e/a', size: 0 }]],
+    ['d/e', [{ path: 'd/e/a', size: 0 }]],
+  ])('the prefix %s takes only the files below that folder', async (prefix, files) => {
+    const t = setup(sized());
+    await expect(t.downloader.list(ID, prefix)).resolves.toStrictEqual({ files });
+  });
+
+  test('the folder id may be a string of digits, as for a start', async () => {
+    const t = setup(items('a'));
+    await expect(t.downloader.list(String(ID), '')).resolves.toStrictEqual({ files: [{ path: 'a', size: 10 }] });
+    expect(t.engine.localStatus.mock.calls[0][0]).toBe(ID);
+  });
+
+  test.each(['', 'd', 'd/e'])('for the prefix "%s" the listed paths are the downloaded paths', async (prefix) => {
+    const t = setup(sized());
+    const { files } = await t.downloader.list(ID, prefix);
+    await run(t, prefix);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.map((f) => f.path)).toEqual(t.paths());
+  });
+
+  test('the list is read again each time', async () => {
+    const t = setup(items('a'));
+    await expect(t.downloader.list(ID, '')).resolves.toStrictEqual({ files: [{ path: 'a', size: 10 }] });
+    t.engine.localStatus.mockResolvedValue({ rootOk: true, cloudOnly: items('a', 'b') });
+    await expect(t.downloader.list(ID, '')).resolves.toStrictEqual({
+      files: [{ path: 'a', size: 10 }, { path: 'b', size: 10 }],
+    });
+  });
+
+  test.each([
+    ['no cloud-only file', [], ''],
+    ['no file below the prefix', items('d', 'dx/a'), 'd'],
+  ])('with %s, the list is empty', async (_label, cloud, prefix) => {
+    const t = setup(cloud);
+    await expect(t.downloader.list(ID, prefix)).resolves.toStrictEqual({ files: [] });
+  });
+
+  test('an unavailable root is refused', async () => {
+    const t = setup(items('a'), { rootOk: false });
+    await expect(t.downloader.list(ID, '')).rejects.toMatchObject({ name: 'AppError', code: 'root_unavailable' });
+  });
+
+  test('a failed status read rejects with that error', async () => {
+    const t = setup(items('a'));
+    t.engine.localStatus.mockRejectedValueOnce(engineError('signed_out'));
+    await expect(t.downloader.list(ID, '')).rejects.toMatchObject({ code: 'signed_out' });
+  });
+
+  test.each([-1, 1.5, NaN, '10', null, undefined, 2 ** 53])('a size of %j refuses the list', async (size) => {
+    const t = setup([item('a'), { ...item('b'), current: { ...item('b').current, size } }]);
+    await expect(t.downloader.list(ID, '')).rejects.toMatchObject({ name: 'AppError', code: 'server_unavailable' });
+  });
+
+  test.each(['../x', 'a/..', '/a', 'a/', null, undefined, 7])('the prefix %j is refused before any read', async (prefix) => {
+    const t = setup(items('a/x'));
+    await expect(t.downloader.list(ID, prefix)).rejects.toMatchObject({ name: 'AppError', code: 'invalid_argument' });
+    expect(t.engine.getExclusions).not.toHaveBeenCalled();
+    expect(t.engine.localStatus).not.toHaveBeenCalled();
+  });
+
+  test.each([0, -7, 1.5, '7x', '', null, undefined])('the folder id %j is refused before any read', async (id) => {
+    const t = setup(items('a'));
+    await expect(t.downloader.list(id, '')).rejects.toMatchObject({ name: 'AppError', code: 'invalid_argument' });
+    expect(t.engine.getExclusions).not.toHaveBeenCalled();
+    expect(t.engine.localStatus).not.toHaveBeenCalled();
+  });
+
+  test('a list while a job runs resolves and does not change the job', async () => {
+    const t = setup(items('a', 'b'));
+    const calls = held(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 1);
+    const before = copy(t.downloader.state());
+    const sent = t.send.mock.calls.length;
+    await expect(t.downloader.list(ID, '')).resolves.toStrictEqual({
+      files: [{ path: 'a', size: 10 }, { path: 'b', size: 10 }],
+    });
+    expect(t.downloader.state()).toEqual(before);
+    expect(t.send.mock.calls.length).toBe(sent);
+    expect(t.engine.downloadMissing.mock.calls[0][3].signal.aborted).toBe(false);
+    // The job still holds its place, and runs to its end.
+    await expect(t.downloader.start(ID, '')).rejects.toMatchObject({ code: 'download_running' });
+    calls.ok(0);
+    await waitFor(() => calls.length === 2);
+    calls.ok(1);
+    await finished(t.downloader);
+    expect(t.downloader.state()).toMatchObject({ state: 'done', done: 2 });
+  });
+
+  test('a list that still reads does not block a start', async () => {
+    const t = setup(items('a'));
+    const status = deferred();
+    t.engine.localStatus.mockReturnValueOnce(status.promise);
+    const listed = t.downloader.list(ID, '');
+    listed.catch(() => {});
+    await run(t);
+    status.resolve({ rootOk: true, cloudOnly: items('a') });
+    await expect(listed).resolves.toStrictEqual({ files: [{ path: 'a', size: 10 }] });
+  });
+
+  test('with the real engine, an excluded file is not listed and no content is fetched', async () => {
+    const h = makeHarness();
+    h.server.addVersion('keep.txt', 'keep');
+    h.server.addVersion('skip.log', 'skip');
+    h.server.setExclusions(ID, ['*.log']);
+    const downloader = createDownloader({ engine: h.engine, getConfig: () => h.config, send: () => {} });
+    await expect(downloader.list(ID, '')).resolves.toStrictEqual({ files: [{ path: 'keep.txt', size: 4 }] });
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(listTree(h.root)).toEqual([]);
+  });
+});
+
 describe('free space', () => {
   const cloud = [item('d/a', 3 * MiB), item('d/b', 2 * MiB), item('other', 500 * MiB)];
   const free = (bytes) => jest.fn(async () => ({ bavail: bytes / 4096, bsize: 4096 }));

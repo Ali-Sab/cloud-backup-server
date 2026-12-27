@@ -972,6 +972,26 @@ describe('the change scan channels', () => {
       return { deps, downloader, handlers };
     };
 
+    test('downloadList returns what downloader.list gives, and starts no scan and no download', async () => {
+      const { deps, downloader, handlers } = withDownloader(async () => ({ started: true }));
+      const answer = { files: [{ path: 'd/a', size: 3 }] };
+      downloader.list = jest.fn(async () => answer);
+      expect(CHANNELS.downloadList).toBe('download:list');
+      await expect(handlers[CHANNELS.downloadList](7, 'd')).resolves.toBe(answer);
+      expect(downloader.list.mock.calls).toEqual([[7, 'd']]);
+      expect(downloader.start).not.toHaveBeenCalled();
+      expect(deps.changeScan.refresh).not.toHaveBeenCalled();
+      expect(deps.changeScan.refreshAll).not.toHaveBeenCalled();
+    });
+
+    test('downloadList passes on the error of downloader.list and starts no scan', async () => {
+      const { deps, downloader, handlers } = withDownloader(async () => ({ started: true }));
+      downloader.list = jest.fn(async () => { throw new EngineError('not_linked'); });
+      expect(CHANNELS.downloadList).toBe('download:list');
+      await expect(handlers[CHANNELS.downloadList](7, '')).rejects.toMatchObject({ code: 'not_linked' });
+      expect(deps.changeScan.refresh).not.toHaveBeenCalled();
+    });
+
     test('CS7: downloadAll refreshes the scan of that folder after it succeeds', async () => {
       const { deps, handlers } = withDownloader(async () => ({ started: true }));
       await handlers[CHANNELS.downloadAll](7, '');

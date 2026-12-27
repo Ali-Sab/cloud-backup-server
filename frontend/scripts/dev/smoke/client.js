@@ -72,6 +72,21 @@ class SmokeClient {
     await this.eval('window.confirm = () => true; true');
   }
 
+  /** The download list is ready when the Download button of its dialog is enabled. */
+  async waitDownloadList(timeoutMs = 10000) {
+    await this.wait(`(() => {
+      const b = document.querySelector('#download-modal .download-confirm-btn');
+      return !!b && !b.disabled;
+    })()`, timeoutMs);
+  }
+
+  /** Clicks the header Download button, then Download in the list dialog. */
+  async downloadFromView() {
+    await this.click('#download-all-btn');
+    await this.waitDownloadList();
+    await this.click('#download-modal .download-confirm-btn');
+  }
+
   /** The list of debug targets, one per page and worker. */
   async pageTargets() {
     if (!this.debugBaseUrl) this.fail('no debug base url for page targets');
@@ -385,17 +400,18 @@ class SmokeClient {
 
   /** A real key event to the focused element through CDP's Input domain —
    *  the renderer's keydown listeners and the browser's default activation
-   *  both see it (verified on this harness, 2026-12-09). `key` is 'Enter'
-   *  or ' '. */
+   *  both see it (verified on this harness, 2026-12-09). `key` is 'Enter',
+   *  'Escape' or ' '. */
   async pressKey(key) {
     this.checkCancelled();
     const KEYS = {
       Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' },
+      Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 },
       ' ': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: ' ' },
     };
     const k = KEYS[key];
     if (!k) throw new Error('pressKey: unsupported key ' + JSON.stringify(key));
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 0, ...k });
+    await this.cdp.send('Input.dispatchKeyEvent', { type: k.text ? 'keyDown' : 'rawKeyDown', modifiers: 0, ...k });
     await this.cdp.send('Input.dispatchKeyEvent', {
       type: 'keyUp', modifiers: 0,
       key: k.key, code: k.code,

@@ -21,6 +21,8 @@ const PATH_CODES = new Set(['invalid_local_name', 'local_not_file', 'symlink_tar
   'unsupported_path', 'local_changed', 'file_in_use', 'file_not_found', 'version_not_found', 'excluded']);
 const FULL_CODES = new Set(['ENOSPC', 'EDQUOT']);
 
+/** @typedef {{path:string, size:number}} MissingFile */
+
 /** @typedef {{folderId:number, prefix:string, state:'running'|'done'|'cancelled'|'stopped'|'disk_full',
  *   reason:string|null, total:number, done:number, failed:number, bytesTotal:number, bytesDone:number,
  *   failures:{path:string, code:string}[]}} DownloadState */
@@ -89,12 +91,16 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     return end(own, state, 'done');
   }
 
-  async function prepare(own, id, prefix) {
-    const config = getConfig() || {};
-    const folder = config.folders && config.folders[String(id)];
-    // Taken before the first await: a later change of the link or the server stops the job.
-    const link = { serverUrl: config.serverUrl, root: folder && folder.localPath };
+  /** Returns the numeric folder id, or throws invalid_argument. */
+  function target(folderId, prefix) {
+    const id = toId(folderId);
+    if (id === null || (prefix !== '' && !isUploadablePath(prefix))) throw new AppError('invalid_argument');
+    return id;
+  }
 
+  /** The set that a download of this view fetches. `list` and `start` both read it here.
+   * @returns {Promise<{exclusions:object, files:MissingFile[]}>} */
+  async function missing(id, prefix) {
     // One fetch of the rules: localStatus and every download use the same list.
     const exclusions = await engine.getExclusions(id);
     const status = await engine.localStatus(id, { exclusions });
@@ -102,12 +108,28 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     const files = status.cloudOnly
       .filter((f) => prefix === '' || f.path.startsWith(prefix + '/'))
       .map((f) => ({ path: f.path, size: f.current.size }));
-    if (files.length === 0) return { started: false, reason: 'nothing' };
-
     // A bad size from the server would make the space check pass.
     if (!files.every((f) => Number.isSafeInteger(f.size) && f.size >= 0)) {
       throw new AppError('server_unavailable');
     }
+    return { exclusions, files };
+  }
+
+  /** @returns {Promise<{files:MissingFile[]}>} */
+  async function list(folderId, prefix) {
+    const id = target(folderId, prefix);
+    const { files } = await missing(id, prefix);
+    return { files };
+  }
+
+  async function prepare(own, id, prefix) {
+    const config = getConfig() || {};
+    const folder = config.folders && config.folders[String(id)];
+    // Taken before the first await: a later change of the link or the server stops the job.
+    const link = { serverUrl: config.serverUrl, root: folder && folder.localPath };
+
+    const { exclusions, files } = await missing(id, prefix);
+    if (files.length === 0) return { started: false, reason: 'nothing' };
 
     const bytesTotal = files.reduce((sum, f) => sum + f.size, 0);
     const need = bytesTotal + SPACE_MARGIN;
@@ -137,8 +159,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
 
   async function start(folderId, prefix) {
     if (job) throw new AppError('download_running');
-    const id = toId(folderId);
-    if (id === null || (prefix !== '' && !isUploadablePath(prefix))) throw new AppError('invalid_argument');
+    const id = target(folderId, prefix);
     const own = { folderId: id, cancelled: false, forgotten: false, abort: new AbortController() };
     job = own;
     try {
@@ -169,7 +190,7 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     last = null;
   }
 
-  return { start, cancel, cancelFolder, forget, state: () => copy(last) };
+  return { start, list, cancel, cancelFolder, forget, state: () => copy(last) };
 }
 
 module.exports = { createDownloader };

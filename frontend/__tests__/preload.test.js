@@ -37,6 +37,7 @@ const INVOKE = [
   ['closeMedia', 'media:close', 1],
   ['getSchedulerState', 'scheduler:state', 0],
   ['downloadAll', 'download:start', 2],
+  ['downloadList', 'download:list', 2],
   ['cancelDownload', 'download:cancel', 0],
   ['getDownload', 'download:state', 0],
   // The preload name differs from the CHANNELS key here (the fourth field).
@@ -75,12 +76,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 43 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 44 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(43);
+    expect(names).toHaveLength(44);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());

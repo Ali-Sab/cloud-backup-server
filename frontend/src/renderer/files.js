@@ -701,6 +701,7 @@ if (typeof module !== 'undefined') {
     _statusesLoaded = false;
     _folderUnavailable = false;
     _job = null;
+    closeDownloadModal();
 
     const el = document.getElementById('file-browser');
     el.classList.remove('hidden');
@@ -708,6 +709,7 @@ if (typeof module !== 'undefined') {
     setBackupButtonEnabled(true);
 
     _keyHandler = function (e) {
+      if (document.getElementById('download-modal')) return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'b' || e.key === 'B') {
         e.preventDefault();
@@ -756,6 +758,7 @@ if (typeof module !== 'undefined') {
     closePreviewModal();
     closeCompareModal();
     closeConflictModal();
+    closeDownloadModal();
   }
 
   // ---- Scaffold -----------------------------------------------------------
@@ -1063,17 +1066,181 @@ if (typeof module !== 'undefined') {
     return (base.endsWith(sep) ? base : base + sep) + prefix.split('/').join(sep);
   }
 
+  function closeDownloadModal() {
+    const modal = document.getElementById('download-modal');
+    if (modal) modal._close();
+  }
+
+  /** @returns {{overlay:HTMLElement, close:Function, fill:(files:{path:string,size:number}[])=>void}} */
+  function openDownloadModal(folderId, prefix) {
+    closeDownloadModal();
+    const modal = makeModal({
+      id: 'download-modal',
+      cardClass: 'download-card',
+      labelledBy: 'download-modal-title',
+    });
+    const overlay = modal.overlay;
+    const card = modal.card;
+    const close = modal.close;
+
+    const header = make('div', undefined, { class: 'modal-header' });
+    const title = make('h3', 'Download files', { class: 'modal-title', id: 'download-modal-title' });
+    header.appendChild(title);
+
+    const head = make('div', undefined, { class: 'download-head' });
+    const summary = make('p',
+      'Reading the list of files… A running backup of this folder finishes first.',
+      { class: 'download-summary' });
+    head.appendChild(summary);
+    const searchWrap = make('div', undefined, { class: 'file-search-wrap' });
+    const input = make('input', undefined, {
+      id: 'download-search', class: 'file-search-input', type: 'search',
+      placeholder: 'Search files…', autocomplete: 'off',
+    });
+    input.setAttribute('aria-label', 'Search the files to download');
+    // The first Escape clears the text, the next one closes.
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && input.value) e.stopPropagation();
+    });
+    const clearBtn = make('button', undefined, {
+      id: 'download-search-clear', class: 'file-search-clear hidden', type: 'button',
+    });
+    clearBtn.setAttribute('aria-label', 'Clear search');
+    setIconButton(clearBtn, 'x', 'md', '×');
+    input.addEventListener('input', function () {
+      clearBtn.classList.toggle('hidden', !input.value);
+    });
+    clearBtn.addEventListener('click', function () {
+      input.value = '';
+      input.focus();
+      // The listeners hide this button and filter the list again.
+      input.dispatchEvent(new Event('input'));
+    });
+    searchWrap.appendChild(input);
+    searchWrap.appendChild(clearBtn);
+    head.appendChild(searchWrap);
+    const shown = make('p', undefined, { class: 'download-shown hidden' });
+    shown.setAttribute('aria-live', 'polite');
+    head.appendChild(shown);
+
+    const body = make('div', undefined, { class: 'modal-body' });
+    const empty = make('p', 'No files match your search.', { class: 'file-search-empty hidden' });
+    const list = make('ul', undefined, { class: 'download-list' });
+    body.appendChild(empty);
+    body.appendChild(list);
+
+    const actions = make('div', undefined, { class: 'modal-actions' });
+    const confirmBtn = make('button', 'Download', {
+      class: 'modal-action-btn modal-action-download download-confirm-btn',
+    });
+    confirmBtn.disabled = true;
+    const cancelBtn = make('button', 'Cancel', { class: 'modal-action-btn modal-close' });
+    cancelBtn.addEventListener('click', close);
+    actions.appendChild(confirmBtn);
+    actions.appendChild(cancelBtn);
+
+    card.appendChild(header);
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(actions);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    requestAnimationFrame(function () {
+      overlay.classList.add('modal-visible');
+      input.focus();
+    });
+
+    function fill(files) {
+      const cut = prefix ? prefix.length + 1 : 0;
+      const total = files.length;
+      const bytes = files.reduce(function (sum, f) { return sum + f.size; }, 0);
+      title.textContent = 'Download ' + fileCount(total) + '?';
+      summary.textContent = formatSize(bytes) + ' into ' + placeText(currentPath, prefix)
+        + '. Files already on this PC are not changed.';
+
+      const fragment = document.createDocumentFragment();
+      const rows = files.map(function (f) {
+        const name = f.path.slice(cut);
+        const li = make('li');
+        li.appendChild(make('span', name, { class: 'download-name' }));
+        li.appendChild(make('span', formatSize(f.size), { class: 'download-size' }));
+        fragment.appendChild(li);
+        return { li: li, key: name.toLowerCase() };
+      });
+      list.appendChild(fragment);
+
+      function apply() {
+        const q = input.value.toLowerCase();
+        let n = 0;
+        for (const row of rows) {
+          const match = row.key.includes(q);
+          row.li.classList.toggle('hidden', !match);
+          if (match) n += 1;
+        }
+        empty.classList.toggle('hidden', n !== 0);
+        shown.classList.toggle('hidden', !q);
+        shown.textContent = q
+          ? 'Showing ' + n + ' of ' + fileCount(total) + '. Download gets all ' + fileCount(total) + '.'
+          : '';
+      }
+      input.addEventListener('input', apply);
+      // The user can type while the list loads.
+      apply();
+
+      confirmBtn.textContent = 'Download ' + fileCount(total);
+      confirmBtn.disabled = false;
+      confirmBtn.addEventListener('click', function () {
+        close();
+        startDownload(folderId, prefix);
+      });
+    }
+
+    return { overlay: overlay, close: close, fill: fill };
+  }
+
+  /** Calls main for a download. `settle(ok)` runs first; false means nobody waits for the answer.
+   *  A failure is reported here. Returns the answer, or null. */
+  async function callDownload(call, settle) {
+    let r;
+    try {
+      r = await call();
+    } catch {
+      r = null;
+    }
+    const ok = Boolean(r && r.ok);
+    if (!settle(ok)) return null;
+    if (ok) return r;
+    const code = (r && r.error && r.error.code) || 'internal_error';
+    if (code === 'signed_out') window.Auth.checkSession();
+    else window.UI.toast(actionErrorText(code), 'error');
+    return null;
+  }
+
   async function downloadAll() {
     const folderId = currentFolderId;
     if (!folderId || _jobStarting || jobRunning()) return;
     const prefix = viewPrefix();
-    const files = cloudOnlyBelow(prefix);
-    if (files.length === 0) return;
-    const bytes = files.reduce(function (sum, f) { return sum + ((f.current && f.current.size) || 0); }, 0);
-    const place = placeText(currentPath, prefix);
-    if (!window.confirm('Download ' + fileCount(files.length) + ' (' + formatSize(bytes) + ') to this PC? '
-      + (files.length === 1 ? 'It goes' : 'They go') + ' into ' + place
-      + '. Files already on this PC are not changed.')) return;
+    if (cloudOnlyBelow(prefix).length === 0) return;
+    const dialog = openDownloadModal(folderId, prefix);
+    const r = await callDownload(() => electronAPI.downloadList(folderId, prefix), function (ok) {
+      // Cancel, Escape or a folder change closed this dialog.
+      if (!dialog.overlay.isConnected) return false;
+      if (!ok) dialog.close();
+      return true;
+    });
+    if (!r) return;
+    const files = (r.data && r.data.files) || [];
+    if (files.length === 0) {
+      dialog.close();
+      window.UI.toast('No files to download.', 'info');
+      loadBackupStatuses();
+      return;
+    }
+    dialog.fill(files);
+  }
+
+  async function startDownload(folderId, prefix) {
+    if (currentFolderId !== folderId || _jobStarting || jobRunning()) return;
 
     _jobStarting = true;
     _startFolderId = folderId;
@@ -1084,22 +1251,13 @@ if (typeof module !== 'undefined') {
     updateDownloadButton();
     renderDownloadBar();
     const updates = _jobUpdates;
-    let r;
-    try {
-      r = await electronAPI.downloadAll(folderId, prefix);
-    } catch {
-      r = { ok: false, error: { code: 'internal_error' } };
-    }
-    _jobStarting = false;
-    updateDownloadButton();
-    renderDownloadBar();
-
-    if (!r || !r.ok) {
-      const code = (r && r.error && r.error.code) || 'internal_error';
-      if (code === 'signed_out') window.Auth.checkSession();
-      else window.UI.toast(actionErrorText(code), 'error');
-      return;
-    }
+    const r = await callDownload(() => electronAPI.downloadAll(folderId, prefix), function () {
+      _jobStarting = false;
+      updateDownloadButton();
+      renderDownloadBar();
+      return true;
+    });
+    if (!r) return;
     const data = r.data || {};
     if (data.started) {
       _jobDismissed = false;

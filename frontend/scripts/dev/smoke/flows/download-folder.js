@@ -87,20 +87,26 @@ module.exports = {
     // One day folder only.
     await t.clickRowButton('2026-03-15', '.file-name');
     await t.wait(buttonReads('Download 2 files'));
-    await t.eval(`(() => {
-      window.__confirms = [];
-      window.confirm = (message) => { window.__confirms.push(message); return true; };
-      return true;
-    })()`);
     await t.click('#download-all-btn');
-    await t.wait(barHas('Downloaded 2 files.'), 30000);
+    await t.waitDownloadList();
     const size = FIRST.reduce((sum, f) => sum + Buffer.byteLength(f.text), 0);
-    const confirms = await t.eval('window.__confirms');
-    const start = 'Download 2 files (' + size + ' B) to this PC? They go into ';
+    const dialog = await t.eval(`(() => {
+      const m = document.getElementById('download-modal');
+      return {
+        title: m.querySelector('#download-modal-title').textContent,
+        summary: m.querySelector('.download-summary').textContent,
+        names: Array.from(m.querySelectorAll('.download-name'), (el) => el.textContent).sort(),
+      };
+    })()`);
     const end = 'files2/2026-03-15. Files already on this PC are not changed.';
-    if (confirms.length !== 1 || !confirms[0].startsWith(start) || !confirms[0].endsWith(end)) {
-      t.fail('the download confirms are ' + js(confirms));
+    if (dialog.title !== 'Download 2 files?' || !dialog.summary.startsWith(size + ' B into ')
+      || !dialog.summary.endsWith(end)) {
+      t.fail('the download dialog reads ' + js(dialog));
     }
+    const listed = FIRST.map((f) => f.path.slice('2026-03-15/'.length)).sort();
+    if (js(dialog.names) !== js(listed)) t.fail('the dialog lists ' + js(dialog.names) + ', expected ' + js(listed));
+    await t.click('#download-modal .download-confirm-btn');
+    await t.wait(barHas('Downloaded 2 files.'), 30000);
     for (const f of FIRST) {
       expectLocal(t, f);
       await expectOneVersion(t, folderId, f);
@@ -130,7 +136,7 @@ module.exports = {
       count: 1,
       action: { type: 'delay', ms: 8000 },
     }]);
-    await t.click('#download-all-btn');
+    await t.downloadFromView();
     await t.waitFor(() => t.scenarioHit(), 'the held download');
     await t.wait(barHas('Downloading'));
     await t.wait(`!(${shown(BUTTON)}) || (${BUTTON}).disabled`);
@@ -152,8 +158,7 @@ module.exports = {
 
     // A new run gets the whole day, as the cancelled file was not kept.
     await t.wait(buttonReads('Download 2 files'), 20000);
-    await t.autoConfirm();
-    await t.click('#download-all-btn');
+    await t.downloadFromView();
     await t.wait(barHas('Downloaded 2 files.'), 30000);
     for (const f of SERVER_DAY_FILES) {
       expectLocal(t, f);

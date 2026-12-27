@@ -91,6 +91,8 @@
       signedIn = false;
       document.getElementById('header-user').classList.add('hidden');
       hidePanels();
+      // Also closes the dialogs of the folder view, which are outside the panels.
+      if (window.Files) window.Files.hide();
       renderCard(className, nodes);
     }
 

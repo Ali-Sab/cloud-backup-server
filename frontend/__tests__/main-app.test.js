@@ -1309,6 +1309,23 @@ describe('download of a whole folder', () => {
     expect(t.requests).toHaveLength(0);
   });
 
+  test('lists the files below the prefix and writes nothing', async () => {
+    const t = await cloud();
+    await expect(t.fake.invoke('downloadList', 7, 'd')).resolves.toStrictEqual({
+      ok: true, data: { files: [{ path: 'd/a', size: 10 }, { path: 'd/b', size: 11 }] },
+    });
+    await delay(10);
+    expect(t.requests).toHaveLength(0);
+    expect(listTree(t.root)).toEqual([]);
+    await expect(t.state()).resolves.toBeNull();
+  });
+
+  test('a list with a bad prefix is refused', async () => {
+    const t = await cloud();
+    await expect(t.fake.invoke('downloadList', 7, '../x'))
+      .resolves.toStrictEqual({ ok: false, error: { code: 'invalid_argument' } });
+  });
+
   test('cancel at once cuts the current file and starts no second one', async () => {
     const t = await cloud();
     await t.start();

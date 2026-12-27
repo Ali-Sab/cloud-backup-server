@@ -1393,6 +1393,19 @@ input.input-error:focus {
 }
 .conflict-card .modal-actions { flex-wrap: wrap; }
 
+/* The height is fixed, so the dialog does not move while a search shortens the list. */
+.modal-card.download-card { max-width: min(560px, calc(100vw - 32px)); height: min(560px, 80vh); }
+.download-head { display: flex; flex-direction: column; gap: 8px; padding: 12px 24px 0; flex: 0 0 auto; }
+.download-head .file-search-wrap { flex: 0 0 auto; }
+.download-summary, .download-shown { margin: 0; font-size: 0.86rem; overflow-wrap: anywhere; }
+.download-shown { color: var(--color-muted); }
+.download-card .modal-body { flex: 1 1 auto; padding: 8px 24px; }
+.download-list { list-style: none; margin: 0; padding: 0; }
+.download-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0;
+  border-bottom: 1px solid var(--color-border); font-size: 0.86rem; }
+.download-name { min-width: 0; overflow-wrap: anywhere; }
+.download-size { flex: 0 0 auto; color: var(--color-muted); }
+
 .meta-list {
   display: grid;
   grid-template-columns: 110px 1fr;
@@ -1628,6 +1641,9 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
 .file-search-input:focus {
   border-color: var(--color-primary);
 }
+
+/* The app has its own clear button. */
+.file-search-input::-webkit-search-cancel-button { -webkit-appearance: none; }
 
 .file-search-clear {
   position: absolute;

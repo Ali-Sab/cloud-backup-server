@@ -40,6 +40,7 @@ const CHANNELS = Object.freeze({
   setSettings: 'settings:set',
   getSchedulerState: 'scheduler:state',
   downloadAll: 'download:start',
+  downloadList: 'download:list',
   cancelDownload: 'download:cancel',
   getDownload: 'download:state',
   changesGet: 'changes:get',
@@ -401,6 +402,8 @@ function createHandlers({
         refreshChanges(changeScan, toId(folderId));
       }
     },
+
+    [CHANNELS.downloadList]: async (folderId, prefix) => downloader.list(folderId, prefix),
 
     [CHANNELS.cancelDownload]: async () => {
       downloader.cancel();

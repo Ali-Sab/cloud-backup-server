@@ -3071,6 +3071,105 @@ describe('localStatus three-way states', () => {
 });
 
 // ---------------------------------------------------------------------------
+// localStatus replaceable candidates for newer server files
+// ---------------------------------------------------------------------------
+
+describe('localStatus replaceable candidates', () => {
+  function candidateHarness() {
+    const h = makeHarness();
+    const local = {
+      'done.txt': 'done',
+      'outdated.txt': 'edited',
+      'conflict.txt': 'local-c',
+      'new.txt': 'local-new',
+      'base.txt': 'base',
+      'legacy-null.txt': 'legacy',
+      'legacy-absent.txt': 'legacy-abs',
+      'skip.txt': 'skip',
+      'skip.log': 'skip-log',
+    };
+    for (const [rel, content] of Object.entries(local)) {
+      write(h.root, rel, content);
+      setMtime(path.join(h.root, ...rel.split('/')), MTIME);
+    }
+    h.server.addVersion('done.txt', 'done', { mtime_ms: MTIME });
+    h.server.addVersion('outdated.txt', 'base', { mtime_ms: MTIME });
+    h.server.addVersion('conflict.txt', 'base', { mtime_ms: MTIME });
+    h.server.addVersion('conflict.txt', 'server-c', { mtime_ms: MTIME });
+    h.server.addVersion('base.txt', 'base', { mtime_ms: MTIME });
+    const baseCurrent = h.server.addVersion('base.txt', 'base-new', { mtime_ms: MTIME + 1000 });
+    h.server.addVersion('legacy-null.txt', 'legacy', { mtime_ms: MTIME - 1000 });
+    const legacyNullCurrent = h.server.addVersion('legacy-null.txt', 'legacy-new', { mtime_ms: MTIME + 5000 });
+    h.server.addVersion('legacy-absent.txt', 'legacy-abs', { mtime_ms: MTIME - 1000 });
+    const legacyAbsentCurrent = h.server.addVersion('legacy-absent.txt', 'legacy-abs-new', { mtime_ms: MTIME + 5000 });
+    h.server.addVersion('skip.txt', 'skip-base', { mtime_ms: MTIME });
+    h.server.addVersion('skip.txt', 'skip-new', { mtime_ms: MTIME + 5000 });
+    h.server.addVersion('skip.log', 'log-base', { mtime_ms: MTIME });
+    h.server.addVersion('skip.log', 'log-new', { mtime_ms: MTIME + 5000 });
+    h.server.addVersion('cloud/only.txt', 'cloud', { mtime_ms: MTIME });
+    h.server.setExclusions(ID, ['*.log']);
+    h.config.folders[ID] = { localPath: h.root, skipped: ['skip.txt'] };
+    const entry = (rel, sha, base) => statEntryFor(h, rel, sha, base);
+    const absent = entry('legacy-absent.txt', sha256('legacy-abs'), null);
+    delete absent.serverSha256;
+    seedIndex(h, {
+      'done.txt': entry('done.txt', sha256('done'), sha256('done')),
+      'outdated.txt': entry('outdated.txt', sha256('edited'), sha256('base')),
+      'conflict.txt': entry('conflict.txt', sha256('local-c'), sha256('base')),
+      'base.txt': entry('base.txt', sha256('base'), sha256('base')),
+      'legacy-null.txt': entry('legacy-null.txt', sha256('legacy'), null),
+      'legacy-absent.txt': absent,
+      'skip.txt': entry('skip.txt', sha256('skip'), sha256('skip-base')),
+      'skip.log': entry('skip.log', sha256('skip-log'), sha256('log-base')),
+    });
+    return { h, baseCurrent, legacyNullCurrent, legacyAbsentCurrent };
+  }
+
+  test('lists base-matching and legacy base-less server_newer files only, with the current server sha', async () => {
+    const { h, baseCurrent, legacyNullCurrent, legacyAbsentCurrent } = candidateHarness();
+    const result = await h.engine.localStatus(ID);
+
+    expect(result.statuses['done.txt']).toBe('done');
+    expect(result.statuses['outdated.txt']).toBe('outdated');
+    expect(result.statuses['conflict.txt']).toBe('conflict');
+    expect(result.statuses['new.txt']).toBe('new');
+    expect(result.statuses['base.txt']).toBe('server_newer');
+    expect(result.statuses['legacy-null.txt']).toBe('server_newer');
+    expect(result.statuses['legacy-absent.txt']).toBe('server_newer');
+    expect(Object.hasOwn(result.statuses, 'skip.txt')).toBe(false);
+    expect(Object.hasOwn(result.statuses, 'skip.log')).toBe(false);
+    expect(result.cloudOnly.map((f) => f.path)).toEqual(['cloud/only.txt']);
+
+    expect(result.replaceable.map((f) => f.path).sort())
+      .toEqual(['base.txt', 'legacy-absent.txt', 'legacy-null.txt']);
+    expect(result.replaceable).toContainEqual({
+      path: 'base.txt', size: baseCurrent.size, sha256: baseCurrent.sha256,
+    });
+    expect(result.replaceable).toContainEqual({
+      path: 'legacy-null.txt', size: legacyNullCurrent.size, sha256: legacyNullCurrent.sha256,
+    });
+    expect(result.replaceable).toContainEqual({
+      path: 'legacy-absent.txt', size: legacyAbsentCurrent.size, sha256: legacyAbsentCurrent.sha256,
+    });
+  });
+
+  test('a cheap status reports no replaceable files', async () => {
+    const { h } = candidateHarness();
+    const result = await h.engine._localStatusUnlocked(ID, { cheap: true });
+    expect(result.statuses['base.txt']).toBe('server_newer');
+    expect(result.replaceable).toEqual([]);
+  });
+
+  test('an unavailable root reports no replaceable files', async () => {
+    const { h } = candidateHarness();
+    fs.rmSync(h.root, { recursive: true, force: true });
+    const result = await h.engine.localStatus(ID);
+    expect(result.rootOk).toBe(false);
+    expect(result.replaceable).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Directories in scans and backup status
 // ---------------------------------------------------------------------------
 
@@ -5457,5 +5556,342 @@ describe('a cancelled download', () => {
       await h.engine.downloadMissing(ID, REL, linkOf(h), { signal: controller.signal });
       expect(h.server.of('content')[0].options.signal).toBe(controller.signal);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// downloadServerNewer: bulk replace of server_newer files without uploads
+// ---------------------------------------------------------------------------
+
+describe('downloadServerNewer', () => {
+  const TARGET_MTIME = 1500000000000;
+  const linkOf = (h) => ({ serverUrl: SERVER_URL, root: h.root });
+  const get = (h, rel = 'a.txt', link = linkOf(h), options) =>
+    attempt(() => h.engine.downloadServerNewer(ID, rel, link, options));
+  const hasTemp = (h) => listTree(h.root).some((n) => n.includes('.cbtmp-'));
+  const expectNoWrite = (h) => {
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(h.server.of('upload')).toHaveLength(0);
+  };
+  const settles = async (promise, ms = 1500) => {
+    let limit;
+    const out = await Promise.race([
+      promise.then((value) => ({ value }), (error) => ({ error })),
+      new Promise((resolve) => { limit = setTimeout(() => resolve({ hung: true }), ms); }),
+    ]);
+    clearTimeout(limit);
+    expect(out.hung).toBeUndefined();
+    return out;
+  };
+
+  /**
+   * a.txt has the given server versions in order. The local file and index entry
+   * carry `local` as content and `base` (or null/absent) as the server base.
+   */
+  function seededHarness({
+    local = 'base', base = 'base', versions = ['base', 'server-new'],
+    mtime = TARGET_MTIME, pending = false, omitBase = false,
+  } = {}) {
+    const h = makeHarness();
+    write(h.root, 'a.txt', local);
+    const added = versions.map((content, i) => h.server.addVersion('a.txt', content, {
+      mtime_ms: i === versions.length - 1 ? mtime : 1000,
+    }));
+    const entry = statEntryFor(h, 'a.txt', sha256(local), base === null ? null : sha256(base));
+    if (omitBase) delete entry.serverSha256;
+    seedIndex(
+      h,
+      { 'a.txt': entry },
+      pending ? { 'a.txt': { versionId: added[0].id, sha256: added[0].sha256 } } : {},
+    );
+    return { h, added, current: added[added.length - 1] };
+  }
+
+  test('replaces with the current server bytes, preserves mode and mtime, updates the index and clears pending restore', async () => {
+    const { h, current } = seededHarness({ pending: true });
+    const file = path.join(h.root, 'a.txt');
+    fs.chmodSync(file, 0o640);
+
+    await expect(get(h)).resolves.toEqual({ status: 'restored' });
+
+    expect(read(h.root, 'a.txt')).toBe('server-new');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expect(hasTemp(h)).toBe(false);
+    const st = fs.statSync(file);
+    expect(st.mtimeMs).toBe(TARGET_MTIME);
+    expect(st.mode & 0o777).toBe(0o640);
+    expect(h.server.of('upload')).toHaveLength(0);
+    const contents = h.server.of('content');
+    expect(contents).toHaveLength(1);
+    expect(contents[0].query.get('version_id')).toBe(String(current.id));
+    expect(h.server.files.get('a.txt').map((v) => v.sha256))
+      .toEqual([sha256('base'), sha256('server-new')]);
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toMatchObject({
+      sha256: sha256('server-new'),
+      serverSha256: sha256('server-new'),
+      mtimeMs: TARGET_MTIME,
+    });
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('a file that already matches the current server version is already, with no download or upload', async () => {
+    const { h } = seededHarness({ local: 'server-new', base: 'base', pending: true });
+    const file = path.join(h.root, 'a.txt');
+    setMtime(file, MTIME);
+
+    await expect(get(h)).resolves.toEqual({ status: 'already' });
+
+    expect(read(h.root, 'a.txt')).toBe('server-new');
+    expect(fs.statSync(file).mtimeMs).toBe(MTIME);
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expect(h.server.of('content')).toHaveLength(0);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toMatchObject({
+      sha256: sha256('server-new'), serverSha256: sha256('server-new'),
+    });
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('takes the server current version when the server advanced again after the list', async () => {
+    const { h } = seededHarness();
+    const listed = await h.engine.localStatus(ID);
+    expect(listed.replaceable).toEqual([
+      { path: 'a.txt', size: 10, sha256: sha256('server-new') },
+    ]);
+    const newest = h.server.addVersion('a.txt', 'server-newest', { mtime_ms: 1600000000000 });
+
+    await expect(get(h)).resolves.toEqual({ status: 'restored' });
+
+    expect(read(h.root, 'a.txt')).toBe('server-newest');
+    expect(h.server.of('content')[0].query.get('version_id')).toBe(String(newest.id));
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.files.get('a.txt')).toHaveLength(3);
+    expect(h.readIndex().entries['a.txt']).toMatchObject({
+      sha256: newest.sha256, serverSha256: newest.sha256,
+    });
+  });
+
+  test('a local edit before the replace whose content is not in live history is local_changed and uploads nothing', async () => {
+    const { h } = seededHarness();
+    const before = h.readIndex();
+    write(h.root, 'a.txt', 'edited locally');
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+    const st = fs.statSync(path.join(h.root, 'a.txt'));
+    const mtime = st.mtimeMs;
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(read(h.root, 'a.txt')).toBe('edited locally');
+    expect(fs.statSync(path.join(h.root, 'a.txt')).mtimeMs).toBe(mtime);
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expectNoWrite(h);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    expect(h.readIndex().entries).toEqual(before.entries);
+    expect(h.readIndex().pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test('a base-matching candidate edited to content that is in history but differs from the base is local_changed', async () => {
+    const h = makeHarness();
+    write(h.root, 'a.txt', 'base');
+    h.server.addVersion('a.txt', 'base', { mtime_ms: 1000 });
+    h.server.addVersion('a.txt', 'edited', { mtime_ms: 2000 });
+    h.server.addVersion('a.txt', 'server-new', { mtime_ms: 3000 });
+    seedIndex(h, {
+      'a.txt': statEntryFor(h, 'a.txt', sha256('base'), sha256('base')),
+    });
+    const before = h.readIndex();
+    write(h.root, 'a.txt', 'edited');
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(read(h.root, 'a.txt')).toBe('edited');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expectNoWrite(h);
+    expect(h.server.files.get('a.txt')).toHaveLength(3);
+    expect(h.readIndex().entries).toEqual(before.entries);
+  });
+
+  test('a local edit during the download is local_changed, keeping the changed bytes and no temp file', async () => {
+    const { h } = seededHarness();
+    const before = h.readIndex();
+    h.server.on('content', (call, next) => {
+      write(h.root, 'a.txt', 'typed during');
+      return next();
+    });
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(read(h.root, 'a.txt')).toBe('typed during');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expect(hasTemp(h)).toBe(false);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    expect(h.readIndex().entries).toEqual(before.entries);
+  });
+
+  test('a local file deleted during the download is local_changed, stays absent and leaves no temp file', async () => {
+    const { h } = seededHarness();
+    const before = h.readIndex();
+    h.server.on('content', (call, next) => {
+      fs.rmSync(path.join(h.root, 'a.txt'));
+      return next();
+    });
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(fs.existsSync(path.join(h.root, 'a.txt'))).toBe(false);
+    expect(listTree(h.root)).toEqual([]);
+    expect(hasTemp(h)).toBe(false);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    expect(h.readIndex().entries).toEqual(before.entries);
+  });
+
+  test('a legacy entry with serverSha256 null is replaced when the local content is in live history', async () => {
+    const { h, current } = seededHarness({
+      local: 'legacy', base: null, versions: ['legacy', 'legacy-new'], pending: true,
+    });
+
+    await expect(get(h)).resolves.toEqual({ status: 'restored' });
+
+    expect(read(h.root, 'a.txt')).toBe('legacy-new');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.of('content')[0].query.get('version_id')).toBe(String(current.id));
+    const saved = h.readIndex();
+    expect(saved.entries['a.txt']).toMatchObject({
+      sha256: current.sha256, serverSha256: current.sha256,
+    });
+    expect(saved.pendingRestore['a.txt']).toBeUndefined();
+  });
+
+  test.each([false, true])('a legacy entry (absent serverSha256 property: %s) is replaced when listed', async (omitBase) => {
+    const { h, current } = seededHarness({
+      local: 'legacy', base: null, versions: ['legacy', 'legacy-new'], omitBase,
+    });
+    await expect(get(h)).resolves.toEqual({ status: 'restored' });
+    expect(read(h.root, 'a.txt')).toBe('legacy-new');
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.readIndex().entries['a.txt'].serverSha256).toBe(current.sha256);
+  });
+
+  test('a legacy entry whose local edit is not in live history is local_changed and uploads nothing', async () => {
+    const { h } = seededHarness({ local: 'legacy', base: null, versions: ['legacy', 'legacy-new'] });
+    const before = h.readIndex();
+    write(h.root, 'a.txt', 'edited locally');
+    setMtime(path.join(h.root, 'a.txt'), MTIME);
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(read(h.root, 'a.txt')).toBe('edited locally');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expectNoWrite(h);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+    expect(h.readIndex().entries).toEqual(before.entries);
+  });
+
+  test('a missing local file is local_changed and writes nothing', async () => {
+    const { h } = seededHarness();
+    fs.rmSync(path.join(h.root, 'a.txt'));
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(fs.existsSync(path.join(h.root, 'a.txt'))).toBe(false);
+    expect(listTree(h.root)).toEqual([]);
+    expectNoWrite(h);
+  });
+
+  test('a directory at the target path is local_changed and keeps its content', async () => {
+    const { h } = seededHarness();
+    fs.rmSync(path.join(h.root, 'a.txt'));
+    fs.mkdirSync(path.join(h.root, 'a.txt'));
+    write(h.root, 'a.txt/inner.txt', 'inside');
+
+    await expect(get(h)).rejects.toMatchObject(engineError('local_changed'));
+
+    expect(read(h.root, 'a.txt/inner.txt')).toBe('inside');
+    expect(listTree(h.root)).toEqual(['a.txt', 'a.txt/inner.txt']);
+    expectNoWrite(h);
+  });
+
+  test.each([
+    ['server address', { serverUrl: 'https://other.example' }],
+    ['root', { root: 'OUTSIDE' }],
+  ])('an expected link with another %s is not_linked and writes nothing', async (_label, change) => {
+    const { h } = seededHarness();
+    const link = { ...linkOf(h), ...change };
+    if (link.root === 'OUTSIDE') link.root = h.outside;
+
+    await expect(get(h, 'a.txt', link)).rejects.toMatchObject(engineError('not_linked'));
+
+    expect(h.server.calls).toEqual([]);
+    expect(read(h.root, 'a.txt')).toBe('base');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+  });
+
+  test('an excluded path is excluded and writes nothing', async () => {
+    const { h } = seededHarness();
+    h.server.setExclusions(ID, ['*.txt']);
+
+    await expect(get(h)).rejects.toMatchObject(engineError('excluded'));
+
+    expect(read(h.root, 'a.txt')).toBe('base');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expectNoWrite(h);
+  });
+
+  testLinks('a symlink target is refused and the link stays', async () => {
+    const { h } = seededHarness();
+    const target = path.join(h.root, 'a.txt');
+    fs.rmSync(target);
+    write(h.outside, 'o', 'outside');
+    fs.symlinkSync(path.join(h.outside, 'o'), target);
+
+    await expect(get(h)).rejects.toMatchObject(engineError('symlink_target'));
+
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(read(h.outside, 'o')).toBe('outside');
+    expectNoWrite(h);
+  });
+
+  test('a signal that is already aborted gives cancelled and sends no request', async () => {
+    const { h } = seededHarness();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(get(h, 'a.txt', linkOf(h), { signal: controller.signal }))
+      .rejects.toMatchObject(engineError('cancelled'));
+
+    expect(h.server.calls).toEqual([]);
+    expect(read(h.root, 'a.txt')).toBe('base');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+  });
+
+  test('an abort in the middle of the body gives cancelled, removes the temp file and keeps the local file', async () => {
+    const { h } = seededHarness();
+    h.server.on('content', (call) => stallUntilAbort(call));
+    const controller = new AbortController();
+    const pending = h.engine.downloadServerNewer(ID, 'a.txt', linkOf(h), { signal: controller.signal });
+    await waitFor(() => h.server.of('content').some((c) => c.started === true));
+    expect(hasTemp(h)).toBe(true);
+    controller.abort();
+    const { error } = await settles(pending);
+    expect(error).toMatchObject(engineError('cancelled'));
+    expect(read(h.root, 'a.txt')).toBe('base');
+    expect(listTree(h.root)).toEqual(['a.txt']);
+    expect(hasTemp(h)).toBe(false);
+    expect(h.server.of('upload')).toHaveLength(0);
+    expect(h.server.files.get('a.txt')).toHaveLength(2);
+  });
+
+  test.each(['0', 'x', -1, 1.5, null, '7/..'])('the folder id %j is invalid_argument', async (id) => {
+    const { h } = seededHarness();
+    await expect(attempt(() => h.engine.downloadServerNewer(id, 'a.txt', linkOf(h))))
+      .rejects.toMatchObject(engineError('invalid_argument'));
+    expect(h.server.calls).toEqual([]);
   });
 });

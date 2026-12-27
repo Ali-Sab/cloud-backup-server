@@ -266,6 +266,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 
 .btn-secondary,
 .open-folder-btn,
+.download-newer-btn,
 .rename-folder-btn,
 .exclusions-folder-btn,
 .folder-cancel-btn {
@@ -275,6 +276,7 @@ button[type="button"]:not(.rel-time-btn):not(.modal-action-danger):hover {
 }
 .btn-secondary:hover,
 .open-folder-btn:hover,
+.download-newer-btn:hover,
 .rename-folder-btn:hover,
 .exclusions-folder-btn:hover,
 .folder-cancel-btn:hover {
@@ -1403,7 +1405,10 @@ input.input-error:focus {
 .download-list { list-style: none; margin: 0; padding: 0; }
 .download-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0;
   border-bottom: 1px solid var(--color-border); font-size: 0.86rem; }
+.download-row-name { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
 .download-name { min-width: 0; overflow-wrap: anywhere; }
+.download-tag { color: var(--color-warning); border: 1px solid var(--color-warning); border-radius: 999px;
+  padding: 0 6px; font-size: 0.75rem; white-space: nowrap; }
 .download-size { flex: 0 0 auto; color: var(--color-muted); }
 
 .meta-list {

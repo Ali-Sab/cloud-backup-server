@@ -2392,7 +2392,7 @@ describe('dashboard on the engine', () => {
     expect(env.bridge.backupFolder).toHaveBeenCalledWith(1);
 
     await click(btnIn(cardEl, 'Open'));
-    expect(filesShow).toHaveBeenCalledWith(1, '/home/u/Docs', 'NewDocs');
+    expect(filesShow).toHaveBeenCalledWith(1, '/home/u/Docs', 'NewDocs', undefined);
 
     // LOGIC-2: Remove after the rename must use the NEW name everywhere.
     await click(btnIn(cardEl, 'Remove'));
@@ -7522,7 +7522,7 @@ describe('download a whole folder', () => {
       ['file_not_found', GONE], ['version_not_found', GONE],
       ['symlink_target', UNSAFE], ['outside_root', UNSAFE], ['invalid_local_name', UNSAFE],
       ['unsupported_path', UNSAFE], ['local_not_file', UNSAFE],
-      ['local_changed', 'A file appeared here during the download. It was not changed.'],
+      ['local_changed', 'The file changed on this PC during the download. It was not changed.'],
       ['file_in_use', 'Close the file in other programs and try again.'],
       ['download_failed', GENERIC], ['server_unavailable', GENERIC], ['internal_error', GENERIC],
       ['some_new_code', GENERIC],
@@ -7956,6 +7956,170 @@ describe('download a whole folder', () => {
       await pause();
       expect(rowFor('d')).toBeUndefined();
       expect($('#file-list').textContent).toContain('Folder is not available.');
+    });
+  });
+
+  describe('newer server files', () => {
+    const newerFile = (filePath, size = 20) => ({ path: filePath, size, sha256: 'b'.repeat(64) });
+    const NEWER = [
+      newerFile('2026-03-1/r1.jpg', 30),
+      newerFile('2026-03-1/Live/r2.mov', 40),
+      newerFile('2026-03-15/r3.jpg', 50),
+    ];
+    /** downloadList answers cloud-only then replaceable with replace:true, filtered by prefix. */
+    const mixedList = (env, cloudList, replaceList) => env.bridge.downloadList
+      .mockImplementation(async (_folderId, prefix) => ok({
+        files: [
+          ...asListed(cloudList, prefix),
+          ...replaceList
+            .filter((f) => prefix === '' || f.path.startsWith(prefix + '/'))
+            .map((f) => ({ path: f.path, size: f.size, replace: true })),
+        ],
+      }));
+    const typeSearch = async (value) => {
+      search().value = value;
+      search().dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+    };
+
+    test('the header button counts cloud-only and replaceable newer files below the current view', async () => {
+      await browse(CLOUD, { replaceable: NEWER }, (env) => mixedList(env, CLOUD, NEWER));
+      expect(shown(dlButton())).toBe(true);
+      expect(text(dlButton())).toBe('Download 6 files');
+      await openDir('2026-03-1');
+      expect(text(dlButton())).toBe('Download 4 files');
+      await openDir('Live');
+      expect(text(dlButton())).toBe('Download 2 files');
+      await click($('.breadcrumb-root'));
+      expect(text(dlButton())).toBe('Download 6 files');
+      await openDir('2026-03-15');
+      expect(text(dlButton())).toBe('Download 2 files');
+    });
+
+    test('the header button shows when only replaceable newer files exist', async () => {
+      const only = [newerFile('2026-03-1/r1.jpg')];
+      await browse([], { replaceable: only }, (env) => mixedList(env, [], only));
+      expect(shown(dlButton())).toBe(true);
+      expect(text(dlButton())).toBe('Download 1 file');
+    });
+
+    test.each([
+      ['with no cloud-only or replaceable files', (env) =>
+        env.bridge.localStatus.mockResolvedValue(statusesResponse([], []))],
+      ['when the folder is unavailable with replaceable files', (env) =>
+        env.bridge.localStatus.mockResolvedValue(statusesResponse([], [], {
+          rootOk: false, replaceable: [newerFile('2026-03-1/r1.jpg')],
+        }))],
+    ])('the header button is hidden %s', async (_label, change) => {
+      const env = await browse(CLOUD, { replaceable: NEWER });
+      expect(shown(dlButton())).toBe(true);
+      window.Files.hide();
+      change(env);
+      await openFiles(env, 1, ROOT);
+      expect(shown(dlButton())).toBe(false);
+    });
+
+    test.each([
+      ['no newer rows', [
+        { path: '2026-03-1/a.jpg', size: 1024 },
+        { path: '2026-03-1/Live/a.mov', size: 1024 },
+      ], 'Download 2 files?', '2.0 KB into ' + ROOT + '. Files already on this PC are not changed.'],
+      ['one newer row with mixed bytes', [
+        { path: '2026-03-1/a.jpg', size: 1024 },
+        { path: '2026-03-1/Live/a.mov', size: 2048 },
+        { path: '2026-03-1/r1.jpg', size: 4096, replace: true },
+      ], 'Download 3 files?', '7.0 KB into ' + ROOT
+        + '. 1 newer file replaces the local copy only if it did not change here.'],
+      ['two newer rows with mixed bytes', [
+        { path: '2026-03-1/a.jpg', size: 1024 },
+        { path: '2026-03-1/r1.jpg', size: 2048, replace: true },
+        { path: '2026-03-1/r2.jpg', size: 3072, replace: true },
+      ], 'Download 3 files?', '6.0 KB into ' + ROOT
+        + '. 2 newer files replace the local copies only if they did not change here.'],
+    ])('the modal summary is exact with %s', async (_label, files, expectedTitle, expectedSummary) => {
+      const env = await browse(CLOUD, { replaceable: NEWER });
+      env.bridge.downloadList.mockResolvedValue(ok({ files }));
+      await click(dlButton());
+      expect(title()).toBe(expectedTitle);
+      expect(summary()).toBe(expectedSummary);
+    });
+
+    test('only replaceable rows carry the Newer on server tag and search still matches the name', async () => {
+      const only = [newerFile('2026-03-1/r1.jpg', 30)];
+      await browse(CLOUD, { replaceable: only }, (env) => mixedList(env, CLOUD, only));
+      await openDir('2026-03-1');
+      await click(dlButton());
+      expect(names()).toEqual(['a.jpg', 'Live/a.mov', 'r1.jpg']);
+      const list = rows();
+      expect(list[0].querySelector('.download-tag')).toBeNull();
+      expect(list[1].querySelector('.download-tag')).toBeNull();
+      expect(list[2].querySelector('.download-name').textContent).toBe('r1.jpg');
+      expect(text(list[2].querySelector('.download-tag'))).toBe('Newer on server');
+      expect(list[2].querySelector('.download-row-name')).toBeTruthy();
+
+      await typeSearch('r1');
+      expect(visibleNames()).toEqual(['r1.jpg']);
+      expect(rows().find(shown).querySelector('.download-tag')).toBeTruthy();
+      await typeSearch('live');
+      expect(visibleNames()).toEqual(['Live/a.mov']);
+      expect(rows().find(shown).querySelector('.download-tag')).toBeNull();
+    });
+
+    test('confirming a mixed list calls downloadAll with the folder and view prefix', async () => {
+      const env = await browse(CLOUD, { replaceable: NEWER }, (e) => mixedList(e, CLOUD, NEWER));
+      env.bridge.downloadAll.mockResolvedValue(ok({ started: true, state: job({ prefix: '2026-03-1', total: 4 }) }));
+      await openDir('2026-03-1');
+      await click(dlButton());
+      expect(title()).toBe('Download 4 files?');
+      expect(names()).toEqual(['a.jpg', 'Live/a.mov', 'r1.jpg', 'Live/r2.mov']);
+      await click(confirmBtn());
+      expect(env.bridge.downloadAll.mock.calls).toEqual([[1, '2026-03-1']]);
+    });
+
+    test('Files.show with download:true opens the modal after the statuses load, not before', async () => {
+      const env = await signedInHome([folder(1, 'Docs'), folder(2, 'Other')], { 1: ROOT, 2: '/home/u/Other' });
+      const only = [newerFile('2026-03-1/r1.jpg')];
+      mixedList(env, CLOUD, only);
+      const status = deferred();
+      env.bridge.localStatus.mockReturnValue(status.promise);
+      await window.Files.show(1, ROOT, 'Docs', { download: true });
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(env.bridge.downloadList).not.toHaveBeenCalled();
+      status.resolve(statusesResponse([], CLOUD, { replaceable: only }));
+      await settle();
+      expect(dialog()).toBeTruthy();
+      expect(env.bridge.downloadList.mock.calls).toEqual([[1, '']]);
+      expect(names()).toEqual([
+        '2026-03-1/a.jpg', '2026-03-1/Live/a.mov', '2026-03-15/b.jpg', '2026-03-1/r1.jpg',
+      ]);
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('Files.show with download:true and nothing safe to download shows the safe-empty toast', async () => {
+      const env = await signedInHome([folder(1, 'Docs')], { 1: ROOT });
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], []));
+      await window.Files.show(1, ROOT, 'Docs', { download: true });
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(env.toast.mock.calls).toEqual([['No files can be downloaded safely.', 'info']]);
+      expect(env.bridge.downloadList).not.toHaveBeenCalled();
+      expect(env.bridge.downloadAll).not.toHaveBeenCalled();
+    });
+
+    test('replaceable files of one folder do not count in the next folder', async () => {
+      const only = [newerFile('2026-03-1/r1.jpg')];
+      const env = await signedInHome(
+        [folder(1, 'Docs'), folder(2, 'Other')],
+        { 1: ROOT, 2: '/home/u/Other' },
+      );
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], [], { replaceable: only }));
+      await openFiles(env, 1, ROOT);
+      expect(shown(dlButton())).toBe(true);
+      expect(text(dlButton())).toBe('Download 1 file');
+      env.bridge.localStatus.mockResolvedValue(statusesResponse([], []));
+      await openFiles(env, 2, '/home/u/Other');
+      expect(shown(dlButton())).toBe(false);
     });
   });
 });

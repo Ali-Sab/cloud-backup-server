@@ -3,7 +3,7 @@
 'use strict';
 
 const {
-  classifySync, decideEntry, localIndexEntry, syncedIndexEntry,
+  classifySync, decideEntry, indexBase, localIndexEntry, syncedIndexEntry,
 } = require('../src/main/sync-state');
 
 const A = 'a'.repeat(64);
@@ -143,6 +143,23 @@ describe('decideEntry', () => {
       local: local({ sha256: null }),
       server: server({ sha256: C }),
     }).expectedServerSha).toBe(C);
+  });
+});
+
+describe('indexBase', () => {
+  test('returns the server sha stored on the entry', () => {
+    expect(indexBase({ serverSha256: A })).toBe(A);
+    expect(indexBase({ sha256: B, serverSha256: A })).toBe(A);
+  });
+
+  test('returns null when no usable base is present', () => {
+    expect(indexBase(null)).toBeNull();
+    expect(indexBase(undefined)).toBeNull();
+    expect(indexBase({})).toBeNull();
+    expect(indexBase({ serverSha256: null })).toBeNull();
+    expect(indexBase({ serverSha256: '' })).toBeNull();
+    expect(indexBase({ serverSha256: undefined })).toBeNull();
+    expect(indexBase({ serverSha256: 123 })).toBeNull();
   });
 });
 

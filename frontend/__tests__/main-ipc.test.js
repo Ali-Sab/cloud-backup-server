@@ -336,6 +336,22 @@ describe('createHandlers', () => {
     });
   });
 
+  test('N6: local status carries replaceable through unchanged', async () => {
+    const t = setup();
+    const replaceable = [{ path: 'a/b.txt', size: 12, sha256: 'b'.repeat(64) }];
+    t.engine.localStatus.mockResolvedValue({
+      rootOk: true, complete: true, statuses: {}, cloudOnly: [], replaceable, skippedPaths: [],
+    });
+    await expect(t.call('localStatus', 7)).resolves.toEqual({
+      rootOk: true,
+      complete: true,
+      statuses: [],
+      cloudOnly: [],
+      replaceable,
+      skippedPaths: [],
+    });
+  });
+
   test('N9: setSkipFile passes all three arguments through unchanged', async () => {
     const t = setup();
     await expect(t.invoke('setSkipFile', 7, 'a/b.txt', true)).resolves.toStrictEqual({ ok: true, data: {} });

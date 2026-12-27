@@ -245,6 +245,29 @@ content share one blob file.
   check. Old versions stay on the server and a restore keeps the modified time. A successful
   restore records the restored content as the synced base and clears its pending-restore marker; a
   failed restore keeps the marker so the next backup retries the upload.
+- The status view also builds a `replaceable` candidate list: `server_newer` paths with a local
+  hash, either because the local hash equals the index base when `serverSha256` is known, or
+  because the entry has no base (`serverSha256` null or absent, such as a version 1 index or an
+  mtime-only decision). The list uses the cached local hash. The download proves safety again.
+- `downloadServerNewer` writes the server current version over a local file only when the re-read
+  local hash is in the live server history and still equals the index base when one is known. A
+  symlink at the target path is refused earlier with `symlink_target`, before the server history
+  is read. A local entry that is not a regular file and is not a symlink (for example a
+  directory), a path with no local file, a local file deleted during the download, a hash not in
+  live history and a hash different from the base all answer `local_changed` and leave the local
+  file as it is. It never uploads a file and never sets a
+  pending-restore marker. It uses the restore temp file, chmod and mtime writes, and rename, so
+  the replaced file keeps the server mtime. It then records the server hash as both the local
+  hash and the synced base, and clears any pending-restore marker.
+- The download job lists the cloud-only files first, then the replaceable files marked
+  `replace: true` (directly below the prefix). It checks the sizes of both sets, counts both in the
+  disk-space check, and runs `downloadServerNewer` for a replace entry and `downloadMissing` for
+  the others, with the same exclusions and cancel signal. A candidate whose local file changed
+  since the list was made fails with `local_changed` and the job continues with the other files.
+  Conflict and outdated files are never listed. The Files **Download N files** button and its
+  modal count cloud-only and replaceable files below the current view; the dashboard **Download
+  newer files** button shows when the last folder change found `serverNewer` files and opens the
+  folder with the download dialog.
 - A folder can hold a skip list of files in the app's `config.json`. Unlinking the folder, or a change
   of server or account, clears the list. A backup run does not upload a skipped file. For each skipped
   file with a live row on the server, the run sends the server's own current hash, so the server sees

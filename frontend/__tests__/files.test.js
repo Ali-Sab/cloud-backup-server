@@ -29,6 +29,7 @@ const {
   nodeTotals,
   cloudOnlyDirEntries,
   downloadFailureText,
+  downloadModalSummary,
 } = require('../src/renderer/files');
 
 const summary = (extra) => ({
@@ -203,6 +204,32 @@ describe('engineSummaryToast', () => {
 describe('downloadFailureText', () => {
   test('an excluded file names the folder rules', () => {
     expect(downloadFailureText('excluded')).toBe("This file is excluded by the folder's rules.");
+  });
+
+  test('local_changed says the file changed on this PC and was kept', () => {
+    expect(downloadFailureText('local_changed'))
+      .toBe('The file changed on this PC during the download. It was not changed.');
+  });
+});
+
+describe('downloadModalSummary', () => {
+  test('with no newer files keeps the exact existing sentence', () => {
+    expect(downloadModalSummary(0, '/home/u/Docs', 0))
+      .toBe('0 B into /home/u/Docs. Files already on this PC are not changed.');
+    expect(downloadModalSummary(1536, '/home/u/Docs', 0))
+      .toBe('1.5 KB into /home/u/Docs. Files already on this PC are not changed.');
+  });
+
+  test('with one newer file uses the singular sentence', () => {
+    expect(downloadModalSummary(3072, '/home/u/Docs', 1))
+      .toBe('3.0 KB into /home/u/Docs. 1 newer file replaces the local copy only if it did not change here.');
+  });
+
+  test('with two or more newer files uses the plural sentence', () => {
+    expect(downloadModalSummary(2 * 1024 * 1024, 'C:\\Docs', 2))
+      .toBe('2.0 MB into C:\\Docs. 2 newer files replace the local copies only if they did not change here.');
+    expect(downloadModalSummary(1024 ** 3, '/data', 5))
+      .toBe('1.0 GB into /data. 5 newer files replace the local copies only if they did not change here.');
   });
 });
 

@@ -177,6 +177,7 @@ if (typeof module !== 'undefined') {
     const statsEl = card && card.querySelector('.folder-card-stats');
     const folder = _folders.find(function (f) { return f.id === id; });
     if (statusEl && statsEl && folder) paintCard(folder, statusEl, line, statsEl);
+    if (card && folder) paintDownloadNewer(card, folder);
     updateOverall();
   }
 
@@ -610,6 +611,15 @@ if (typeof module !== 'undefined') {
       backupBtn.addEventListener('click', function () { handleBackupFolder(folder, card); });
       actions.appendChild(backupBtn);
 
+      const downloadNewerBtn = make('button', 'Download newer files', {
+        class: 'download-newer-btn hidden', type: 'button',
+        title: 'Download newer files and files that are only on the server',
+      });
+      downloadNewerBtn.addEventListener('click', function () {
+        openFolderView(folder, { download: true });
+      });
+      actions.appendChild(downloadNewerBtn);
+
       const openBtn = make('button', 'Open', { class: 'open-folder-btn' });
       openBtn.addEventListener('click', function () { openFolderView(folder); });
       actions.appendChild(openBtn);
@@ -640,6 +650,7 @@ if (typeof module !== 'undefined') {
 
     row.appendChild(actions);
     card.appendChild(row);
+    paintDownloadNewer(card, folder);
 
     return card;
   }
@@ -1301,9 +1312,18 @@ if (typeof module !== 'undefined') {
 
   // ---- Helpers ------------------------------------------------------------
 
-  function openFolderView(folder) {
+  function openFolderView(folder, options) {
     hide();
-    window.Files.show(folder.id, folder.path, folder.name);
+    window.Files.show(folder.id, folder.path, folder.name, options);
+  }
+
+  function paintDownloadNewer(card, folder) {
+    const btn = card && card.querySelector('.download-newer-btn');
+    if (!btn) return;
+    const change = folder ? changes.get(folder.id) : null;
+    const visible = Boolean(folder) && typeof folder.path === 'string'
+      && Boolean(change && change.ok === true && Number(change.serverNewer) > 0);
+    btn.classList.toggle('hidden', !visible);
   }
 
   function missingLabel(count) {

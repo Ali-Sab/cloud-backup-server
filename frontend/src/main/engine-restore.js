@@ -8,7 +8,7 @@ const { statEntry } = require('./scanner');
 const {
   bodyError, checkDetails, hashError, isSessionFailure, isTemporary, isVersionShape, pickTarget,
 } = require('./engine-common');
-const { localIndexEntry, syncedIndexEntry } = require('./sync-state');
+const { indexBase, localIndexEntry, syncedIndexEntry } = require('./sync-state');
 
 // Cuts a name to at most max UTF-8 bytes, at a code point boundary.
 function cutUtf8(str, max) {
@@ -167,7 +167,9 @@ async function linkNew(engine, tmp, abs) {
 }
 
 // onlyMissing: write the file only when nothing is at its path. expectLink: the link the caller began with.
-async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = false, expectLink = null, signal = null, exclusions = null } = {}) {
+async function restoreUnlocked(engine, id, relPath, versionId, {
+  onlyMissing = false, replaceNewer = false, expectLink = null, signal = null, exclusions = null,
+} = {}) {
   const stopIfCancelled = () => {
     if (signal && signal.aborted) throw new EngineError('cancelled');
   };
@@ -195,36 +197,56 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
   let preserved = false;
   const local = await engine._statLocal(abs);
   if (local) {
-    if (local.kind !== 'file') throw new EngineError('local_not_file');
+    if (local.kind !== 'file') {
+      if (replaceNewer) throw new EngineError('local_changed');
+      throw new EngineError('local_not_file');
+    }
     if (onlyMissing) {
       return { status: (await hasExactName(engine, link.root, relPath)) ? 'exists' : 'name_clash' };
     }
     before = await engine._hashLocal(abs);
-    if (before.sha256 === target.sha256 && isCurrent) {
-      // The current version is the restored content, so no upload runs. Clear any stale marker.
-      await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
-      return { status: 'already', preserved: false, uploaded: true };
-    }
-    // Local content that no version has is uploaded first, so the restore does not lose it.
-    const listed = details.versions.some((v) => isVersionShape(v) && v.sha256 === before.sha256);
-    if (!listed) {
-      let sent;
-      try {
-        sent = await engine._backupFileUnlocked(id, relPath, link);
-      } catch (err) {
-        throw new EngineError('preserve_failed', { cause: err });
+    if (replaceNewer) {
+      // target is always details.file.current here (versionId is null), so no isCurrent check.
+      // The candidate list used cached hashes; prove losslessness again on the re-read bytes.
+      if (before.sha256 === target.sha256) {
+        await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
+        return { status: 'already', preserved: false, uploaded: true };
       }
-      // The upload sent the content that the restore replaces. If it changed, stop before any change.
-      if (sent.sha256 !== before.sha256) throw new EngineError('local_changed');
-      preserved = true;
-    }
-    if (before.sha256 === target.sha256) {
-      // Older target whose content is already local: nothing to write, but it must become current.
       const index = engine._indexFor(id, link);
-      const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
-      if (uploaded) await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
-      return { status: 'already', preserved, uploaded };
+      const entry = index.entries[relPath];
+      const base = indexBase(entry);
+      const listed = details.versions.some((v) => isVersionShape(v) && v.sha256 === before.sha256);
+      // Local content must exist in live history (lossless) and still equal the index base if known.
+      if (!listed || (base !== null && before.sha256 !== base)) throw new EngineError('local_changed');
+    } else {
+      if (before.sha256 === target.sha256 && isCurrent) {
+        // The current version is the restored content, so no upload runs. Clear any stale marker.
+        await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
+        return { status: 'already', preserved: false, uploaded: true };
+      }
+      // Local content that no version has is uploaded first, so the restore does not lose it.
+      const listed = details.versions.some((v) => isVersionShape(v) && v.sha256 === before.sha256);
+      if (!listed) {
+        let sent;
+        try {
+          sent = await engine._backupFileUnlocked(id, relPath, link);
+        } catch (err) {
+          throw new EngineError('preserve_failed', { cause: err });
+        }
+        // The upload sent the content that the restore replaces. If it changed, stop before any change.
+        if (sent.sha256 !== before.sha256) throw new EngineError('local_changed');
+        preserved = true;
+      }
+      if (before.sha256 === target.sha256) {
+        // Older target whose content is already local: nothing to write, but it must become current.
+        const index = engine._indexFor(id, link);
+        const uploaded = await uploadWithPendingMarker(engine, id, index, relPath, target, link);
+        if (uploaded) await markRestoreSynced(engine, id, link, relPath, before, target.sha256);
+        return { status: 'already', preserved, uploaded };
+      }
     }
+  } else if (replaceNewer) {
+    throw new EngineError('local_changed');
   }
 
   if (onlyMissing && (await parentsClash(engine, link.root, relPath))) return { status: 'name_clash' };
@@ -247,6 +269,8 @@ async function restoreUnlocked(engine, id, relPath, versionId, { onlyMissing = f
     // Before the publish steps: a cancel here leaves the local file as it is.
     stopIfCancelled();
     const now = await recheckLocal(engine, link.root, relPath, before);
+    // A replace must not recreate a file that was deleted during the download.
+    if (replaceNewer && now === null) throw new EngineError('local_changed');
     if (now) await engine.fs.promises.chmod(tmp, now.mode & 0o777).catch(() => {});
     if (target.mtime_ms > 0) {
       await engine.fs.promises.utimes(tmp, new Date(), new Date(target.mtime_ms)).catch(() => {});

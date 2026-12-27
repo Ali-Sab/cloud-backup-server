@@ -340,12 +340,32 @@ function downloadFailureText(code) {
     case 'local_not_file':
       return 'This file cannot be saved here safely.';
     case 'local_changed':
-      return 'A file appeared here during the download. It was not changed.';
+      return 'The file changed on this PC during the download. It was not changed.';
     case 'file_in_use':
       return 'Close the file in other programs and try again.';
     default:
       return 'Could not download this file.';
   }
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+}
+
+/** The download modal summary sentence.
+ *  @param {number} bytes
+ *  @param {string} place
+ *  @param {number} newerCount
+ *  @returns {string} */
+function downloadModalSummary(bytes, place, newerCount) {
+  const head = formatSize(bytes) + ' into ' + place + '. ';
+  if (!newerCount) return head + 'Files already on this PC are not changed.';
+  return head + newerCount + (newerCount === 1
+    ? ' newer file replaces the local copy only if it did not change here.'
+    : ' newer files replace the local copies only if they did not change here.');
 }
 
 /**
@@ -454,7 +474,7 @@ function cloudOnlyDirEntries(cloudPaths, localPaths) {
 
 if (typeof module !== 'undefined') {
   module.exports = { engineSummaryToast, restoreResultText, newerDownloadText, conflictResultText,
-    actionErrorText, downloadFailureText,
+    actionErrorText, downloadFailureText, downloadModalSummary,
     formatDate, formatBackupStatusLabel, fileTypeIcon, previewType, isHeicName,
     findLiveClip, filterTree, sortEntries, nodeTotals, cloudOnlyDirEntries };
 }
@@ -509,6 +529,12 @@ if (typeof module !== 'undefined') {
 
   // Server files that exist in the cloud but not locally, keyed by relativePath.
   const cloudOnlyFiles = new Map();
+
+  // Newer server files that can replace the local copy safely, keyed by relativePath.
+  const replaceableFiles = new Map();
+
+  // True when the open folder should start the Download modal after its statuses load.
+  let _openDownloadOnLoad = false;
 
   // Relative paths the user chose to keep out of folder backups.
   const skippedFiles = new Set();
@@ -681,16 +707,18 @@ if (typeof module !== 'undefined') {
 
   // ---- Public interface ---------------------------------------------------
 
-  async function show(folderId, folderPath, folderName) {
+  async function show(folderId, folderPath, folderName, options = {}) {
     // A pending status reload for the previous folder must not paint over this one.
     cancelStatusReload();
     currentFolderId = folderId;
     currentPath = folderPath;
     currentFolderName = folderName || null;
+    _openDownloadOnLoad = Boolean(options.download === true);
     viewStack = [];
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
+    replaceableFiles.clear();
     skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
@@ -747,6 +775,8 @@ if (typeof module !== 'undefined') {
     expandedPaths.clear();
     uploadStatus.clear();
     cloudOnlyFiles.clear();
+    replaceableFiles.clear();
+    _openDownloadOnLoad = false;
     skippedFiles.clear();
     _searchQuery = '';
     _sortField = 'name';
@@ -941,6 +971,7 @@ if (typeof module !== 'undefined') {
   async function loadBackupStatuses() {
     const folderId = currentFolderId;
     if (!folderId) return;
+    replaceableFiles.clear();
     const duringJob = jobRunning() && _job.folderId === folderId;
     let r;
     try {
@@ -954,6 +985,7 @@ if (typeof module !== 'undefined') {
     if (currentFolderId !== folderId) return;
 
     if (!r || !r.ok) {
+      _openDownloadOnLoad = false;
       const code = (r && r.error && r.error.code) || 'internal_error';
       if (code === 'signed_out') {
         window.Auth.checkSession();
@@ -978,6 +1010,7 @@ if (typeof module !== 'undefined') {
 
     const data = r.data || {};
     if (data.rootOk === false) {
+      _openDownloadOnLoad = false;
       _statusComplete = false;
       renderFolderUnavailable();
       return;
@@ -994,12 +1027,22 @@ if (typeof module !== 'undefined') {
     for (const s of (data.statuses || [])) uploadStatus.set(s.path, s.status);
     cloudOnlyFiles.clear();
     for (const f of (data.cloudOnly || [])) cloudOnlyFiles.set(f.path, f);
+    replaceableFiles.clear();
+    for (const f of (data.replaceable || [])) replaceableFiles.set(f.path, f);
     skippedFiles.clear();
     for (const p of (data.skippedPaths || [])) skippedFiles.add(p);
     _statusComplete = !(data.complete === false);
     _statusesLoaded = true;
     _folderUnavailable = false;
     renderView();
+    if (_openDownloadOnLoad) {
+      _openDownloadOnLoad = false;
+      if (downloadableBelow(viewPrefix()).length === 0) {
+        window.UI.toast('No files can be downloaded safely.', 'info');
+      } else {
+        downloadAll();
+      }
+    }
   }
 
   // ---- Download a whole folder --------------------------------------------
@@ -1012,12 +1055,16 @@ if (typeof module !== 'undefined') {
     return viewStack.length ? viewStack[viewStack.length - 1].relativePath : '';
   }
 
-  function cloudOnlyBelow(prefix) {
+  function belowFiles(map, prefix) {
     const files = [];
-    for (const [relPath, f] of cloudOnlyFiles) {
+    for (const [relPath, f] of map) {
       if (prefix === '' || relPath.startsWith(prefix + '/')) files.push(f);
     }
     return files;
+  }
+
+  function downloadableBelow(prefix) {
+    return belowFiles(cloudOnlyFiles, prefix).concat(belowFiles(replaceableFiles, prefix));
   }
 
   function fileCount(n) {
@@ -1027,7 +1074,7 @@ if (typeof module !== 'undefined') {
   function updateDownloadButton() {
     const btn = document.getElementById('download-all-btn');
     if (!btn) return;
-    const n = _statusesLoaded && !_folderUnavailable ? cloudOnlyBelow(viewPrefix()).length : 0;
+    const n = _statusesLoaded && !_folderUnavailable ? downloadableBelow(viewPrefix()).length : 0;
     btn.classList.toggle('hidden', n === 0);
     btn.textContent = 'Download ' + fileCount(n);
     btn.disabled = _jobStarting || jobRunning();
@@ -1071,7 +1118,7 @@ if (typeof module !== 'undefined') {
     if (modal) modal._close();
   }
 
-  /** @returns {{overlay:HTMLElement, close:Function, fill:(files:{path:string,size:number}[])=>void}} */
+  /** @returns {{overlay:HTMLElement, close:Function, fill:(files:{path:string,size:number,replace?:true}[])=>void}} */
   function openDownloadModal(folderId, prefix) {
     closeDownloadModal();
     const modal = makeModal({
@@ -1154,15 +1201,20 @@ if (typeof module !== 'undefined') {
       const cut = prefix ? prefix.length + 1 : 0;
       const total = files.length;
       const bytes = files.reduce(function (sum, f) { return sum + f.size; }, 0);
+      const newerCount = files.filter(function (f) { return f.replace === true; }).length;
       title.textContent = 'Download ' + fileCount(total) + '?';
-      summary.textContent = formatSize(bytes) + ' into ' + placeText(currentPath, prefix)
-        + '. Files already on this PC are not changed.';
+      summary.textContent = downloadModalSummary(bytes, placeText(currentPath, prefix), newerCount);
 
       const fragment = document.createDocumentFragment();
       const rows = files.map(function (f) {
         const name = f.path.slice(cut);
         const li = make('li');
-        li.appendChild(make('span', name, { class: 'download-name' }));
+        const nameWrap = make('span', undefined, { class: 'download-row-name' });
+        nameWrap.appendChild(make('span', name, { class: 'download-name' }));
+        if (f.replace === true) {
+          nameWrap.appendChild(make('span', 'Newer on server', { class: 'download-tag' }));
+        }
+        li.appendChild(nameWrap);
         li.appendChild(make('span', formatSize(f.size), { class: 'download-size' }));
         fragment.appendChild(li);
         return { li: li, key: name.toLowerCase() };
@@ -1220,7 +1272,7 @@ if (typeof module !== 'undefined') {
     const folderId = currentFolderId;
     if (!folderId || _jobStarting || jobRunning()) return;
     const prefix = viewPrefix();
-    if (cloudOnlyBelow(prefix).length === 0) return;
+    if (downloadableBelow(prefix).length === 0) return;
     const dialog = openDownloadModal(folderId, prefix);
     const r = await callDownload(() => electronAPI.downloadList(folderId, prefix), function (ok) {
       // Cancel, Escape or a folder change closed this dialog.
@@ -3659,13 +3711,6 @@ if (typeof module !== 'undefined') {
   }
 
   // ---- Expose -------------------------------------------------------------
-
-  function formatSize(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
-  }
 
   /**
    * Preview a backed-up file through the main process.

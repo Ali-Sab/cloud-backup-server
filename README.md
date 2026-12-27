@@ -104,13 +104,21 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
 - **Folders:** after sign-out, an expired sign-in or an account change, a folder must be picked
   again before it can be linked.
 - **Get files back:** open a folder and choose **Download N files**. N counts the files in the
-  current view that are on the server and not on this PC. A list of those files opens. Search it,
-  then choose **Download** or **Cancel**. Search changes only what you see; Download gets every
-  file in the view. They go into the linked folder, with the
-  same paths. A file that is already there is not changed. **Cancel** stops after the current file;
-  download again to get the rest. The download continues when you close the window, and stops when
-  you quit the app, sign out, change the server or stop backing up the folder. To get one file or
-  an earlier version, use the buttons on the file.
+  current view that are on the server and not on this PC, plus the newer server files that can
+  replace the local copy safely. A folder card with newer server files also has a **Download newer
+  files** button. It opens the folder and the file list together. A list of those files opens.
+  Newer files have a `Newer on server` tag, and the summary says that they replace the local copy
+  only if it did not change here. A newer file replaces the local copy only when the local content
+  is in the server history and, when the app knows the last backup base, still equals it. Files
+  that conflict with the server, and files that changed only on this PC, are not in the list. A file that changes on this
+  PC during the download is not changed, and the failed-file list gives the reason. A replacement
+  never uploads a file and never makes a new server version. Search the list, then choose
+  **Download** or **Cancel**. Search changes only what you see; Download gets every file in the
+  view. They go into the linked folder, with the same paths. A file that is already there is not
+  changed, unless it is on the newer list. **Cancel** stops after the current file; download again
+  to get the rest. The download continues when you close the window, and stops when you quit the
+  app, sign out, change the server or stop backing up the folder. To get one file or an earlier
+  version, use the buttons on the file.
 - **Phone photos:** the import folder's card has an **Import phone photos** button. It appears only
   when the server has phone import turned on. The import runs on the server, and the files are not
   copied to this PC.

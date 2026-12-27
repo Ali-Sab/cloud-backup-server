@@ -45,7 +45,7 @@ function classifySync({ localSha, localSize, localMtimeMs, baseSha, server }) {
  *   indexPatch: a field to merge into the index entry when state === 'done' (the server base moved).
  */
 function decideEntry({ entry, local, server, forceUpload = false }) {
-  const baseSha = entry && entry.serverSha256 ? entry.serverSha256 : null;
+  const baseSha = indexBase(entry);
   const localSha = local && local.sha256 ? local.sha256 : null;
   let state;
   if (localSha !== null && forceUpload) state = server ? 'outdated' : 'new';
@@ -55,6 +55,11 @@ function decideEntry({ entry, local, server, forceUpload = false }) {
     expectedServerSha: server ? server.sha256 : '',
     indexPatch: state === 'done' && server ? { serverSha256: server.sha256 } : null,
   };
+}
+
+/** The server sha the index entry last synced with, or null when none is known. */
+function indexBase(entry) {
+  return entry && typeof entry.serverSha256 === 'string' && entry.serverSha256 ? entry.serverSha256 : null;
 }
 
 /** Index entry for local content whose hash is cached and whose server base is last known. */
@@ -67,4 +72,4 @@ function syncedIndexEntry(local, sha256) {
   return localIndexEntry(local, sha256, sha256);
 }
 
-module.exports = { classifySync, decideEntry, localIndexEntry, syncedIndexEntry };
+module.exports = { classifySync, decideEntry, indexBase, localIndexEntry, syncedIndexEntry };

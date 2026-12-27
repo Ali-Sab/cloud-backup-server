@@ -14,7 +14,7 @@ const {
   isSafeId, toId, bodyError, isTemporary, isAuthDown, checkDetails, pickTarget, codeOf, isRunState,
   hashError, isVersionShape, caseInsensitiveRoot,
 } = require('./engine-common');
-const { decideEntry, localIndexEntry, syncedIndexEntry } = require('./sync-state');
+const { decideEntry, indexBase, localIndexEntry, syncedIndexEntry } = require('./sync-state');
 const { uploadAll, backupFileUnlocked } = require('./engine-upload');
 const { restoreUnlocked, download } = require('./engine-restore');
 
@@ -239,13 +239,30 @@ class BackupEngine {
     });
   }
 
+  /**
+   * Writes the server's current version over a local file only when the local
+   * content is in live server history and still equals its index base when known
+   * (candidate was server_newer). Never uploads.
+   * @returns {Promise<{status:'restored'|'already'}>}
+   */
+  downloadServerNewer(folderId, relPath, link, { signal, exclusions } = {}) {
+    const id = toId(folderId);
+    if (id === null) return Promise.reject(new EngineError('invalid_argument'));
+    return this._withFolder(id, async () => {
+      const { status } = await restoreUnlocked(this, id, relPath, null, {
+        replaceNewer: true, expectLink: link, signal, exclusions,
+      });
+      return { status };
+    });
+  }
+
   /** True while the folder queue has work (a run, a file action or a scan). */
   isBusy(folderId) {
     const id = toId(folderId);
     return id !== null && this._tails.has(String(id));
   }
 
-  /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'|'server_newer'|'conflict'>, cloudOnly:object[]}>} */
+  /** @returns {Promise<{rootOk:boolean, complete:boolean, statuses:Object<string,'done'|'outdated'|'new'|'server_newer'|'conflict'>, cloudOnly:object[], replaceable:{path:string, size:number, sha256:string}[], skippedPaths:string[]}>} */
   localStatus(folderId, { exclusions = null } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
@@ -988,7 +1005,10 @@ class BackupEngine {
       fs: this.fs, exclusions: ex, collectExcluded: Number.MAX_SAFE_INTEGER,
     });
     if (!scan.rootOk) {
-      return { rootOk: false, complete: false, statuses: {}, cloudOnly: [], skippedPaths: [...this._skipSet(id)] };
+      return {
+        rootOk: false, complete: false, statuses: {}, cloudOnly: [], replaceable: [],
+        skippedPaths: [...this._skipSet(id)],
+      };
     }
 
     const remote = await this._listAllFiles(id);
@@ -1000,6 +1020,7 @@ class BackupEngine {
     const index = this._indexFor(id, link);
     // Null prototype, so a file named like an Object property gets its own key.
     const statuses = Object.create(null);
+    const replaceable = [];
     let complete = scan.complete;
     let indexChanged = false;
     let hashes = 0;
@@ -1067,6 +1088,13 @@ class BackupEngine {
         }
       }
       statuses[e.path] = r.state;
+      // Candidate list only: cached local hash can be stale; replace-time re-checks losslessness.
+      // Legacy entries with no serverSha256 (v1 / mtime-only server_newer) are included.
+      const base = indexBase(old);
+      if (!cheap && r.state === 'server_newer' && server && local.sha256 !== null
+        && (base === null || (local.sha256 === base && server.sha256 !== base))) {
+        replaceable.push({ path: e.path, size: server.size, sha256: server.sha256 });
+      }
       if (!cheap && r.indexPatch && local.sha256 !== null) {
         const baseEntry = index.entries[e.path] || localIndexEntry(local, local.sha256, null);
         index.entries[e.path] = { ...baseEntry, ...r.indexPatch };
@@ -1078,7 +1106,7 @@ class BackupEngine {
     // Excluded paths are not backed up on purpose, so the tree must not count them as
     // unbacked (a file with no status made its folder read "Not backed up").
     const skippedPaths = [...skip, ...(scan.excludedPaths || [])];
-    if (cheap) return { rootOk: true, complete, statuses, cloudOnly: [], skippedPaths };
+    if (cheap) return { rootOk: true, complete, statuses, cloudOnly: [], replaceable: [], skippedPaths };
 
     const localPaths = new Set(scan.entries.map((e) => e.path));
     const blocked = new Set([...scan.errors.map((e) => e.path), ...scan.skipped.map((s) => s.path)]);
@@ -1088,7 +1116,7 @@ class BackupEngine {
       && !isUnder(f.path, blocked)
       && !ex.match(f.path, false));
 
-    return { rootOk: true, complete, statuses, cloudOnly, skippedPaths };
+    return { rootOk: true, complete, statuses, cloudOnly, replaceable, skippedPaths };
   }
 }
 

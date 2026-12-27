@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * Downloads the server-only files of a linked folder, or of one folder in it.
- * One job at a time, one file at a time. The engine never changes an existing file.
+ * Downloads the server-only files of a linked folder, or of one folder in it,
+ * along with newer server files that can safely replace the local copy.
+ * One job at a time, one file at a time.
  */
 
 const { AppError } = require('./errors');
@@ -21,7 +22,7 @@ const PATH_CODES = new Set(['invalid_local_name', 'local_not_file', 'symlink_tar
   'unsupported_path', 'local_changed', 'file_in_use', 'file_not_found', 'version_not_found', 'excluded']);
 const FULL_CODES = new Set(['ENOSPC', 'EDQUOT']);
 
-/** @typedef {{path:string, size:number}} MissingFile */
+/** @typedef {{path:string, size:number, replace?:true}} DownloadFile */
 
 /** @typedef {{folderId:number, prefix:string, state:'running'|'done'|'cancelled'|'stopped'|'disk_full',
  *   reason:string|null, total:number, done:number, failed:number, bytesTotal:number, bytesDone:number,
@@ -58,10 +59,10 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
       if (own.cancelled) return end(own, state, 'cancelled');
       let failure = null;
       try {
-        const { status } = await engine.downloadMissing(state.folderId, file.path, link, {
-          signal: own.abort.signal,
-          exclusions,
-        });
+        const opts = { signal: own.abort.signal, exclusions };
+        const { status } = file.replace === true
+          ? await engine.downloadServerNewer(state.folderId, file.path, link, opts)
+          : await engine.downloadMissing(state.folderId, file.path, link, opts);
         if (status === 'name_clash') failure = 'name_clash';
         else {
           state.done += 1;
@@ -99,23 +100,28 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
   }
 
   /** The set that a download of this view fetches. `list` and `start` both read it here.
-   * @returns {Promise<{exclusions:object, files:MissingFile[]}>} */
+   * @returns {Promise<{exclusions:object, files:DownloadFile[]}>} */
   async function missing(id, prefix) {
     // One fetch of the rules: localStatus and every download use the same list.
     const exclusions = await engine.getExclusions(id);
     const status = await engine.localStatus(id, { exclusions });
     if (status.rootOk === false) throw new AppError('root_unavailable');
-    const files = status.cloudOnly
-      .filter((f) => prefix === '' || f.path.startsWith(prefix + '/'))
+    const below = (p) => prefix === '' || p.startsWith(prefix + '/');
+    const files = status.cloudOnly.filter((f) => below(f.path))
       .map((f) => ({ path: f.path, size: f.current.size }));
+    // replaceable is a candidate list from cached hashes: a file may have changed locally since
+    // the list was made; downloadServerNewer re-hashes and fails safely with local_changed.
+    const replace = (status.replaceable || []).filter((f) => below(f.path))
+      .map((f) => ({ path: f.path, size: f.size, replace: true }));
+    const all = files.concat(replace);
     // A bad size from the server would make the space check pass.
-    if (!files.every((f) => Number.isSafeInteger(f.size) && f.size >= 0)) {
+    if (!all.every((f) => Number.isSafeInteger(f.size) && f.size >= 0)) {
       throw new AppError('server_unavailable');
     }
-    return { exclusions, files };
+    return { exclusions, files: all };
   }
 
-  /** @returns {Promise<{files:MissingFile[]}>} */
+  /** @returns {Promise<{files:DownloadFile[]}>} */
   async function list(folderId, prefix) {
     const id = target(folderId, prefix);
     const { files } = await missing(id, prefix);

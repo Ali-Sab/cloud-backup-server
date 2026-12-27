@@ -26,21 +26,25 @@ const item = (filePath, size = 10) => ({
   current: { id: 1, version: 1, sha256: 'a'.repeat(64), size, mtime_ms: 1 },
 });
 const items = (...paths) => paths.map((p) => item(p));
+const replaceableItem = (filePath, size = 10) => ({
+  path: filePath, size, sha256: 'b'.repeat(64),
+});
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const restored = async () => ({ status: 'restored' });
 const engineError = (code, extra) => new EngineError(code, extra);
 
 /** A downloader over a fake engine. `cloud` is what localStatus reports as cloud-only. */
-function setup(cloud = items('a', 'b', 'c'), { statfs, rootOk = true } = {}) {
+function setup(cloud = items('a', 'b', 'c'), { statfs, rootOk = true, replaceable = [] } = {}) {
   const root = makeTmp();
   const config = { serverUrl: SERVER_URL, folders: { [ID]: { localPath: root } } };
   const exclusions = compileExclusions([]);
   const engine = {
     getExclusions: jest.fn(async () => exclusions),
     localStatus: jest.fn(async () => ({
-      rootOk, complete: true, statuses: {}, cloudOnly: cloud, skippedPaths: [],
+      rootOk, complete: true, statuses: {}, cloudOnly: cloud, replaceable, skippedPaths: [],
     })),
     downloadMissing: jest.fn(restored),
+    downloadServerNewer: jest.fn(restored),
   };
   const events = [];
   const send = jest.fn((channel, payload) => events.push([channel, copy(payload)]));
@@ -49,7 +53,8 @@ function setup(cloud = items('a', 'b', 'c'), { statfs, rootOk = true } = {}) {
     engine, getConfig: () => config, send, fs: fsWith({ statfs: space }),
   });
   const paths = () => engine.downloadMissing.mock.calls.map((c) => c[1]);
-  return { root, config, engine, send, events, statfs: space, downloader, paths, exclusions };
+  const newerPaths = () => engine.downloadServerNewer.mock.calls.map((c) => c[1]);
+  return { root, config, engine, send, events, statfs: space, downloader, paths, newerPaths, exclusions };
 }
 
 const finished = (downloader) => waitFor(() => {
@@ -1013,5 +1018,192 @@ describe('with the real engine', () => {
     });
     expect(listTree(h.root)).toEqual(['A.jpg']);
     expect(read(h.root, 'A.jpg')).toBe('upper');
+  });
+});
+
+describe('newer server files in the list and the start', () => {
+  test('the list puts cloud-only files first, then replaceable files with replace:true', async () => {
+    const cloud = [item('z', 3), item('d/b', 5), item('d/e/a', 0), item('dx/a', 7)];
+    const replaceable = [replaceableItem('d/r', 4), replaceableItem('r2', 6)];
+    const t = setup(cloud, { replaceable });
+    await expect(t.downloader.list(ID, '')).resolves.toStrictEqual({
+      files: [
+        { path: 'z', size: 3 },
+        { path: 'd/b', size: 5 },
+        { path: 'd/e/a', size: 0 },
+        { path: 'dx/a', size: 7 },
+        { path: 'd/r', size: 4, replace: true },
+        { path: 'r2', size: 6, replace: true },
+      ],
+    });
+    await delay(10);
+    expect(t.engine.downloadMissing).not.toHaveBeenCalled();
+    expect(t.engine.downloadServerNewer).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(t.statfs).not.toHaveBeenCalled();
+    expect(listTree(t.root)).toEqual([]);
+  });
+
+  test('a prefix filters replaceable files below that folder with the same boundary rule', async () => {
+    const cloud = [item('d/c', 1)];
+    const replaceable = [
+      replaceableItem('d/r', 4), replaceableItem('d/e/r', 5),
+      replaceableItem('dx/r', 6), replaceableItem('top', 7),
+    ];
+    const t = setup(cloud, { replaceable });
+    await expect(t.downloader.list(ID, 'd')).resolves.toStrictEqual({
+      files: [
+        { path: 'd/c', size: 1 },
+        { path: 'd/r', size: 4, replace: true },
+        { path: 'd/e/r', size: 5, replace: true },
+      ],
+    });
+    await expect(t.downloader.list(ID, 'd/e')).resolves.toStrictEqual({
+      files: [{ path: 'd/e/r', size: 5, replace: true }],
+    });
+    await expect(t.downloader.list(ID, 'dx')).resolves.toStrictEqual({
+      files: [{ path: 'dx/r', size: 6, replace: true }],
+    });
+  });
+
+  test('start sends cloud files to downloadMissing and replaceable files to downloadServerNewer', async () => {
+    const cloud = [item('a', 2), item('d/b', 3)];
+    const replaceable = [replaceableItem('r', 4), replaceableItem('d/s', 5)];
+    const t = setup(cloud, { replaceable });
+    await expect(run(t)).resolves.toMatchObject({
+      state: 'done', total: 4, done: 4, failed: 0, bytesTotal: 14, bytesDone: 14,
+    });
+    const link = { serverUrl: SERVER_URL, root: t.root };
+    const { exclusions } = t;
+    const signal = expect.any(AbortSignal);
+    expect(t.engine.downloadMissing.mock.calls).toEqual([
+      [ID, 'a', link, { signal, exclusions }],
+      [ID, 'd/b', link, { signal, exclusions }],
+    ]);
+    expect(t.engine.downloadServerNewer.mock.calls).toEqual([
+      [ID, 'r', link, { signal, exclusions }],
+      [ID, 'd/s', link, { signal, exclusions }],
+    ]);
+    const signals = [...t.engine.downloadMissing.mock.calls, ...t.engine.downloadServerNewer.mock.calls]
+      .map((c) => c[3].signal);
+    expect(new Set(signals).size).toBe(1);
+  });
+
+  test('a start with only replaceable files runs them through downloadServerNewer', async () => {
+    const t = setup([], { replaceable: [replaceableItem('r', 6)] });
+    await expect(run(t)).resolves.toMatchObject({ state: 'done', total: 1, done: 1, bytesTotal: 6, bytesDone: 6 });
+    expect(t.engine.downloadMissing).not.toHaveBeenCalled();
+    expect(t.newerPaths()).toEqual(['r']);
+  });
+
+  test('the disk check adds cloud-only and replaceable bytes together', async () => {
+    const total = 3 * MiB + 2 * MiB;
+    const free = (bytes) => jest.fn(async () => ({ bavail: bytes / 4096, bsize: 4096 }));
+    const cloud = [item('d/a', 3 * MiB)];
+    const replaceable = [replaceableItem('d/r', 2 * MiB)];
+
+    const ok = setup(cloud, { replaceable, statfs: free(total + MARGIN) });
+    await expect(run(ok, 'd')).resolves.toMatchObject({
+      state: 'done', total: 2, bytesTotal: total, bytesDone: total,
+    });
+    expect(ok.paths()).toEqual(['d/a']);
+    expect(ok.newerPaths()).toEqual(['d/r']);
+
+    const need = total + MARGIN;
+    const short = free(need - 4096);
+    const t = setup(cloud, { replaceable, statfs: short });
+    await expect(t.downloader.start(ID, 'd'))
+      .resolves.toEqual({ started: false, reason: 'not_enough_space', need, free: need - 4096 });
+    expect(t.engine.downloadMissing).not.toHaveBeenCalled();
+    expect(t.engine.downloadServerNewer).not.toHaveBeenCalled();
+  });
+
+  test.each([-1, 1.5, NaN, '10', null, undefined, 2 ** 53])(
+    'a replaceable size of %j refuses the list and the start', async (size) => {
+      const t = setup([item('a')], { replaceable: [{ ...replaceableItem('r'), size }] });
+      await expect(t.downloader.list(ID, ''))
+        .rejects.toMatchObject({ name: 'AppError', code: 'server_unavailable' });
+      await expect(t.downloader.start(ID, ''))
+        .rejects.toMatchObject({ name: 'AppError', code: 'server_unavailable' });
+      expect(t.engine.downloadMissing).not.toHaveBeenCalled();
+      expect(t.engine.downloadServerNewer).not.toHaveBeenCalled();
+    });
+
+  test('for each prefix the listed files are exactly the downloaded files, with replace flags', async () => {
+    const cloud = [item('z', 3), item('d/b', 5), item('d/e/a', 0), item('dx/a', 7)];
+    const replaceable = [
+      replaceableItem('d/r', 4), replaceableItem('d/e/r', 5),
+      replaceableItem('dx/r', 6), replaceableItem('top', 7),
+    ];
+    for (const prefix of ['', 'd', 'd/e', 'dx']) {
+      const t = setup(cloud, { replaceable });
+      const { files } = await t.downloader.list(ID, prefix);
+      await run(t, prefix);
+      expect(files.map((f) => f.path)).toEqual([...t.paths(), ...t.newerPaths()]);
+      expect(files.filter((f) => f.replace === true).map((f) => f.path)).toEqual(t.newerPaths());
+      expect(files.filter((f) => f.replace !== true).map((f) => f.path)).toEqual(t.paths());
+    }
+  });
+
+  test('a cancel during a replace aborts the replace call and keeps only finished files', async () => {
+    const t = setup([item('a', 10)], { replaceable: [replaceableItem('r', 5)] });
+    t.engine.downloadServerNewer.mockImplementation((_folderId, _rel, _link, options) => new Promise((resolve, reject) => {
+      const stop = () => reject(engineError('cancelled'));
+      if (options.signal.aborted) stop();
+      else options.signal.addEventListener('abort', stop, { once: true });
+    }));
+    await t.downloader.start(ID, '');
+    await waitFor(() => t.engine.downloadServerNewer.mock.calls.length === 1);
+    t.downloader.cancel();
+    await finished(t.downloader);
+    expect(t.downloader.state()).toMatchObject({
+      state: 'cancelled', reason: null, total: 2, done: 1, failed: 0, bytesDone: 10, failures: [],
+    });
+    expect(t.engine.downloadServerNewer.mock.calls[0][3].signal.aborted).toBe(true);
+    expect(t.newerPaths()).toEqual(['r']);
+  });
+
+  test('a stop error from downloadServerNewer stops the job with that reason', async () => {
+    const t = setup([item('a', 10)], { replaceable: [replaceableItem('r', 5), replaceableItem('s', 5)] });
+    t.engine.downloadServerNewer.mockRejectedValueOnce(engineError('folder_in_bin'));
+    await expect(run(t)).resolves.toMatchObject({
+      state: 'stopped', reason: 'folder_in_bin', total: 3, done: 1, failed: 0,
+    });
+    expect(t.newerPaths()).toEqual(['r']);
+  });
+
+  test('a name_clash from downloadServerNewer is a failure of that file and the job goes on', async () => {
+    const t = setup([item('a', 10)], { replaceable: [replaceableItem('r', 5), replaceableItem('s', 5)] });
+    t.engine.downloadServerNewer
+      .mockResolvedValueOnce({ status: 'name_clash' })
+      .mockResolvedValueOnce({ status: 'restored' });
+    await expect(run(t)).resolves.toMatchObject({
+      state: 'done', total: 3, done: 2, failed: 1, bytesDone: 15,
+      failures: [{ path: 'r', code: 'name_clash' }],
+    });
+    expect(t.newerPaths()).toEqual(['r', 's']);
+  });
+
+  test('a local_changed from downloadServerNewer is a per-file failure and does not stop the job', async () => {
+    const replaceable = Array.from({ length: 6 }, (_, i) => replaceableItem('r' + i, 1));
+    const t = setup([item('a', 10)], { replaceable });
+    t.engine.downloadServerNewer.mockRejectedValue(engineError('local_changed'));
+    await expect(run(t)).resolves.toMatchObject({
+      state: 'done', total: 7, done: 1, failed: 6, bytesDone: 10,
+    });
+    expect(t.downloader.state().failures).toEqual(replaceable.map((f) => ({ path: f.path, code: 'local_changed' })));
+    expect(t.newerPaths()).toEqual(replaceable.map((f) => f.path));
+  });
+
+  test('a per-file failure from downloadServerNewer is counted and the next replace still runs', async () => {
+    const t = setup([], { replaceable: [replaceableItem('r', 5), replaceableItem('s', 5)] });
+    t.engine.downloadServerNewer
+      .mockRejectedValueOnce(engineError('download_failed'))
+      .mockResolvedValueOnce({ status: 'restored' });
+    await expect(run(t)).resolves.toMatchObject({
+      state: 'done', total: 2, done: 1, failed: 1, bytesDone: 5,
+      failures: [{ path: 'r', code: 'download_failed' }],
+    });
+    expect(t.newerPaths()).toEqual(['r', 's']);
   });
 });

@@ -165,7 +165,7 @@ describe('change scan fields on folder cards', () => {
     path: '/data/docs',
   };
 
-  function boot(changes) {
+  function boot(changes, links = { 7: '/data/docs' }) {
     if (window.Dashboard && typeof window.Dashboard.hide === 'function') window.Dashboard.hide();
     document.body.innerHTML = `
       <div id="file-browser" class="hidden"></div>
@@ -184,7 +184,7 @@ describe('change scan fields on folder cards', () => {
       })),
     };
     window.electronAPI = {
-      getFolderLinks: jest.fn(async () => ({ ok: true, data: { links: { 7: '/data/docs' } } })),
+      getFolderLinks: jest.fn(async () => ({ ok: true, data: { links } })),
       getAppState: jest.fn(async () => ({ ok: true, data: { autoBackup: true } })),
       getSchedulerState: jest.fn(async () => ({ ok: true, data: { states: {}, unclean: {} } })),
       getChanges: jest.fn(async () => ({ ok: true, data: changes })),
@@ -251,5 +251,54 @@ describe('change scan fields on folder cards', () => {
       text: 'Out of date · 2 files waiting to back up',
       tone: 'warn',
     });
+  });
+
+  const newerBtn = () => document.querySelector('.folder-card .download-newer-btn');
+
+  test('the Download newer files button shows with its label and title when newer files exist', async () => {
+    boot({ 7: { ok: true, changed: 0, conflicts: 0, serverNewer: 2 } });
+    await window.Dashboard.show();
+    const btn = newerBtn();
+    expect(btn).toBeTruthy();
+    expect(btn.classList.contains('hidden')).toBe(false);
+    expect(btn.textContent).toBe('Download newer files');
+    expect(btn.getAttribute('title')).toBe('Download newer files and files that are only on the server');
+  });
+
+  test.each([
+    ['no newer files', { 7: { ok: true, changed: 3, conflicts: 0, serverNewer: 0 } }, { 7: '/data/docs' }],
+    ['a failed change scan', { 7: { ok: false, changed: 0, conflicts: 0, serverNewer: 3 } }, { 7: '/data/docs' }],
+    ['an unlinked folder', { 7: { ok: true, changed: 0, conflicts: 0, serverNewer: 3 } }, {}],
+    ['no change scan yet', {}, { 7: '/data/docs' }],
+  ])('the Download newer files button is hidden with %s', async (_label, changes, links) => {
+    boot(changes, links);
+    await window.Dashboard.show();
+    const btn = newerBtn();
+    expect(!btn || btn.classList.contains('hidden')).toBe(true);
+  });
+
+  test('clicking Download newer files opens the Files view with the download option', async () => {
+    boot({ 7: { ok: true, changed: 0, conflicts: 0, serverNewer: 1 } });
+    await window.Dashboard.show();
+    newerBtn().click();
+    expect(window.Files.show.mock.calls).toEqual([[7, '/data/docs', 'Docs', { download: true }]]);
+  });
+
+  test('an onFolderChanges event updates the Download newer files button', async () => {
+    const listeners = boot({});
+    await window.Dashboard.show();
+    expect(newerBtn().classList.contains('hidden')).toBe(true);
+
+    listeners[0]({ folderId: 7, ok: true, changed: 0, conflicts: 0, serverNewer: 3 });
+    await flush();
+    expect(newerBtn().classList.contains('hidden')).toBe(false);
+
+    listeners[0]({ folderId: 7, ok: true, changed: 0, conflicts: 0, serverNewer: 0 });
+    await flush();
+    expect(newerBtn().classList.contains('hidden')).toBe(true);
+
+    listeners[0]({ folderId: 7, ok: false, changed: 0, conflicts: 0, serverNewer: 4 });
+    await flush();
+    expect(newerBtn().classList.contains('hidden')).toBe(true);
   });
 });

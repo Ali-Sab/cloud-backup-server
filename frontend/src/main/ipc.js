@@ -11,6 +11,7 @@ const { SignInError } = require('./signin');
 const { isPlainObject } = require('./file-util');
 const { toId } = require('./engine-common');
 const { UNSUPPORTED_STATE } = require('./updater');
+const { appInfo, linkUrl, releaseNotesUrl } = require('./app-info');
 
 const CHANNELS = Object.freeze({
   getAppState: 'app:get-state',
@@ -52,6 +53,11 @@ const CHANNELS = Object.freeze({
   openReleasePage: 'updates:release-page',
   getUpdatePrompt: 'updates:prompt',
   answerUpdatePrompt: 'updates:answer',
+  getAppInfo: 'app:info',
+  openLink: 'app:open-link',
+  takeNavigation: 'app:take-navigation',
+  showLog: 'app:show-log',
+  openReleaseNotes: 'app:open-release-notes',
 });
 
 const EVENTS = Object.freeze({
@@ -63,6 +69,7 @@ const EVENTS = Object.freeze({
   FOLDER_CHANGES: 'folder-changes',
   UPDATE_STATE: 'update-state',
   UPDATE_PROMPT: 'update-prompt',
+  NAVIGATE: 'navigate',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -201,6 +208,8 @@ function createHandlers({
   loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
   changeScan = NO_CHANGE_SCAN, updater = NO_UPDATER,
   updatePrompt = NO_PROMPT,
+  getAppInfo = () => appInfo({ version: '' }), openExternal = async () => {},
+  takeNavigation = () => null, showLog = () => {},
 }) {
   // Single-file downloads that run now. A cancel, a sign-out or an account change aborts them.
   const restores = new Map();
@@ -453,11 +462,35 @@ function createHandlers({
       if (choice !== 'update' && choice !== 'later' && choice !== 'never') throw invalidArgument();
       return updatePrompt.answer(choice);
     },
+
+    [CHANNELS.getAppInfo]: async () => getAppInfo(),
+
+    // The renderer sends no URL, version or path: main builds or holds each one.
+    [CHANNELS.openLink]: async (id) => {
+      const url = linkUrl(id, getAppInfo());
+      if (!url) throw invalidArgument();
+      await openExternal(url);
+      return {};
+    },
+
+    [CHANNELS.openReleaseNotes]: async () => {
+      const url = releaseNotesUrl(updater.state().version);
+      if (!url) throw invalidArgument();
+      await openExternal(url);
+      return {};
+    },
+
+    [CHANNELS.takeNavigation]: async () => takeNavigation(),
+
+    [CHANNELS.showLog]: async () => {
+      showLog();
+      return {};
+    },
   };
 }
 
 /** Registers every handler with ipcMain. Untrusted senders get 'forbidden'. */
-function registerIpc({ ipcMain, handlers, isTrustedSender }) {
+function registerIpc({ ipcMain, handlers, isTrustedSender, onError = () => {} }) {
   for (const channel of Object.keys(handlers)) {
     ipcMain.handle(channel, async (event, ...args) => {
       if (!isTrustedSender(event)) return { ok: false, error: { code: 'forbidden' } };
@@ -468,6 +501,7 @@ function registerIpc({ ipcMain, handlers, isTrustedSender }) {
         // Only the code or the name is logged, because the message can hold a path.
         if (error.code === 'internal_error') {
           console.error('[ipc]', channel, err && (err.code || err.name));
+          onError(channel, err && (err.code || err.name));
         }
         return { ok: false, error };
       }

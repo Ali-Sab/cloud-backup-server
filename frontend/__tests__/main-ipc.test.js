@@ -1382,3 +1382,125 @@ describe('update prompt', () => {
       .resolves.toMatchObject({ phase: 'unsupported' });
   });
 });
+
+describe('the About, link, log and navigation channels', () => {
+  const HOME = 'https://github.com/Ali-Sab/cloud-backup-server';
+  const INFO = {
+    version: '0.1.1', electron: '33.2.0', chromium: '130.0.1', platform: 'win32', arch: 'x64',
+  };
+
+  function make(extra = {}) {
+    const deps = {
+      getAppInfo: jest.fn(() => INFO),
+      openExternal: jest.fn(async () => {}),
+      takeNavigation: jest.fn(() => ({ page: 'about', check: true })),
+      showLog: jest.fn(),
+      updater: { state: jest.fn(() => ({ phase: 'available', version: '9.9.9' })) },
+      ...extra,
+    };
+    const handlers = createHandlers({ ...makeDeps(), ...deps });
+    return { ...deps, handlers };
+  }
+
+  test('the channel and event names are pinned', () => {
+    expect(CHANNELS).toMatchObject({
+      getAppInfo: 'app:info',
+      openLink: 'app:open-link',
+      takeNavigation: 'app:take-navigation',
+      showLog: 'app:show-log',
+      openReleaseNotes: 'app:open-release-notes',
+    });
+    expect(EVENTS.NAVIGATE).toBe('navigate');
+  });
+
+  test('getAppInfo and takeNavigation pass the value through and take no argument', async () => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.getAppInfo]('x')).resolves.toBe(INFO);
+    await expect(t.handlers[CHANNELS.takeNavigation]('x')).resolves.toEqual({ page: 'about', check: true });
+    expect(t.getAppInfo.mock.calls).toEqual([[]]);
+    expect(t.takeNavigation.mock.calls).toEqual([[]]);
+  });
+
+  test('showLog opens the fixed log, whatever the renderer sends', async () => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.showLog]('/etc/passwd')).resolves.toStrictEqual({});
+    expect(t.showLog.mock.calls).toEqual([[]]);
+  });
+
+  test.each([
+    ['source', HOME],
+    ['issues', HOME + '/issues/new?body=Cloud%20Backup%200.1.1%2C%20Windows%2C%20x64%0A%0A'],
+    ['licence', HOME + '/blob/main/LICENSE'],
+  ])('openLink %s opens exactly its URL', async (id, url) => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.openLink](id, 'https://evil.example')).resolves.toStrictEqual({});
+    expect(t.openExternal.mock.calls).toEqual([[url]]);
+  });
+
+  test.each([
+    ['a URL', 'https://evil.example'], ['__proto__', '__proto__'], ['a number', 7], ['nothing', undefined],
+  ])('openLink with %s is invalid_argument and opens nothing', async (_label, id) => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.openLink](id)).rejects.toMatchObject(invalidArgument);
+    expect(t.openExternal).not.toHaveBeenCalled();
+  });
+
+  test('openReleaseNotes opens the page of the version that the updater has', async () => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.openReleaseNotes]('1.0.0', 'https://evil.example'))
+      .resolves.toStrictEqual({});
+    expect(t.openExternal.mock.calls).toEqual([[HOME + '/releases/tag/v9.9.9']]);
+  });
+
+  test.each([[null], ['../x'], ['']])('openReleaseNotes with the updater version %j opens nothing', async (version) => {
+    const t = make({ updater: { state: () => ({ phase: 'available', version }) } });
+    await expect(t.handlers[CHANNELS.openReleaseNotes]('1.0.0')).rejects.toMatchObject(invalidArgument);
+    expect(t.openExternal).not.toHaveBeenCalled();
+  });
+
+  test('a browser that does not open is an error', async () => {
+    const t = make({ openExternal: jest.fn(async () => { throw new Error('no browser'); }) });
+    await expect(t.handlers[CHANNELS.openLink]('source')).rejects.toThrow('no browser');
+    await expect(t.handlers[CHANNELS.openReleaseNotes]()).rejects.toThrow('no browser');
+  });
+
+  test('without the options nothing is pending and the version is empty', async () => {
+    const handlers = createHandlers(makeDeps());
+    await expect(handlers[CHANNELS.takeNavigation]()).resolves.toBeNull();
+    await expect(handlers[CHANNELS.showLog]()).resolves.toStrictEqual({});
+    await expect(handlers[CHANNELS.getAppInfo]()).resolves.toMatchObject({ version: '' });
+    await expect(handlers[CHANNELS.openReleaseNotes]()).rejects.toMatchObject(invalidArgument);
+    await expect(handlers[CHANNELS.openLink]('source')).resolves.toStrictEqual({});
+  });
+});
+
+describe('registerIpc onError', () => {
+  function run(handler, isTrustedSender = () => true) {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const registered = new Map();
+    const ipcMain = { handle: (channel, fn) => registered.set(channel, fn) };
+    const onError = jest.fn();
+    registerIpc({ ipcMain, handlers: { 'x:one': handler }, isTrustedSender, onError });
+    return { onError, call: () => registered.get('x:one')({}) };
+  }
+
+  test.each([
+    ['its code', Object.assign(new Error('/home/u/secret'), { code: 'ENOENT' }), 'ENOENT'],
+    ['its name', new TypeError('/home/u/secret'), 'TypeError'],
+  ])('an internal error reports the channel and %s only', async (_label, error, code) => {
+    const t = run(async () => { throw error; });
+    await t.call();
+    expect(t.onError.mock.calls).toEqual([['x:one', code]]);
+  });
+
+  test('a known error, a forbidden sender and a success report nothing', async () => {
+    const known = run(async () => { throw new AppError('not_linked'); });
+    const forbidden = run(async () => { throw new Error('boom'); }, () => false);
+    const good = run(async () => 1);
+    const bad = run(async () => { throw new Error('boom'); });
+    for (const t of [known, forbidden, good, bad]) await t.call();
+    for (const t of [known, forbidden, good]) expect(t.onError).not.toHaveBeenCalled();
+    // Positive control: the same wiring does report an internal error.
+    expect(bad.onError).toHaveBeenCalledTimes(1);
+  });
+});

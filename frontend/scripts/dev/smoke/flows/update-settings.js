@@ -7,7 +7,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const TITLE = "document.getElementById('update-title').textContent";
+const { version } = require('../../../../package.json');
+
+const VERSION = "document.getElementById('about-version').textContent";
 const STATUS = "document.getElementById('update-status').textContent";
 const ACTION = "document.getElementById('update-action-btn')";
 
@@ -15,6 +17,7 @@ async function openSettings(t) {
   await t.click('#header-avatar');
   await t.click('#avatar-dropdown-settings');
   await t.wait("!document.getElementById('settings').classList.contains('hidden')");
+  await t.click('#settings-tab-about');
 }
 
 module.exports = {
@@ -28,31 +31,28 @@ module.exports = {
     await t.wait("document.querySelector('.folder-card')");
     await openSettings(t);
 
-    // The installed version comes from the updater, and the first state is idle.
-    await t.wait(`${TITLE}.includes('0.1.0')`);
-    const idle = await t.eval(STATUS);
-    if (!idle.includes('Check for the newest version.')) {
-      t.fail('the idle status reads ' + JSON.stringify(idle));
-    }
+    // The installed version comes from the app, and the first state is idle.
+    await t.wait(`${VERSION} === ${JSON.stringify('Version ' + version)}`);
+    await t.wait(`${STATUS} === 'Check for the newest version.'`);
 
     // A check offers the fake version for download.
     await t.click('#update-action-btn');
-    await t.wait(`${STATUS}.includes('9.9.9')`);
+    await t.wait(`${STATUS} === 'Version 9.9.9 is ready to download.'`);
     await t.wait(`${ACTION}.textContent === 'Download'`);
 
-    // Every status the download passes is kept, so the 50% step cannot be
+    // Every percent the download passes is kept, so the 50% step cannot be
     // missed between two polls.
     await t.eval(`(() => {
-      const el = document.getElementById('update-status');
-      window.__updateStatuses = [el.textContent];
-      new MutationObserver(() => window.__updateStatuses.push(el.textContent))
+      const el = document.getElementById('update-percent');
+      window.__updatePercents = [el.textContent];
+      new MutationObserver(() => window.__updatePercents.push(el.textContent))
         .observe(el, { childList: true, characterData: true, subtree: true });
       return true;
     })()`);
     await t.click('#update-action-btn');
-    await t.wait(`${STATUS}.includes('ready to install')`);
-    const seen = await t.eval('window.__updateStatuses');
-    if (!seen.some((s) => s.includes('50%'))) {
+    await t.wait(`${STATUS} === 'Version 9.9.9 is ready to install.'`);
+    const seen = await t.eval('window.__updatePercents');
+    if (!seen.includes('50%')) {
       t.fail('the download never showed 50%: ' + JSON.stringify(seen));
     }
     await t.wait(`${ACTION}.textContent === 'Install and restart'`);
@@ -71,7 +71,7 @@ module.exports = {
     await t.click('#settings-close-btn');
     await t.wait("document.getElementById('settings').classList.contains('hidden')");
     await openSettings(t);
-    await t.wait(`${STATUS}.includes('ready to install')`);
+    await t.wait(`${STATUS} === 'Version 9.9.9 is ready to install.'`);
     await t.shot('update-settings-ready');
   },
 };

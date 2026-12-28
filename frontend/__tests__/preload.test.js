@@ -50,6 +50,11 @@ const INVOKE = [
   ['openReleasePage', 'updates:release-page', 0],
   ['getUpdatePrompt', 'updates:prompt', 0],
   ['answerUpdatePrompt', 'updates:answer', 1],
+  ['getAppInfo', 'app:info', 0],
+  ['openLink', 'app:open-link', 1],
+  ['takeNavigation', 'app:take-navigation', 0],
+  ['showLog', 'app:show-log', 0],
+  ['openReleaseNotes', 'app:open-release-notes', 0],
 ];
 
 const ON = [
@@ -61,6 +66,7 @@ const ON = [
   ['onFolderChanges', 'folder-changes', 'FOLDER_CHANGES'],
   ['onUpdateState', 'update-state', 'UPDATE_STATE'],
   ['onUpdatePrompt', 'update-prompt', 'UPDATE_PROMPT'],
+  ['onNavigate', 'navigate', 'NAVIGATE'],
 ];
 
 /** Loads the preload on a fresh Electron mock. */
@@ -79,12 +85,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 47 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 53 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(47);
+    expect(names).toHaveLength(53);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());

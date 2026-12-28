@@ -11,7 +11,7 @@ const { ICONS, SIZES, icon, setButtonIcon } = Icons;
 const NAMES = [
   'moon', 'sun', 'x', 'chevron-right', 'chevron-down', 'info', 'eye',
   'cloud-download', 'cloud-upload', 'trash', 'circle-check', 'arrow-up',
-  'circle-slash', 'circle', 'alert-triangle',
+  'circle-slash', 'circle', 'alert-triangle', 'external-link', 'folder-open',
 ];
 
 const svgOf = (el) => el.querySelector('svg.icon');
@@ -25,15 +25,26 @@ describe('Icons surface', () => {
     expect(typeof setButtonIcon).toBe('function');
   });
 
-  test('has exactly the 15 expected names', () => {
+  test('has exactly the 17 expected names', () => {
     expect(Object.keys(ICONS).sort()).toEqual([...NAMES].sort());
-    expect(Object.keys(ICONS)).toHaveLength(15);
+    expect(Object.keys(ICONS)).toHaveLength(17);
   });
 
   test('alert-triangle carries the Lucide path from the contract', () => {
     expect(ICONS['alert-triangle']).toBe(
       'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z '
       + 'M12 9v4 M12 17h.01',
+    );
+  });
+});
+
+describe('the link and folder icons', () => {
+  test('carry the Lucide paths from the design spec', () => {
+    expect(ICONS['external-link'])
+      .toBe('M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6');
+    expect(ICONS['folder-open']).toBe(
+      'm6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5'
+      + 'a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2',
     );
   });
 });

@@ -29,16 +29,33 @@ const { createChangeScan } = require('./change-scan');
 const { createUpdater } = require('./updater');
 const { createUpdatePrompt, DAY_MS, SCHEDULE } = require('./update-prompt');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
-const { APP_ID } = require('./app-identity');
+const { APP_ID, PRODUCT_NAME } = require('./app-identity');
+const { appInfo, linkUrl } = require('./app-info');
+const { buildMenuTemplate } = require('./app-menu');
+const { createLogger } = require('./logger');
 
 const PERMITTED = 'clipboard-sanitized-write';
 
+function appLogger(app) {
+  return createLogger({ file: path.join(app.getPath('userData'), 'logs', 'main.log') });
+}
+
 /** Starts the app. Defaults: signin.startSignIn and os.hostname. */
-async function startApp(electron, {
+async function startApp(electron, options) {
+  try {
+    return await boot(electron, options);
+  } catch (err) {
+    appLogger(electron.app).error('start', { code: err && (err.code || err.name) });
+    throw err;
+  }
+}
+
+async function boot(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
   keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {}, noticeWindowMs,
   loginItem = null, startHidden = false, electronUpdater = null, updaterFactory = null,
   updateSchedule = SCHEDULE, updateRemindMs = DAY_MS,
+  appVersion = null, openUrl = null, showItem = null,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
@@ -48,6 +65,8 @@ async function startApp(electron, {
   }
 
   let win = null;
+  // The page that the menu or tray asked for, until the renderer takes it.
+  let pendingPage = null;
   let tray = null;
   let booted = false;
 
@@ -83,6 +102,13 @@ async function startApp(electron, {
   }
 
   const userData = app.getPath('userData');
+  const version = appVersion || (typeof app.getVersion === 'function' ? app.getVersion() : '');
+  const logger = appLogger(app);
+  logger.info('start', { version, platform: process.platform });
+  // A monitor only watches: Electron keeps its own error box and exit.
+  process.on('uncaughtExceptionMonitor', (err) => {
+    logger.error('uncaught', { code: err && (err.code || err.name) });
+  });
   const configPath = path.join(userData, 'config.json');
   const indexDir = path.join(userData, 'index');
   const preloadPath = path.join(__dirname, '..', 'preload.js');
@@ -136,7 +162,7 @@ async function startApp(electron, {
     shell,
   });
   // One opener for the server link and the update page.
-  const openExternal = (url) => shell.openExternal(url);
+  const openExternal = openUrl || ((url) => shell.openExternal(url));
   const appState = createAppState({
     configPath,
     indexDir,
@@ -184,7 +210,18 @@ async function startApp(electron, {
     hashFile,
     emit: (progress) => send(EVENTS.BACKUP_PROGRESS, progress),
   });
-  const downloader = createDownloader({ engine, getConfig: () => appState.getConfig(), send });
+  const downloader = createDownloader({
+    engine,
+    getConfig: () => appState.getConfig(),
+    send: (channel, payload) => {
+      if (payload && payload.state !== 'running') {
+        logger.info('download', {
+          state: payload.state, reason: payload.reason || 'none', done: payload.done, failed: payload.failed,
+        });
+      }
+      send(channel, payload);
+    },
+  });
   const mediaDir = path.join(userData, 'media-tmp');
   const media = createMediaStore({ localFiles, engine, dir: mediaDir });
   const scheduler = createScheduler({
@@ -199,6 +236,16 @@ async function startApp(electron, {
       onState: (record) => {
         trayStatus.update();
         notifier.onRecord(record);
+        // Codes and counts only: a record can hold paths.
+        if (record && Number.isInteger(record.folderId)
+          && ['done', 'error', 'paused', 'watch_failed'].includes(record.state)) {
+          logger.info('backup', {
+            folder: record.folderId,
+            state: record.state,
+            code: (record.errors && record.errors[0] && record.errors[0].code) || record.reason || 'none',
+            errors: record.errors ? record.errors.length : 0,
+          });
+        }
         // A run just ended: count what is still not backed up.
         if (record && (record.state === 'done' || record.state === 'error')
           && Number.isInteger(record.folderId)) changeScan.refresh(record.folderId);
@@ -301,6 +348,12 @@ async function startApp(electron, {
       send: sendUpdate,
       openExternal,
       getFeed,
+      log: {
+        error: (line) => {
+          console.error(line);
+          logger.error('updater', { code: String(line).split(' ').pop() });
+        },
+      },
     });
   updatePrompt = createUpdatePrompt({
     updater,
@@ -310,7 +363,29 @@ async function startApp(electron, {
     send,
     schedule: updateSchedule,
     remindMs: updateRemindMs,
+    log: {
+      error: (line) => {
+        console.error(line);
+        logger.error('update-prompt');
+      },
+    },
   });
+
+  const info = () => appInfo({ version });
+  function openPage(page, check = false) {
+    pendingPage = { page, check };
+    showWindow();
+    // A new window has not loaded yet: its page takes pendingPage at boot.
+    send(EVENTS.NAVIGATE);
+  }
+  const menuActions = {
+    settings: () => openPage('settings'),
+    about: () => openPage('about'),
+    checkUpdates: () => openPage('about', true),
+    openLink: (id) => {
+      Promise.resolve(openExternal(linkUrl(id, info()))).catch(() => logger.error('open-link'));
+    },
+  };
 
   const handlers = createHandlers({
     appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
@@ -320,8 +395,30 @@ async function startApp(electron, {
     changeScan: changeScanForIpc,
     updater,
     updatePrompt,
+    getAppInfo: info,
+    openExternal,
+    takeNavigation: () => {
+      const page = pendingPage;
+      pendingPage = null;
+      return page;
+    },
+    showLog: () => {
+      // Written first, so that the file exists when the folder opens.
+      logger.info('show-log');
+      (showItem || ((file) => shell.showItemInFolder(file)))(logger.file);
+    },
   });
-  registerIpc({ ipcMain, handlers, isTrustedSender });
+  registerIpc({
+    ipcMain, handlers, isTrustedSender,
+    onError: (channel, code) => logger.error('ipc', { channel, code }),
+  });
+  // Replaces Electron's default menu, before the first window.
+  const { Menu } = electron;
+  if (Menu && typeof Menu.setApplicationMenu === 'function') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({
+      platform: process.platform, isDev: !app.isPackaged, appName: PRODUCT_NAME, actions: menuActions,
+    })));
+  }
   updater.start();
   updatePrompt.start();
 
@@ -350,6 +447,9 @@ async function startApp(electron, {
     });
     win = w;
     const contents = w.webContents;
+    contents.on('render-process-gone', (_event, details) => {
+      logger.error('renderer-gone', { reason: details && details.reason });
+    });
     // Set before the page loads, so no navigation or new window gets through.
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     for (const name of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
@@ -362,7 +462,10 @@ async function startApp(electron, {
     // Back at the window: scans older than 20 seconds are redone.
     w.on('focus', () => changeScan.refreshAll({ maxAgeMs: 20000 }));
     w.on('closed', () => {
-      if (win === w) win = null;
+      if (win === w) {
+        win = null;
+        pendingPage = null;
+      }
       media.releaseAll();
     });
     if (!app.isPackaged && process.env.NODE_ENV === 'development') contents.openDevTools();
@@ -370,6 +473,7 @@ async function startApp(electron, {
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     w.loadURL(APP_PAGE).catch((err) => {
       console.error('[main] page load failed:', err && (err.code || err.name));
+      logger.error('page-load', { code: err && (err.code || err.name) });
     });
     return w;
   }
@@ -405,6 +509,8 @@ async function startApp(electron, {
       }
       tray = createTray({
         electron, icon, tooltip: 'Cloud Backup', onOpen: trayOpen, onQuit: trayQuit,
+        onCheckUpdates: menuActions.checkUpdates, onSettings: menuActions.settings,
+        onAbout: menuActions.about,
       });
     } catch (err) {
       // A tray is optional. Without one, keepsRunning() decides whether to stay.
@@ -421,6 +527,7 @@ async function startApp(electron, {
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
   app.on('before-quit', () => {
+    logger.info('quit');
     scheduler.stop();
     changeScan.stop();
     updatePrompt.stop();

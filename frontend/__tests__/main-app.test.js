@@ -22,6 +22,14 @@ jest.mock('../src/main/scheduler', () => {
 });
 const { createScheduler } = require('../src/main/scheduler');
 
+// The real downloader, wrapped, so a test can send a job state through the app.
+jest.mock('../src/main/download-all', () => {
+  const actual = jest.requireActual('../src/main/download-all');
+  return { ...actual, createDownloader: jest.fn((deps) => actual.createDownloader(deps)) };
+});
+const { createDownloader } = require('../src/main/download-all');
+const { createTray } = require('../src/main/tray-icon');
+
 const SRC = path.join(__dirname, '../src');
 const PAGE = path.join(SRC, 'renderer', 'index.html');
 const SERVER = 'https://backup.example';
@@ -34,6 +42,7 @@ const CLOSED_PROXY = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', 
 const started = [];
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const realNodeEnv = process.env.NODE_ENV;
+const monitorsBefore = process.listeners('uncaughtExceptionMonitor');
 
 afterEach(() => {
   // Closing the windows stops each local watcher.
@@ -42,6 +51,9 @@ afterEach(() => {
   }
   Object.defineProperty(process, 'platform', realPlatform);
   process.env.NODE_ENV = realNodeEnv;
+  for (const listener of process.listeners('uncaughtExceptionMonitor')) {
+    if (!monitorsBefore.includes(listener)) process.removeListener('uncaughtExceptionMonitor', listener);
+  }
   jest.restoreAllMocks();
   cleanupTmp();
 });
@@ -76,6 +88,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
     return userData;
   });
   app.getAppPath = jest.fn(() => path.join(SRC, '..'));
+  app.getVersion = jest.fn(() => '7.7.7');
   fake.launchItems = [];
   app.setLoginItemSettings = jest.fn(({ openAtLogin, name }) => {
     fake.launchItems = openAtLogin ? [{ name, scope: 'user', enabled: true }] : [];
@@ -114,6 +127,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       this.loadURL = jest.fn(async () => {
         this.log.push('loadURL');
         fake.order.push('loadURL');
+        if (fake.loadError) throw fake.loadError;
       });
       this.restore = jest.fn();
       this.show = jest.fn();
@@ -161,6 +175,10 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
   }
   const Menu = {
     buildFromTemplate: jest.fn((template) => template),
+    setApplicationMenu: jest.fn((menu) => {
+      fake.appMenu = menu;
+      fake.order.push('menu');
+    }),
   };
   const nativeImage = {
     // An empty image means a missing or unreadable file.
@@ -197,7 +215,9 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       fetch: jest.fn((...args) => fake.netAnswer(...args)),
       request: jest.fn(() => { throw new Error('no stream request expected'); }),
     },
-    shell: { openExternal: jest.fn(async () => {}), openPath: jest.fn(async () => '') },
+    shell: {
+      openExternal: jest.fn(async () => {}), openPath: jest.fn(async () => ''), showItemInFolder: jest.fn(),
+    },
     protocol: { handle: jest.fn() },
     dialog: {
       showOpenDialog: jest.fn(async () => ({ canceled: true, filePaths: [] })),
@@ -435,7 +455,9 @@ describe('tray and keep-alive', () => {
     const [tray] = fake.trays;
     expect(tray.tooltip).toBe('Cloud Backup');
     expect(tray.menu.filter((item) => item.type !== 'separator').map((item) => item.label))
-      .toEqual(['Open Cloud Backup', 'Quit']);
+      .toEqual(['Open Cloud Backup', 'Check for Updates…', 'Settings…', 'About Cloud Backup', 'Quit']);
+    expect(tray.menu.map((item) => (item.type === 'separator' ? '-' : 'item')))
+      .toEqual(['item', '-', 'item', 'item', 'item', '-', 'item']);
     // The real placeholder asset is loaded, not an empty image.
     expect(fake.iconPaths).toHaveLength(1);
     expect(fake.iconPaths[0]).toMatch(/assets[/\\]tray\.png$/);
@@ -1824,5 +1846,267 @@ describe('updates', () => {
       signedOut.fake.electron.app.emit('before-quit');
       signedInApp.fake.electron.app.emit('before-quit');
     });
+  });
+});
+
+const HOME_URL = 'https://github.com/Ali-Sab/cloud-backup-server';
+const logFile = (fake) => path.join(fake.userData, 'logs', 'main.log');
+/** The log lines without their time, which each line must start with. */
+function logLines(fake) {
+  if (!fs.existsSync(logFile(fake))) return [];
+  return fs.readFileSync(logFile(fake), 'utf8').split('\n').filter(Boolean).map((line) => {
+    expect(line).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /);
+    return line.slice(line.indexOf(' ') + 1);
+  });
+}
+const linesOf = (fake, event) => logLines(fake).filter((line) => line.split(' ')[1] === event);
+const flatMenu = (items) => items.flatMap((item) => [item, ...flatMenu(item.submenu || [])]);
+function menuItem(items, label) {
+  const found = flatMenu(items).find((item) => item.label === label);
+  expect([label, !!found]).toEqual([label, true]);
+  return found;
+}
+
+describe('menus and navigation', () => {
+  const ITEMS = [
+    ['Check for Updates…', { page: 'about', check: true }],
+    ['Settings…', { page: 'settings', check: false }],
+    ['About Cloud Backup', { page: 'about', check: false }],
+  ];
+  const nothing = { ok: true, data: null };
+
+  test('the application menu is set before the first page loads', async () => {
+    const fake = await boot();
+    expect(fake.electron.Menu.setApplicationMenu).toHaveBeenCalledTimes(1);
+    expect(fake.order).toContain('menu');
+    expect(fake.order.indexOf('menu')).toBeLessThan(fake.order.indexOf('loadURL'));
+    expect(menuItem(fake.appMenu, 'Settings…').accelerator).toBe('CmdOrCtrl+,');
+  });
+
+  test.each([[false, true], [true, false]])('packaged %s: the developer items are there: %s', async (packaged, dev) => {
+    const fake = await boot({ packaged });
+    expect(flatMenu(fake.appMenu).some((item) => item.role === 'toggleDevTools')).toBe(dev);
+  });
+
+  describe.each(['tray', 'application'])('from the %s menu', (which) => {
+    const menuOf = (fake) => (which === 'tray' ? fake.trays[0].menu : fake.appMenu);
+
+    test.each(ITEMS)('%s with no window opens one that takes the page once', async (label, page) => {
+      const fake = await boot({}, { keepAlive: true });
+      fake.closeWindow(fake.windows[0]);
+      menuItem(menuOf(fake), label).click();
+      expect(fake.windows).toHaveLength(2);
+      await expect(fake.invoke('takeNavigation')).resolves.toStrictEqual({ ok: true, data: page });
+      await expect(fake.invoke('takeNavigation')).resolves.toStrictEqual(nothing);
+    });
+
+    test.each(ITEMS)('%s with an open window shows it and tells it', async (label, page) => {
+      const fake = await boot({}, { keepAlive: true });
+      const [win] = fake.windows;
+      menuItem(menuOf(fake), label).click();
+      expect(fake.windows).toHaveLength(1);
+      expect(win.focus).toHaveBeenCalledTimes(1);
+      expect(sent(win).filter(([channel]) => channel === 'navigate')).toEqual([['navigate', {}]]);
+      await expect(fake.invoke('takeNavigation')).resolves.toStrictEqual({ ok: true, data: page });
+    });
+  });
+
+  test('closing the window drops a page that it did not take', async () => {
+    const fake = await boot({}, { keepAlive: true });
+    menuItem(fake.trays[0].menu, 'Settings…').click();
+    fake.closeWindow(fake.windows[0]);
+    fake.electron.app.emit('second-instance');
+    expect(fake.windows).toHaveLength(2);
+    await expect(fake.invoke('takeNavigation')).resolves.toStrictEqual(nothing);
+  });
+
+  test('a tray without the new handlers ignores a click', () => {
+    class Tray { setToolTip() {} setContextMenu(menu) { this.menu = menu; } }
+    const tray = createTray({ electron: { Tray, Menu: { buildFromTemplate: (t) => t } } });
+    for (const [label] of ITEMS) {
+      const item = menuItem(tray.menu, label);
+      expect(() => item.click()).not.toThrow();
+    }
+  });
+
+  test('the Help links open the fixed URLs through openUrl', async () => {
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' });
+    const openUrl = jest.fn(async () => {});
+    const fake = await boot({}, { openUrl, appVersion: '0.1.1' });
+    menuItem(fake.appMenu, 'Source Code').click();
+    menuItem(fake.appMenu, 'Report a Problem').click();
+    menuItem(fake.appMenu, 'Licence').click();
+    expect(openUrl.mock.calls).toEqual([
+      [HOME_URL],
+      [`${HOME_URL}/issues/new?body=Cloud%20Backup%200.1.1%2C%20Linux%2C%20${process.arch}%0A%0A`],
+      [HOME_URL + '/blob/main/LICENSE'],
+    ]);
+    expect(fake.electron.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  test('without openUrl the shell opens the link', async () => {
+    const fake = await boot();
+    menuItem(fake.appMenu, 'Source Code').click();
+    expect(fake.electron.shell.openExternal.mock.calls).toEqual([[HOME_URL]]);
+  });
+
+  test('a link that does not open is logged and not left unhandled', async () => {
+    const openUrl = jest.fn(async () => { throw new Error('/usr/bin/xdg-open failed'); });
+    const fake = await boot({}, { openUrl });
+    menuItem(fake.appMenu, 'Source Code').click();
+    await waitFor(() => linesOf(fake, 'open-link').length === 1);
+    expect(linesOf(fake, 'open-link')).toEqual(['ERROR open-link']);
+  });
+});
+
+describe('app info and the log', () => {
+  test.each([
+    ['the appVersion option', { appVersion: '0.1.1' }, '0.1.1'],
+    ['the app', {}, '7.7.7'],
+  ])('the version comes from %s, in the info and the first log line', async (_label, deps, version) => {
+    const fake = await boot({}, deps);
+    await expect(fake.invoke('getAppInfo')).resolves.toStrictEqual({
+      ok: true,
+      data: {
+        version, electron: process.versions.electron || '', chromium: process.versions.chrome || '',
+        platform: process.platform, arch: process.arch,
+      },
+    });
+    expect(logLines(fake)[0]).toBe(`INFO start version=${version} platform=${process.platform}`);
+  });
+
+  test('showLog shows the log file with showItem', async () => {
+    const showItem = jest.fn();
+    const fake = await boot({}, { showItem });
+    await expect(fake.invoke('showLog')).resolves.toStrictEqual({ ok: true, data: {} });
+    expect(showItem.mock.calls).toEqual([[logFile(fake)]]);
+    expect(linesOf(fake, 'show-log')).toEqual(['INFO show-log']);
+    expect(fake.electron.shell.showItemInFolder).not.toHaveBeenCalled();
+  });
+
+  test('showLog uses the shell without showItem', async () => {
+    const fake = await boot();
+    await fake.invoke('showLog');
+    expect(fake.electron.shell.showItemInFolder.mock.calls).toEqual([[logFile(fake)]]);
+  });
+
+  test('a backup that ends is logged with codes, never a path', async () => {
+    const fake = await boot();
+    const { onState } = lastSchedulerDeps().opts;
+    onState({ folderId: 7, state: 'running' });
+    onState({ state: 'error' });
+    onState({
+      folderId: 7, state: 'error',
+      errors: [{ code: 'read_failed', path: 'private/diary.txt' }, { code: 'upload_failed' }],
+    });
+    onState({ folderId: 8, state: 'paused', reason: 'signed_out' });
+    onState({ folderId: 9, state: 'done', errors: [] });
+    onState({ folderId: 10, state: 'watch_failed' });
+    expect(linesOf(fake, 'backup')).toEqual([
+      'INFO backup folder=7 state=error code=read_failed errors=2',
+      'INFO backup folder=8 state=paused code=signed_out errors=0',
+      'INFO backup folder=9 state=done code=none errors=0',
+      'INFO backup folder=10 state=watch_failed code=none errors=0',
+    ]);
+    expect(fs.readFileSync(logFile(fake), 'utf8')).not.toContain('diary');
+  });
+
+  test('a download that ends is logged, and its states still reach the window', async () => {
+    const fake = await boot();
+    const [deps] = createDownloader.mock.calls[createDownloader.mock.calls.length - 1];
+    const running = { state: 'running', reason: null, done: 1, failed: 0, prefix: 'private/' };
+    const done = { state: 'done', reason: null, done: 3, failed: 1, prefix: 'private/' };
+    const full = { state: 'disk_full', reason: 'not_enough_space', done: 0, failed: 0 };
+    for (const state of [running, done, full]) deps.send('download-progress', state);
+    expect(linesOf(fake, 'download')).toEqual([
+      'INFO download state=done reason=none done=3 failed=1',
+      'INFO download state=disk_full reason=not_enough_space done=0 failed=0',
+    ]);
+    expect(sent(fake.windows[0])).toEqual([running, done, full].map((s) => ['download-progress', s]));
+  });
+
+  test('an updater failure is logged with its code', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const autoUpdater = new EventEmitter();
+    autoUpdater.checkForUpdates = jest.fn(async () => {
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND backup.example'), { code: 'ENOTFOUND' });
+    });
+    autoUpdater.setFeedURL = jest.fn();
+    const fake = await boot(
+      { packaged: true, config: config(), token: 'tok' },
+      { electronUpdater: { autoUpdater }, updateSchedule: null },
+    );
+    await fake.invoke('checkForUpdates');
+    await waitFor(() => linesOf(fake, 'updater').length > 0);
+    expect(linesOf(fake, 'updater')[0]).toBe('ERROR updater code=network');
+    expect(consoleError).toHaveBeenCalledWith('[updater] network');
+  });
+
+  test('a failed automatic check is logged', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const updater = {
+      start: jest.fn(), stop: jest.fn(),
+      state: jest.fn(() => ({ phase: 'idle', version: null, canInstall: true, currentVersion: '1.0.0' })),
+      check: jest.fn(() => { throw new Error('/home/u/secret'); }),
+    };
+    const fake = await boot({ config: config(), token: 'tok' }, {
+      updaterFactory: () => updater, updateSchedule: { firstDelayMs: 1, tickMs: 1000, everyMs: 1 },
+    });
+    await waitFor(() => linesOf(fake, 'update-prompt').length > 0);
+    expect(linesOf(fake, 'update-prompt')[0]).toBe('ERROR update-prompt');
+    fake.electron.app.emit('before-quit');
+  });
+
+  test('an internal IPC error is logged with the channel and code', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const updater = {
+      start: jest.fn(), stop: jest.fn(),
+      state: () => { throw Object.assign(new Error('/home/u/secret'), { code: 'EBOOM' }); },
+    };
+    const fake = await boot({}, { updaterFactory: () => updater });
+    await fake.invoke('getUpdateState');
+    expect(linesOf(fake, 'ipc')).toEqual(['ERROR ipc channel=updates:get-state code=EBOOM']);
+  });
+
+  test('a page that does not load and a renderer that dies are logged', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fake = fakeElectron();
+    fake.loadError = Object.assign(new Error('cannot load /home/u/x'), { code: 'ERR_FAILED' });
+    await startApp(fake.electron);
+    fake.windows[0].webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    await waitFor(() => linesOf(fake, 'page-load').length > 0);
+    expect(linesOf(fake, 'page-load')).toEqual(['ERROR page-load code=ERR_FAILED']);
+    expect(linesOf(fake, 'renderer-gone')).toEqual(['ERROR renderer-gone reason=crashed']);
+  });
+
+  test('the quit is logged', async () => {
+    const fake = await boot();
+    expect(linesOf(fake, 'quit')).toEqual([]);
+    fake.electron.app.emit('before-quit');
+    expect(linesOf(fake, 'quit')).toEqual(['INFO quit']);
+  });
+
+  test('an uncaught exception logs its code only and keeps the default behaviour', async () => {
+    const handlers = process.listenerCount('uncaughtException');
+    const fake = await boot();
+    const added = process.listeners('uncaughtExceptionMonitor').filter((l) => !monitorsBefore.includes(l));
+    expect(added).toHaveLength(1);
+    // A handler of 'uncaughtException' would stop Electron's own error box and exit.
+    expect(process.listenerCount('uncaughtException')).toBe(handlers);
+    const before = logLines(fake).length;
+    added[0](Object.assign(new Error('open /home/u/secret.txt'), { code: 'EBOOM' }), 'uncaughtException');
+    const lines = logLines(fake).slice(before);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^ERROR \S+ code=EBOOM$/);
+  });
+
+  test.each([
+    ['its code', Object.assign(new Error('/home/u/secret'), { code: 'EPROXY' }), 'EPROXY'],
+    ['its name', new TypeError('/home/u/secret'), 'TypeError'],
+  ])('a failed start is logged once with %s, and still fails', async (_label, error, code) => {
+    const fake = fakeElectron();
+    fake.uiSession.setProxy.mockImplementation(async () => { throw error; });
+    await expect(startApp(fake.electron)).rejects.toBe(error);
+    expect(logLines(fake).filter((l) => l.startsWith('ERROR '))).toEqual([`ERROR start code=${code}`]);
   });
 });

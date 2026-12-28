@@ -61,3 +61,12 @@ test('the installers have fixed names without spaces', () => {
   expect(build.mac.artifactName).toBe('CloudBackup-${version}-mac.${ext}');
   expect(build.nsis.artifactName).toBe('CloudBackup-${version}-win-setup.${ext}');
 });
+
+test('the licence labels name AGPL v3, as the LICENSE file does', () => {
+  const fs = require('fs');
+  const read = (file) => fs.readFileSync(path.join(FRONTEND, file), 'utf8');
+  expect(read('../LICENSE')).toContain('GNU AFFERO GENERAL PUBLIC LICENSE');
+  expect(require('../package.json').license).toBe('AGPL-3.0-only');
+  expect(require('../package-lock.json').packages[''].license).toBe('AGPL-3.0-only');
+  expect(read('../README.md')).toContain('[GNU Affero General Public License v3.0](LICENSE)');
+});

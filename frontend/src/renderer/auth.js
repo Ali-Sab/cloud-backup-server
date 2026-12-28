@@ -4,7 +4,7 @@
  * The page never sees a token. The main process holds the sign-in state, and
  * the page reads it with getAppState and checks the session through the API.
  *
- * Exposes: window.Auth = { checkSession, showHome, signOut }
+ * Exposes: window.Auth = { checkSession, showHome, signOut, isSignedIn, hasSession }
  */
 
 'use strict';
@@ -49,7 +49,10 @@
 
     // Each checkSession call takes a number. A result for an older number is dropped.
     let seq = 0;
-    let signedIn = false;
+    // True on the home view, false under a status card, null before the first check ends.
+    let signedIn = null;
+    // True only when a card asks for a server or a sign-in. An error card does not know.
+    let signedOut = false;
     let lastSubject = '';
 
     const FAILED = { ok: false, error: { code: 'internal_error' } };
@@ -143,6 +146,7 @@
     }
 
     function showServerForm(errorText, value) {
+      signedOut = true;
       const label = make('label', 'Server address');
       const input = make('input', undefined, { id: 'server-url', type: 'url', placeholder: 'https://…' });
       label.setAttribute('for', 'server-url');
@@ -169,6 +173,7 @@
     }
 
     function showWaiting() {
+      signedOut = true;
       showSignedOut('card', [
         make('p', 'Continue in your browser…'),
         action('Cancel', cancelSignIn, 'cancel-sign-in-btn', 'btn-secondary'),
@@ -176,6 +181,7 @@
     }
 
     function showSignIn(app, errorText) {
+      signedOut = true;
       // Every sign-out and server change ends here. Folder ids repeat between accounts.
       if (window.Dashboard && window.Dashboard.reset) window.Dashboard.reset();
       const nodes = [
@@ -239,6 +245,8 @@
         showSignIn(app, signInError);
         return;
       }
+      // Confirmed by main, also when the server check below fails.
+      signedOut = false;
 
       try {
         const resp = await window.API.fetchSession();
@@ -489,7 +497,13 @@
       window.ThemePicker = { open: function () { setOpen(true); }, close: function () { setOpen(false); } };
     }());
 
-    window.Auth = { checkSession, showHome, signOut };
+    window.Auth = {
+      checkSession,
+      showHome,
+      signOut,
+      isSignedIn: function () { return !signedOut; },
+      hasSession: function () { return signedIn !== false; },
+    };
   }
 
   // ---- Exports (for Jest) -------------------------------------------------

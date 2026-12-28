@@ -14,14 +14,20 @@ jobs:
     steps:
       # Why: electron-builder uploads files in parallel. With no release yet, each
       # upload can make its own draft, and the files end up in two releases.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Create the draft if it does not exist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --draft --verify-tag --title "${TAG#v}" --notes ""
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
+          { echo "## What's new"; echo; git log --no-merges --format='- %s' ${prev:+"$prev.."}"$TAG"; } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --draft --verify-tag --title "${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
   build:
     needs: draft
     name: ${{ matrix.name }}

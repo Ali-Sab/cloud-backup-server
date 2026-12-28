@@ -1,12 +1,13 @@
 /**
- * Settings panel — appearance, notifications, server configuration.
+ * Settings panel. General: appearance, backups, notifications, server. About:
+ * version, updates, help, source and licence.
  *
  * Depends on: ui.js (window.UI), auth.js (window.Auth)
  *
  * The server URL is read from and written to the main process only. It is
  * set with .value, never as HTML.
  *
- * Exposes: window.Settings = { show, hide, migrateAutoBackup }
+ * Exposes: window.Settings = { show(tab, { check }), hide, migrateAutoBackup }
  */
 
 'use strict';
@@ -27,7 +28,7 @@
     idle: 'Check for the newest version.',
     checking: 'Checking for updates…',
     available: 'A new version is ready to download.',
-    downloading: 'Downloading the update…',
+    downloading: 'Downloading…',
     downloaded: 'The update is ready to install.',
     'not-available': 'Cloud Backup is up to date.',
     error: 'Could not check for updates.',
@@ -60,6 +61,13 @@
 
   // ---- Render ----------------------------------------------------------------
 
+  function aboutRow(id, link, label, hint) {
+    const attr = link ? ` data-link="${link}"` : '';
+    return `<button type="button" class="about-row" id="${id}"${attr}>
+              <span class="about-row-text"><span class="about-row-label">${label}</span><span class="settings-row-hint">${hint}</span></span>
+            </button>`;
+  }
+
   // startAtLogin is null where the system has no support.
   function render(autoBackupOn, notificationsOn, startAtLogin) {
     const el = document.getElementById('settings');
@@ -83,6 +91,12 @@
           <h2 class="view-title">Settings</h2>
         </div>
 
+        <div class="settings-tabs" role="tablist">
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-general" aria-controls="settings-general">General</button>
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-about" aria-controls="settings-about">About</button>
+        </div>
+
+        <div id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general">
         <section class="settings-section">
           <h3 class="settings-section-title">Appearance</h3>
           <div class="settings-row">
@@ -138,16 +152,45 @@
           </div>
         </section>
 
+        </div>
+
+        <div id="settings-about" role="tabpanel" aria-labelledby="settings-tab-about">
         <section class="settings-section">
-          <h3 class="settings-section-title">Updates</h3>
-          <div class="settings-row settings-row--column">
-            <div class="settings-row-label">
-              <span id="update-title">Cloud Backup</span>
-              <span class="settings-row-hint" id="update-status" role="status" aria-live="polite"></span>
+          <h3 class="about-name">Cloud Backup</h3>
+          <p id="about-version" class="about-version"><span class="about-version-label">Version </span><span id="about-version-number" class="about-version-number">…</span></p>
+          <span id="about-runtime" class="settings-row-hint about-runtime" hidden></span>
+          <div class="about-update">
+            <span id="update-mark" class="about-mark" data-tone="neutral" aria-hidden="true"></span>
+            <div class="about-update-text">
+              <span class="about-update-line">
+                <span id="update-status" role="status" aria-live="polite"></span>
+                <span id="update-percent" aria-hidden="true" hidden></span>
+              </span>
+              <span id="update-note" class="about-update-note" hidden></span>
+              <button type="button" id="update-notes-btn" class="about-notes" hidden>What's new</button>
             </div>
-            <button id="update-action-btn" class="settings-save-btn" type="button" disabled>Check for updates</button>
+            <button id="update-action-btn" class="about-update-btn" type="button" disabled>Check for updates</button>
+            <progress id="update-progress" class="about-progress" max="100" value="0" aria-label="Download progress" hidden></progress>
           </div>
         </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">Help</h3>
+          <div class="about-rows">
+            ${aboutRow('about-link-issues', 'issues', 'Report a problem', 'Opens a new GitHub issue with your version and system')}
+            ${aboutRow('about-show-log', null, 'Show log', 'Opens the folder with the log file. Read it before you share it.')}
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-section-title">Source and licence</h3>
+          <div class="about-rows">
+            ${aboutRow('about-link-source', 'source', 'Source code', 'github.com/Ali-Sab/cloud-backup-server')}
+            ${aboutRow('about-link-licence', 'licence', 'Licence', 'GNU AGPL v3')}
+          </div>
+          <span class="settings-row-hint about-copyright">Copyright © 2022-2026 Alison Sabuwala. Free software under the GNU AGPL v3, with no warranty.</span>
+        </section>
+        </div>
       </div>
     `;
 
@@ -208,6 +251,105 @@
     }
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
     document.getElementById('update-action-btn').addEventListener('click', runUpdateAction);
+    bindTabs();
+    bindAbout();
+  }
+
+  // ---- Tabs ------------------------------------------------------------------
+
+  const TABS = ['general', 'about'];
+
+  function tabButton(name) {
+    return document.getElementById('settings-tab-' + name);
+  }
+
+  /** Shows one panel. An unknown name means General. */
+  function selectTab(name) {
+    const chosen = TABS.includes(name) ? name : 'general';
+    for (const each of TABS) {
+      const selected = each === chosen;
+      tabButton(each).setAttribute('aria-selected', String(selected));
+      tabButton(each).tabIndex = selected ? 0 : -1;
+      document.getElementById('settings-' + each).hidden = !selected;
+    }
+    return tabButton(chosen);
+  }
+
+  function bindTabs() {
+    for (const name of TABS) {
+      const other = name === 'general' ? 'about' : 'general';
+      tabButton(name).addEventListener('click', function () { selectTab(name); });
+      tabButton(name).addEventListener('keydown', function (e) {
+        const to = { ArrowLeft: other, ArrowRight: other, Home: 'general', End: 'about' }[e.key];
+        if (!to) return;
+        e.preventDefault();
+        selectTab(to).focus();
+      });
+    }
+  }
+
+  // ---- About -----------------------------------------------------------------
+
+  /** Runs a bridge call. A failure shows the toast. */
+  async function openFromAbout(call, failed) {
+    let r;
+    try {
+      r = await call();
+    } catch {
+      r = null;
+    }
+    if (!r || !r.ok) window.UI.toast(failed, 'error');
+  }
+
+  function bindAbout() {
+    const notes = document.getElementById('update-notes-btn');
+    if (window.Icons) {
+      notes.appendChild(window.Icons.icon('external-link', 'sm'));
+      document.querySelectorAll('#settings-about .about-row').forEach(function (row) {
+        row.appendChild(window.Icons.icon(row.id === 'about-show-log' ? 'folder-open' : 'external-link', 'md'));
+      });
+    }
+    notes.addEventListener('click', function () {
+      openFromAbout(() => window.electronAPI.openReleaseNotes(), 'Could not open the link.');
+    });
+    document.querySelectorAll('#settings-about [data-link]').forEach(function (row) {
+      row.addEventListener('click', function () {
+        openFromAbout(() => window.electronAPI.openLink(row.dataset.link), 'Could not open the link.');
+      });
+    });
+    document.getElementById('about-show-log').addEventListener('click', async function (e) {
+      const row = e.currentTarget;
+      row.disabled = true;
+      await openFromAbout(() => window.electronAPI.showLog(), 'Could not open the log.');
+      row.disabled = false;
+    });
+  }
+
+  async function loadAbout() {
+    let r;
+    try {
+      r = await window.electronAPI.getAppInfo();
+    } catch {
+      r = null;
+    }
+    const data = r && r.ok && r.data ? r.data : {};
+    const version = cleanVersion(data.version) || 'unknown';
+    const number = document.getElementById('about-version-number');
+    number.textContent = version;
+    number.classList.toggle('is-long', version.length > 16);
+
+    const parts = [];
+    if (cleanVersion(data.electron)) parts.push('Electron ' + data.electron);
+    if (cleanVersion(data.chromium)) parts.push('Chromium ' + data.chromium);
+    const word = /^[a-z0-9_]+$/;
+    if (typeof data.platform === 'string' && word.test(data.platform)) {
+      const system = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[data.platform] || data.platform;
+      const arch = typeof data.arch === 'string' && word.test(data.arch) ? ` (${data.arch})` : '';
+      parts.push(system + arch);
+    }
+    const runtime = document.getElementById('about-runtime');
+    runtime.textContent = parts.join(' · ');
+    runtime.hidden = parts.length === 0;
   }
 
   /** The saved server URL, or null when none is set or the state is unreadable. */
@@ -275,29 +417,31 @@
       percent,
       errorCode: UPDATE_ERROR_CODES.has(s.errorCode) ? s.errorCode : null,
       canInstall: s.canInstall === true,
-      currentVersion: cleanVersion(s.currentVersion) || '',
     };
+  }
+
+  function isSignedOut() {
+    return !!(window.Auth && window.Auth.isSignedIn && !window.Auth.isSignedIn());
   }
 
   // The button for the current state: { label, run }, or null for none.
   function updateAction(state) {
-    if (!state) return null;
+    if (!state || state.phase === 'unsupported') return null;
+    if (state.phase === 'downloading') return { label: 'Downloading…', run: null };
+    // The updater drops every action without a sign-in.
+    if (isSignedOut()) return null;
     const bridge = window.electronAPI;
     switch (state.phase) {
-      case 'unsupported':
-        return null;
       case 'checking':
         return { label: 'Checking…', run: null };
-      case 'downloading':
-        return { label: 'Downloading…', run: null };
       case 'available':
         return state.canInstall
-          ? { label: 'Download', run: () => bridge.downloadUpdate() }
-          : { label: 'Open download page', run: () => bridge.openReleasePage() };
+          ? { label: 'Download', run: () => bridge.downloadUpdate(), primary: true }
+          : { label: 'Open download page', run: () => bridge.openReleasePage(), primary: true };
       case 'downloaded':
         return state.canInstall
-          ? { label: 'Install and restart', run: () => bridge.installUpdate() }
-          : { label: 'Open download page', run: () => bridge.openReleasePage() };
+          ? { label: 'Install and restart', run: () => bridge.installUpdate(), primary: true }
+          : { label: 'Open download page', run: () => bridge.openReleasePage(), primary: true };
       case 'error':
         return { label: 'Try again', run: () => bridge.checkForUpdates() };
       default:
@@ -305,29 +449,97 @@
     }
   }
 
-  /** The hint under the title: the phase text, plus the version or progress. */
-  function updateStatusText(state) {
-    if (state.phase === 'error' && state.errorCode === 'signed_out') {
-      return 'Sign in to check for updates.';
+  /** The mark icon, its tone and the status text. state is null before the first one. */
+  function updateView(state) {
+    const view = (icon, tone, text) => ({ icon, tone, text });
+    if (!state) return view('info', 'neutral', '');
+    const { phase, version, errorCode } = state;
+    if (phase === 'unsupported') return view('circle-slash', 'neutral', UPDATE_TEXT.unsupported);
+    if (phase === 'downloading') return view('cloud-download', 'accent', UPDATE_TEXT.downloading);
+    if (isSignedOut()) return view('info', 'neutral', 'Sign in to check for updates.');
+    switch (phase) {
+      case 'idle':
+        return view('info', 'neutral', UPDATE_TEXT.idle);
+      case 'checking':
+        return view('spinner', 'neutral', UPDATE_TEXT.checking);
+      case 'not-available':
+        return view('circle-check', 'success', UPDATE_TEXT[phase]);
+      case 'available':
+        return view('cloud-download', 'accent',
+          version ? `Version ${version} is ready to download.` : UPDATE_TEXT.available);
+      case 'downloaded':
+        return view('circle-check', 'accent',
+          version ? `Version ${version} is ready to install.` : UPDATE_TEXT.downloaded);
+      default:
+        break;
     }
-    if (state.phase === 'error' && state.errorCode === 'no_release') {
-      return 'Your server has no release yet.';
+    if (errorCode === 'signed_out') {
+      return view('alert-triangle', 'error',
+        'Your server did not accept your sign-in. Sign out, then sign in again.');
     }
-    if (state.phase === 'downloading') {
-      return `Downloading… ${state.percent === null ? 0 : state.percent}%`;
-    }
-    let text = UPDATE_TEXT[state.phase] || UPDATE_TEXT.error;
-    if (state.version && (state.phase === 'available' || state.phase === 'downloaded')) {
-      const verb = state.phase === 'available' ? 'download' : 'install';
-      text += ` Version ${state.version} is ready to ${verb}.`;
-    }
-    if (state.phase === 'error' && state.errorCode === 'network') {
-      text += ' Check your connection.';
-    }
-    return text;
+    if (errorCode === 'no_release') return view('info', 'neutral', 'Your server has no release yet.');
+    const failed = version ? `Could not update to version ${version}.` : UPDATE_TEXT.error;
+    return view('alert-triangle', 'error',
+      errorCode === 'network' ? failed + ' Check your connection.' : failed);
   }
 
-  // Writes the title, status and button from a state.
+  // Replaces the glyph only when the icon changes, so it animates once.
+  function setMark(mark, name) {
+    const old = mark.firstElementChild;
+    if (old && old.dataset.icon === name) return;
+    const glyph = document.createElement('span');
+    glyph.className = old ? 'about-mark-glyph is-entering' : 'about-mark-glyph';
+    glyph.dataset.icon = name;
+    if (name === 'spinner') {
+      const spinner = document.createElement('span');
+      spinner.className = 'btn-spinner';
+      glyph.appendChild(spinner);
+    } else if (window.Icons) {
+      glyph.appendChild(window.Icons.icon(name, 'lg'));
+    }
+    mark.replaceChildren(glyph);
+  }
+
+  // Writes the version card from a cleaned state, or null before the first one.
+  function paintUpdate(state) {
+    const btn = document.getElementById('update-action-btn');
+    if (!btn) return;
+    const view = updateView(state);
+    const mark = document.getElementById('update-mark');
+    setMark(mark, view.icon);
+    mark.dataset.tone = view.tone;
+    const status = document.getElementById('update-status');
+    // Set only on a change, so that a screen reader says it once.
+    if (status.textContent !== view.text) status.textContent = view.text;
+
+    const downloading = !!state && state.phase === 'downloading';
+    const percent = document.getElementById('update-percent');
+    const progress = document.getElementById('update-progress');
+    const value = downloading && state.percent !== null ? state.percent : 0;
+    percent.textContent = downloading ? `${value}%` : '';
+    percent.hidden = !downloading;
+    progress.value = value;
+    progress.hidden = !downloading;
+
+    const signedIn = !isSignedOut();
+    const offered = !!state && (state.phase === 'available' || state.phase === 'downloaded');
+    const note = document.getElementById('update-note');
+    const selfInstall = signedIn && offered && !state.canInstall;
+    note.textContent = selfInstall ? 'On this computer, download it and install it yourself.' : '';
+    note.hidden = !selfInstall;
+    const notes = document.getElementById('update-notes-btn');
+    const hasNotes = signedIn && (offered || downloading) && !!state.version;
+    notes.hidden = !hasNotes;
+    if (hasNotes) notes.setAttribute('aria-label', `What's new in version ${state.version}`);
+
+    // Before the first state the button shows, but it cannot act.
+    const action = state ? updateAction(state) : { label: 'Check for updates', run: null };
+    btn.hidden = !action;
+    btn.disabled = !action || !action.run;
+    btn.classList.toggle('is-primary', !!(action && action.primary));
+    if (action) btn.textContent = action.label;
+  }
+
   function renderUpdate(raw) {
     _updateGeneration += 1;
     // Another view hid Settings: the pushed states must stop too.
@@ -336,25 +548,8 @@
       stopUpdate();
       return;
     }
-    const state = cleanUpdateState(raw);
-    _updateState = state;
-    const title = document.getElementById('update-title');
-    const status = document.getElementById('update-status');
-    const btn = document.getElementById('update-action-btn');
-    if (title) {
-      title.textContent = 'Cloud Backup' + (state.currentVersion ? ' ' + state.currentVersion : '');
-    }
-    if (status) status.textContent = updateStatusText(state);
-    if (!btn) return;
-    const action = updateAction(state);
-    if (!action) {
-      btn.hidden = true;
-      btn.disabled = true;
-      return;
-    }
-    btn.hidden = false;
-    btn.textContent = action.label;
-    btn.disabled = !action.run;
+    _updateState = cleanUpdateState(raw);
+    paintUpdate(_updateState);
   }
 
   /** Runs the current button, disabled while it waits, and renders the result. */
@@ -362,6 +557,11 @@
     const btn = document.getElementById('update-action-btn');
     const action = updateAction(_updateState);
     if (!btn || !action || !action.run) return;
+    const hadFocus = document.activeElement === btn;
+    // A disabled button loses the focus; give it back if nothing else took it.
+    const refocus = () => {
+      if (hadFocus && document.activeElement === document.body) btn.focus();
+    };
     btn.disabled = true;
     const generation = _updateGeneration;
     let r;
@@ -370,14 +570,24 @@
     } catch {
       r = null;
     }
-    // Settings was closed or reopened: this result belongs to an older view.
-    if (_updateGeneration !== generation) return;
+    // A newer state is on screen, or Settings was closed or reopened.
+    if (_updateGeneration !== generation) {
+      refocus();
+      return;
+    }
     if (!r || !r.ok) {
       window.UI.toast('Could not reach the updater.', 'error');
       renderUpdate(_updateState);
-      return;
+    } else {
+      renderUpdate(r.data && r.data.phase ? r.data : _updateState);
     }
-    renderUpdate(r.data && r.data.phase ? r.data : _updateState);
+    refocus();
+  }
+
+  /** The check that the menu or tray asked for. */
+  function checkNow() {
+    if (isSignedOut() || !_updateState) return;
+    if (['idle', 'not-available', 'error'].includes(_updateState.phase)) runUpdateAction();
   }
 
   // Subscribes to pushed states, then reads the current one.
@@ -416,7 +626,13 @@
 
   // ---- Public interface ------------------------------------------------------
 
-  async function show() {
+  async function show(tab = 'general', { check = false } = {}) {
+    // Already open: change the tab only, so that Back still returns to the same view.
+    if (!document.getElementById('settings').classList.contains('hidden')) {
+      selectTab(tab).focus();
+      if (check) checkNow();
+      return;
+    }
     _returnToFiles = !document.getElementById('file-browser').classList.contains('hidden');
     ['session-status', 'dashboard', 'file-browser', 'history', 'account'].forEach(function (id) {
       document.getElementById(id).classList.add('hidden');
@@ -437,7 +653,11 @@
     render(autoBackupOn, notificationsOn, startAtLogin);
     document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
-    loadUpdate();
+    paintUpdate(null);
+    selectTab(tab).focus();
+    loadAbout();
+    await loadUpdate();
+    if (check) checkNow();
   }
 
   /**
@@ -486,6 +706,11 @@
   function hide() {
     stopUpdate();
     document.getElementById('settings').classList.add('hidden');
+    // An error card is not "signed out", but it has no session to return to either.
+    if (window.Auth && window.Auth.hasSession && !window.Auth.hasSession()) {
+      window.Auth.checkSession();
+      return;
+    }
     const cur = window.Files.getCurrent();
     if (_returnToFiles && cur.folderId != null) {
       window.Files.show(cur.folderId, cur.folderPath, cur.folderName);

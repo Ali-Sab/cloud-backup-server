@@ -10,7 +10,7 @@ const path = require('path');
 const CSS = fs.readFileSync(path.join(__dirname, '../src/renderer/styles.css'), 'utf8');
 
 const XSS = '<img src=x onerror=1>';
-const FAILED = 'The update did not download. Try again in Settings.';
+const FAILED = 'The update did not download. Try again in Settings, About tab.';
 const WINDOWS_HINT = 'Update downloads it, then restarts Cloud Backup to install. '
   + 'Let any backup or download finish first. The restart stops it.';
 const DOWNLOADING_HINT = 'Cloud Backup restarts when the download ends. '
@@ -60,12 +60,14 @@ async function load(pending = null, extra = {}) {
       env.expired.push(cb);
       return () => { env.expired = env.expired.filter((fn) => fn !== cb); };
     }),
+    openReleaseNotes: jest.fn(async () => ok({})),
     ...extra,
   };
   env.push = (state) => { for (const cb of [...env.listeners]) cb(update(state)); };
   env.expire = async () => { for (const cb of [...env.expired]) cb(); await settle(); };
   env.toast = jest.fn();
   window.UI = { toast: env.toast };
+  window.Icons = require('../src/renderer/icons').Icons;
   window.electronAPI = env.bridge;
   require('../src/renderer/update-prompt');
   await window.UpdatePrompt.init();
@@ -228,8 +230,8 @@ describe('update', () => {
 
   test.each([
     ['not-available', 'No update is available now.'],
-    ['error', 'The update did not download. Try again in Settings.'],
-    ['idle', 'The update did not download. Try again in Settings.'],
+    ['error', FAILED],
+    ['idle', FAILED],
   ])('the state %s ends with its text and Close', async (phase, words) => {
     const env = await load(offer());
     await click('#update-dialog-update');
@@ -245,7 +247,7 @@ describe('update', () => {
     const env = await load(offer());
     env.bridge.answerUpdatePrompt.mockResolvedValue(fail('internal_error'));
     await click('#update-dialog-update');
-    expect(status()).toBe('The update did not download. Try again in Settings.');
+    expect(status()).toBe(FAILED);
     expect(text('#update-dialog-close')).toBe('Close');
   });
 
@@ -420,6 +422,60 @@ describe('sign-in expiry', () => {
     expect(dialog()).toBeNull();
     env.prompt(offer({ version: '2.0.1' }));
     expect(text('#update-dialog-text')).toContain('2.0.1');
+  });
+});
+
+describe("What's new", () => {
+  const notes = () => $('#update-dialog-notes');
+
+  test('the link sits under the version line, and Update keeps the first focus', async () => {
+    await load(offer());
+    expect(notes()).toBeTruthy();
+    expect(line().nextElementSibling).toBe(notes());
+    expect([notes().tagName, notes().type]).toEqual(['BUTTON', 'button']);
+    expect(notes().classList.contains('about-notes')).toBe(true);
+    expect(text('#update-dialog-notes')).toBe("What's new");
+    expect(notes().getAttribute('aria-label')).toBe("What's new in version 2.0.0");
+    const { ICONS } = require('../src/renderer/icons').Icons;
+    const svg = notes().querySelector('svg.icon');
+    expect(svg.getAttribute('width')).toBe('14');
+    expect(svg.querySelector('path').getAttribute('d')).toBe(ICONS['external-link']);
+    expect(shown(notes())).toBe(true);
+    expect(document.activeElement).toBe($('#update-dialog-update'));
+  });
+
+  test('a click asks main for the page and answers nothing', async () => {
+    const env = await load(offer());
+    await click('#update-dialog-notes');
+    expect(env.bridge.openReleaseNotes.mock.calls).toEqual([[]]);
+    expect(env.bridge.answerUpdatePrompt).not.toHaveBeenCalled();
+    expect(dialog()).toBeTruthy();
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a refused call', async () => fail('invalid_argument')],
+    ['a rejected call', async () => { throw new Error('ipc down'); }],
+  ])('%s shows a toast', async (_label, answer) => {
+    const env = await load(offer(), { openReleaseNotes: jest.fn(answer) });
+    await click('#update-dialog-notes');
+    expect(env.toast.mock.calls).toEqual([['Could not open the link.', 'error']]);
+  });
+
+  test('during the download it names the new version', async () => {
+    const env = await load(offer());
+    await click('#update-dialog-update');
+    env.push({ phase: 'downloading', version: '2.0.1', percent: 3 });
+    expect(shown(notes())).toBe(true);
+    expect(notes().getAttribute('aria-label')).toBe("What's new in version 2.0.1");
+  });
+
+  test.each(['error', 'idle', 'not-available'])('the state %s hides it', async (phase) => {
+    const env = await load(offer());
+    await click('#update-dialog-update');
+    expect(shown(notes())).toBe(true);
+    env.push({ phase });
+    expect(shown(notes())).toBe(false);
   });
 });
 

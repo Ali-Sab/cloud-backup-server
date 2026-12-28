@@ -4,7 +4,7 @@
 (function () {
   // The rule of main/updater.js. The renderer cannot require main-process code.
   const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
-  const FAILED = 'The update did not download. Try again in Settings.';
+  const FAILED = 'The update did not download. Try again in Settings, About tab.';
 
   const DOWNLOADING_HINT = 'Cloud Backup restarts when the download ends. '
     + 'The restart stops any backup or download.';
@@ -37,6 +37,12 @@
     const ready = (version) => `Cloud Backup ${version} is ready.${have}`;
     const title = make('h3', 'Update available', { id: 'update-dialog-title', class: 'modal-title' });
     const line = make('p', ready(offer.version), { id: 'update-dialog-text' });
+    const notes = make('button', "What's new", {
+      type: 'button', id: 'update-dialog-notes', class: 'about-notes',
+    });
+    if (window.Icons) notes.append(window.Icons.icon('external-link', 'sm'));
+    const nameNotes = (version) => notes.setAttribute('aria-label', `What's new in version ${version}`);
+    nameNotes(offer.version);
     const hint = make('p', canInstall
       ? 'Update downloads it, then restarts Cloud Backup to install. '
         + 'Let any backup or download finish first. The restart stops it.'
@@ -52,7 +58,7 @@
     const dialog = make('dialog', undefined, {
       id: 'update-dialog', class: 'update-dialog', 'aria-labelledby': 'update-dialog-title',
     });
-    dialog.append(title, line, hint, status, actions);
+    dialog.append(title, line, notes, hint, status, actions);
 
     let answered = false;
     // True while the download that "Update" started can still fail.
@@ -91,8 +97,12 @@
       else if (phase === 'downloaded') status.textContent = 'Restarting to install…';
       else status.textContent = gone ? 'No update is available now.' : FAILED;
       // "Update" installs what the server has now, which can be newer than the offer.
-      if (state && isVersion(state.version)) line.textContent = ready(state.version);
+      if (state && isVersion(state.version)) {
+        line.textContent = ready(state.version);
+        nameNotes(state.version);
+      }
       line.hidden = gone;
+      notes.hidden = gone || failed;
       hint.hidden = gone || failed;
       running = !gone && !failed;
       if (running && canInstall) hint.textContent = DOWNLOADING_HINT;
@@ -132,6 +142,15 @@
       }
     }
 
+    notes.addEventListener('click', async () => {
+      let r;
+      try {
+        r = await bridge.openReleaseNotes();
+      } catch {
+        r = null;
+      }
+      if (!r || !r.ok) window.UI.toast('Could not open the link.', 'error');
+    });
     update.addEventListener('click', accept);
     later.addEventListener('click', () => decline('later'));
     never.addEventListener('click', () => decline('never'));

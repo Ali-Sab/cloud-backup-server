@@ -203,6 +203,15 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.cancelDownload = jest.fn(async () => ok());
   bridge.cancelRestore = jest.fn(async () => ok({ cancelled: true }));
   bridge.getDownload = jest.fn(async () => ok(null));
+  env.appInfo = {
+    version: '0.1.0', electron: '33.2.0', chromium: '130.0.6723.59', platform: 'win32', arch: 'x64',
+  };
+  bridge.getAppInfo = jest.fn(async () => ok({ ...env.appInfo }));
+  bridge.openLink = jest.fn(async () => ok());
+  bridge.openReleaseNotes = jest.fn(async () => ok());
+  bridge.showLog = jest.fn(async () => ok());
+  bridge.takeNavigation = jest.fn(async () => ok(null));
+  bridge.onNavigate = jest.fn((cb) => { env.navigate = cb; return () => {}; });
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
@@ -1594,6 +1603,7 @@ describe('settings', () => {
       'Checking for updates…',
       'A new version is ready to download.',
       'Downloading the update…',
+      'Downloading…',
       'The update is ready to install.',
       'Cloud Backup is up to date.',
       'Could not check for updates.',
@@ -1601,8 +1611,7 @@ describe('settings', () => {
 
     test('S1: Settings names the version and offers a check', async () => {
       const env = await openSettings();
-      expect(text($('#update-title'))).toContain('Cloud Backup');
-      expect(text($('#update-title'))).toContain('0.1.0');
+      expect($('#about-version').textContent).toBe('Version 0.1.0');
       expect(status()).toBe('Check for the newest version.');
       expect(text(action())).toBe('Check for updates');
       expect(env.bridge.getUpdateState).toHaveBeenCalledTimes(1);
@@ -1643,7 +1652,11 @@ describe('settings', () => {
     test('S5: progress from the event shows Downloading… 42%', async () => {
       const env = await openSettings();
       env.pushUpdate(update({ phase: 'downloading', version: '9.9.9', percent: 42 }));
-      expect(status()).toContain('Downloading… 42%');
+      expect(status()).toBe('Downloading…');
+      expect($('#update-percent').hidden).toBe(false);
+      expect($('#update-percent').textContent).toBe('42%');
+      expect($('#update-progress').hidden).toBe(false);
+      expect($('#update-progress').value).toBe(42);
       expect($('#update-action-btn').disabled).toBe(true);
     });
 
@@ -1670,7 +1683,7 @@ describe('settings', () => {
     });
 
     test.each([
-      ['signed_out', 'Sign in to check for updates.'],
+      ['signed_out', 'Your server did not accept your sign-in. Sign out, then sign in again.'],
       ['no_release', 'Your server has no release yet.'],
     ])('an error with %s reads as its own text, with Try again', async (errorCode, words) => {
       const env = await openSettings();
@@ -1699,7 +1712,7 @@ describe('settings', () => {
         canInstall: true, currentVersion: XSS,
       });
       expect($('#settings').querySelectorAll('img')).toHaveLength(0);
-      expect($('#update-title').querySelector('*')).toBeNull();
+      expect($('#about-version-number').querySelector('*')).toBeNull();
       expect($('#update-status').querySelector('*')).toBeNull();
       expect(text($('#settings'))).not.toContain('9999');
       // The unknown phase falls back to one of the fixed texts, never its own.
@@ -1733,18 +1746,19 @@ describe('settings', () => {
     test('LOGIC-3: the download percent is clamped to 0–100', async () => {
       const env = await openSettings();
       env.pushUpdate(update({ phase: 'downloading', percent: 9999 }));
-      expect(status()).toContain('Downloading… 100%');
+      expect($('#update-percent').textContent).toBe('100%');
       env.pushUpdate(update({ phase: 'downloading', percent: -5 }));
-      expect(status()).toContain('Downloading… 0%');
+      expect($('#update-percent').textContent).toBe('0%');
       env.pushUpdate(update({ phase: 'downloading', percent: 'x' }));
-      expect(status()).toContain('Downloading… 0%');
+      expect($('#update-percent').textContent).toBe('0%');
     });
 
     test('LOGIC-3: a version that is not a plain version is dropped', async () => {
       const env = await openSettings();
       env.pushUpdate(update({ phase: 'available', version: XSS, currentVersion: XSS }));
-      expect(text($('#update-title'))).toBe('Cloud Backup');
-      expect(status()).not.toContain('onerror');
+      expect(status()).toBe('A new version is ready to download.');
+      expect($('#update-notes-btn').hidden).toBe(true);
+      expect($('#settings').querySelectorAll('img')).toHaveLength(0);
     });
 
     test('LOGIC-3: an unknown phase falls back to the error text', async () => {
@@ -9265,5 +9279,669 @@ describe('newer on server and conflict states', () => {
     expect($('#conflict-modal')).toBe(secondOverlay);
     expect(text(secondOverlay.querySelector('.modal-title'))).toBe(OTHER);
     expect(secondOverlay.querySelector('.conflict-keep-local-btn').disabled).toBe(false);
+  });
+});
+
+// ---- Settings tabs, About and navigation ------------------------------------
+
+const ICON_PATHS = () => require('../src/renderer/icons').Icons.ICONS;
+const updateState = (extra) => ({
+  phase: 'idle', version: null, percent: null, errorCode: null, canInstall: true, ...extra,
+});
+const tab = (name) => $('#settings-tab-' + name);
+const selectedTab = () => ['general', 'about'].filter((n) => tab(n)
+  && tab(n).getAttribute('aria-selected') === 'true');
+
+async function showSettings(env, ...args) {
+  window.Settings.show(...args);
+  await settle();
+  return env;
+}
+const about = async (state = {}) => showSettings(
+  await start({ signedIn: true, account: 'jane.doe', ...state }), 'about',
+);
+const signedOutAbout = async () => showSettings(await start(), 'about');
+
+async function push(env, state) {
+  env.pushUpdate(updateState(state));
+  await settle();
+}
+
+describe('isSignedIn', () => {
+  test('follows the sign-in', async () => {
+    const out = await start();
+    expect(out.bridge.getAppState).toHaveBeenCalled();
+    expect(window.Auth.isSignedIn()).toBe(false);
+    const env = await signedIn();
+    expect(window.Auth.isSignedIn()).toBe(true);
+    env.app.signedIn = false;
+    env.authExpired();
+    await settle();
+    expect(window.Auth.isSignedIn()).toBe(false);
+  });
+});
+
+describe('settings tabs', () => {
+  const expectSelected = (name) => {
+    const other = name === 'general' ? 'about' : 'general';
+    expect(selectedTab()).toEqual([name]);
+    expect(tab(other).getAttribute('aria-selected')).toBe('false');
+    expect([tab(name).tabIndex, tab(other).tabIndex]).toEqual([0, -1]);
+    expect([$('#settings-' + name).hidden, $('#settings-' + other).hidden]).toEqual([false, true]);
+  };
+
+  test('the roles tie each tab to its panel', async () => {
+    await showSettings(await signedIn());
+    const list = $('#settings [role="tablist"]');
+    expect(list.classList.contains('settings-tabs')).toBe(true);
+    expect([...list.querySelectorAll('[role="tab"]')].map((t) => [t.id, t.tagName, t.type, text(t)])).toEqual([
+      ['settings-tab-general', 'BUTTON', 'button', 'General'],
+      ['settings-tab-about', 'BUTTON', 'button', 'About'],
+    ]);
+    for (const name of ['general', 'about']) {
+      expect(tab(name).classList.contains('settings-tab')).toBe(true);
+      expect(tab(name).getAttribute('aria-controls')).toBe('settings-' + name);
+      expect($('#settings-' + name).getAttribute('role')).toBe('tabpanel');
+      expect($('#settings-' + name).getAttribute('aria-labelledby')).toBe('settings-tab-' + name);
+    }
+  });
+
+  test('General is first, holds the four cards, and the updates moved to About', async () => {
+    await showSettings(await signedIn());
+    expectSelected('general');
+    expect(document.activeElement).toBe(tab('general'));
+    expect([...document.querySelectorAll('#settings-general .settings-section-title')].map(text))
+      .toEqual(['Appearance', 'Backups', 'Notifications', 'Server']);
+    expect($('#update-title')).toBeNull();
+    expect($('#settings-about #update-action-btn')).toBeTruthy();
+    expect($('#settings-about #update-status')).toBeTruthy();
+  });
+
+  test.each([['about', 'about'], ['general', 'general'], ['nonsense', 'general'], [undefined, 'general']])(
+    'show(%s) selects %s and focuses its tab', async (asked, name) => {
+      await showSettings(await signedIn(), asked);
+      expectSelected(name);
+      expect(document.activeElement).toBe(tab(name));
+    },
+  );
+
+  test('a click selects a tab', async () => {
+    await showSettings(await signedIn());
+    await click(tab('about'));
+    expectSelected('about');
+    await click(tab('general'));
+    expectSelected('general');
+  });
+
+  test.each([
+    ['general', 'ArrowRight', 'about'], ['general', 'ArrowLeft', 'about'],
+    ['about', 'ArrowRight', 'general'], ['about', 'ArrowLeft', 'general'],
+    ['about', 'Home', 'general'], ['general', 'Home', 'general'],
+    ['general', 'End', 'about'], ['about', 'End', 'about'],
+  ])('on the %s tab, %s selects %s', async (from, key, to) => {
+    await showSettings(await signedIn(), from);
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    tab(from).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expectSelected(to);
+    expect(document.activeElement).toBe(tab(to));
+  });
+
+  test('another key is left alone', async () => {
+    await showSettings(await signedIn());
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    tab('general').dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expectSelected('general');
+  });
+
+  test('a second show only changes the tab, and Back still returns to the files', async () => {
+    const env = await signedInHome([folder(1, 'Docs')], { 1: '/home/u/Docs' });
+    await openFiles(env);
+    await showSettings(env);
+    const reads = env.bridge.getUpdateState.mock.calls.length;
+    tab('general').blur();
+    await showSettings(env, 'about');
+    expectSelected('about');
+    expect(document.activeElement).toBe(tab('about'));
+    expect(env.bridge.getUpdateState).toHaveBeenCalledTimes(reads);
+    await click($('#settings-close-btn'));
+    expect(isHidden('file-browser')).toBe(false);
+  });
+});
+
+describe('the About tab', () => {
+  test('shows the name, version and runtime', async () => {
+    const env = await about();
+    expect(env.bridge.getAppInfo).toHaveBeenCalledTimes(1);
+    expect(text($('#settings-about h3.about-name'))).toBe('Cloud Backup');
+    expect($('#about-version').textContent).toBe('Version 0.1.0');
+    expect($('#about-version-number').textContent).toBe('0.1.0');
+    expect($('#about-version-number').classList.contains('is-long')).toBe(false);
+    expect($('#about-runtime').hidden).toBe(false);
+    expect($('#about-runtime').textContent).toBe('Electron 33.2.0 · Chromium 130.0.6723.59 · Windows (x64)');
+  });
+
+  async function withInfo(info) {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.appInfo = { ...env.appInfo, ...info };
+    await showSettings(env, 'about');
+    return env;
+  }
+
+  test.each([
+    ['darwin', 'arm64', 'macOS (arm64)'], ['linux', 'x64', 'Linux (x64)'], ['linux', '<b>', 'Linux'],
+  ])('the system %s %s reads as %s', async (platform, arch, words) => {
+    await withInfo({ platform, arch, electron: '', chromium: XSS });
+    expect($('#about-runtime').textContent).toBe(words);
+  });
+
+  test.each([
+    ['markup', XSS], ['too long', 'a'.repeat(65)], ['empty', ''],
+  ])('a version that is %s reads as unknown', async (_label, version) => {
+    await withInfo({ version });
+    expect($('#about-version').textContent).toBe('Version unknown');
+    expect($('#about-version-number').children).toHaveLength(0);
+    expect($('#settings').querySelectorAll('img')).toHaveLength(0);
+  });
+
+  test.each([[16, false], [17, true], [64, true]])('a version of %i characters is long: %s', async (n, long) => {
+    await withInfo({ version: '1'.repeat(n) });
+    expect($('#about-version-number').textContent).toBe('1'.repeat(n));
+    expect($('#about-version-number').classList.contains('is-long')).toBe(long);
+  });
+
+  test.each([
+    ['refused', async () => fail('internal_error')],
+    ['rejected', async () => { throw new Error('ipc down'); }],
+  ])('a %s getAppInfo gives an unknown version and no runtime line', async (_label, answer) => {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.bridge.getAppInfo.mockImplementation(answer);
+    await showSettings(env, 'about');
+    expect($('#about-version').textContent).toBe('Version unknown');
+    expect($('#about-runtime').hidden).toBe(true);
+  });
+
+  test('until the answer, the version is an ellipsis', async () => {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.bridge.getAppInfo.mockReturnValue(new Promise(() => {}));
+    await showSettings(env, 'about');
+    expect($('#about-version').textContent).toBe('Version …');
+  });
+
+  test('the Help and Source rows have their words and icons, and the copyright', async () => {
+    await about();
+    const rows = [...document.querySelectorAll('#settings-about .about-row')];
+    expect(rows.map((r) => [
+      r.id, r.type, r.dataset.link || null,
+      text(r.querySelector('.about-row-label')), text(r.querySelector('.settings-row-hint')),
+      r.querySelector('svg.icon path').getAttribute('d'),
+    ])).toEqual([
+      ['about-link-issues', 'button', 'issues', 'Report a problem',
+        'Opens a new GitHub issue with your version and system', ICON_PATHS()['external-link']],
+      ['about-show-log', 'button', null, 'Show log',
+        'Opens the folder with the log file. Read it before you share it.', ICON_PATHS()['folder-open']],
+      ['about-link-source', 'button', 'source', 'Source code',
+        'github.com/Ali-Sab/cloud-backup-server', ICON_PATHS()['external-link']],
+      ['about-link-licence', 'button', 'licence', 'Licence', 'GNU AGPL v3', ICON_PATHS()['external-link']],
+    ]);
+    expect([...document.querySelectorAll('#settings-about .settings-section-title')].map(text))
+      .toEqual(['Help', 'Source and licence']);
+    expect(text($('#settings-about .about-copyright'))).toBe(
+      'Copyright © 2022-2026 Alison Sabuwala. Free software under the GNU AGPL v3, with no warranty.',
+    );
+  });
+
+  test('a signed-out user can read About and use the links and the log', async () => {
+    const env = await signedOutAbout();
+    expect($('#about-version').textContent).toBe('Version 0.1.0');
+    await click($('#about-link-source'));
+    await click($('#about-show-log'));
+    expect(env.bridge.openLink.mock.calls).toEqual([['source']]);
+    expect(env.bridge.showLog.mock.calls).toEqual([[]]);
+  });
+
+  test.each(['issues', 'source', 'licence'])('the %s row sends only its id', async (link) => {
+    const env = await about();
+    await click($('#about-link-' + link));
+    expect(env.bridge.openLink.mock.calls).toEqual([[link]]);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  const BAD = [
+    ['refused', async () => fail('internal_error')],
+    ['rejected', async () => { throw new Error('ipc down'); }],
+  ];
+
+  test.each(BAD)('a %s link shows a toast', async (_label, answer) => {
+    const env = await about();
+    env.bridge.openLink.mockImplementation(answer);
+    await click($('#about-link-licence'));
+    expect(env.toast.mock.calls).toEqual([['Could not open the link.', 'error']]);
+  });
+
+  test.each(BAD)("a %s What's new shows a toast", async (_label, answer) => {
+    const env = await about();
+    await push(env, { phase: 'available', version: '9.9.9' });
+    env.bridge.openReleaseNotes.mockImplementation(answer);
+    await click($('#update-notes-btn'));
+    expect(env.toast.mock.calls).toEqual([['Could not open the link.', 'error']]);
+  });
+
+  test("What's new sends no URL and no version", async () => {
+    const env = await about();
+    await push(env, { phase: 'available', version: '9.9.9' });
+    await click($('#update-notes-btn'));
+    expect(env.bridge.openReleaseNotes.mock.calls).toEqual([[]]);
+  });
+
+  test('Show log is disabled while it runs', async () => {
+    const env = await about();
+    const gate = deferred();
+    env.bridge.showLog.mockReturnValue(gate.promise);
+    await click($('#about-show-log'));
+    expect($('#about-show-log').disabled).toBe(true);
+    gate.resolve(ok());
+    await settle();
+    expect($('#about-show-log').disabled).toBe(false);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test.each(BAD)('a %s Show log shows a toast and enables the row', async (_label, answer) => {
+    const env = await about();
+    env.bridge.showLog.mockImplementation(answer);
+    await click($('#about-show-log'));
+    expect(env.toast.mock.calls).toEqual([['Could not open the log.', 'error']]);
+    expect($('#about-show-log').disabled).toBe(false);
+  });
+});
+
+describe('the update states on About', () => {
+  const V = '9.9.9';
+  const mark = () => $('#update-mark');
+  const glyph = () => mark().querySelector('.about-mark-glyph');
+
+  function view() {
+    expect(mark().children).toHaveLength(1);
+    const btn = $('#update-action-btn');
+    const spinner = glyph().querySelector('.btn-spinner');
+    const svg = glyph().querySelector('svg.icon');
+    let icon = null;
+    if (spinner) icon = 'spinner';
+    else if (svg) {
+      const d = svg.querySelector('path').getAttribute('d');
+      icon = Object.keys(ICON_PATHS()).find((n) => ICON_PATHS()[n] === d);
+      expect(svg.getAttribute('width')).toBe('20');
+    }
+    return {
+      icon,
+      tone: mark().dataset.tone,
+      status: $('#update-status').textContent,
+      button: btn.hidden ? null : [text(btn), btn.disabled ? 'off' : 'on',
+        btn.classList.contains('is-primary') ? 'primary' : 'secondary'],
+      percent: $('#update-percent').hidden ? null : $('#update-percent').textContent,
+      bar: !$('#update-progress').hidden,
+      note: $('#update-note').hidden ? null : text($('#update-note')),
+      notes: $('#update-notes-btn').hidden ? null : $('#update-notes-btn').getAttribute('aria-label'),
+    };
+  }
+
+  const row = (icon, tone, status, button, more = {}) => ({
+    icon, tone, status, button, percent: null, bar: false, note: null, notes: null, ...more,
+  });
+  const NOTES = { notes: "What's new in version 9.9.9" };
+  const SELF = { note: 'On this computer, download it and install it yourself.' };
+  const check = ['Check for updates', 'on', 'secondary'];
+  const retry = ['Try again', 'on', 'secondary'];
+  const busy = (label) => [label, 'off', 'secondary'];
+  const main = (label) => [label, 'on', 'primary'];
+
+  const UNSUPPORTED = row('circle-slash', 'neutral', 'Updates are not available in this build.', null);
+  const DOWNLOADING = row('cloud-download', 'accent', 'Downloading…', busy('Downloading…'),
+    { percent: '42%', bar: true, ...NOTES });
+  const SIGNED_OUT = row('info', 'neutral', 'Sign in to check for updates.', null);
+
+  const SIGNED_IN = [
+    ['unsupported', { phase: 'unsupported' }, UNSUPPORTED],
+    ['downloading', { phase: 'downloading', version: V, percent: 42 }, DOWNLOADING],
+    ['downloading with no percent', { phase: 'downloading' },
+      row('cloud-download', 'accent', 'Downloading…', busy('Downloading…'), { percent: '0%', bar: true })],
+    ['idle', { phase: 'idle' }, row('info', 'neutral', 'Check for the newest version.', check)],
+    ['checking', { phase: 'checking' }, row('spinner', 'neutral', 'Checking for updates…', busy('Checking…'))],
+    ['not-available', { phase: 'not-available' },
+      row('circle-check', 'success', 'Cloud Backup is up to date.', check)],
+    ['available', { phase: 'available', version: V },
+      row('cloud-download', 'accent', 'Version 9.9.9 is ready to download.', main('Download'), NOTES)],
+    ['available, no install', { phase: 'available', version: V, canInstall: false },
+      row('cloud-download', 'accent', 'Version 9.9.9 is ready to download.', main('Open download page'),
+        { ...SELF, ...NOTES })],
+    ['available, no version', { phase: 'available' },
+      row('cloud-download', 'accent', 'A new version is ready to download.', main('Download'))],
+    ['downloaded', { phase: 'downloaded', version: V },
+      row('circle-check', 'accent', 'Version 9.9.9 is ready to install.', main('Install and restart'), NOTES)],
+    ['downloaded, no install', { phase: 'downloaded', version: V, canInstall: false },
+      row('circle-check', 'accent', 'Version 9.9.9 is ready to install.', main('Open download page'),
+        { ...SELF, ...NOTES })],
+    ['downloaded, no version', { phase: 'downloaded' },
+      row('circle-check', 'accent', 'The update is ready to install.', main('Install and restart'))],
+    ['a refused sign-in', { phase: 'error', errorCode: 'signed_out', version: V },
+      row('alert-triangle', 'error',
+        'Your server did not accept your sign-in. Sign out, then sign in again.', retry)],
+    ['no release', { phase: 'error', errorCode: 'no_release' },
+      row('info', 'neutral', 'Your server has no release yet.', retry)],
+    ['a failed update', { phase: 'error', errorCode: 'checksum', version: V },
+      row('alert-triangle', 'error', 'Could not update to version 9.9.9.', retry)],
+    ['a failed update, network', { phase: 'error', errorCode: 'network', version: V },
+      row('alert-triangle', 'error', 'Could not update to version 9.9.9. Check your connection.', retry)],
+    ['a failed check', { phase: 'error', errorCode: 'update_failed' },
+      row('alert-triangle', 'error', 'Could not check for updates.', retry)],
+    ['a failed check, network', { phase: 'error', errorCode: 'network' },
+      row('alert-triangle', 'error', 'Could not check for updates. Check your connection.', retry)],
+  ];
+
+  test.each(SIGNED_IN)('signed in: %s', async (_label, state, expected) => {
+    const env = await about();
+    await push(env, state);
+    expect(view()).toEqual(expected);
+  });
+
+  test.each([
+    ['idle', { phase: 'idle' }, SIGNED_OUT],
+    ['checking', { phase: 'checking' }, SIGNED_OUT],
+    ['not-available', { phase: 'not-available' }, SIGNED_OUT],
+    ['available', { phase: 'available', version: V, canInstall: false }, SIGNED_OUT],
+    ['downloaded', { phase: 'downloaded', version: V }, SIGNED_OUT],
+    ['error', { phase: 'error', errorCode: 'signed_out' }, SIGNED_OUT],
+    ['unsupported', { phase: 'unsupported' }, UNSUPPORTED],
+    ['downloading', { phase: 'downloading', version: V, percent: 42 },
+      { ...DOWNLOADING, notes: null }],
+  ])('signed out: %s', async (_label, state, expected) => {
+    const env = await signedOutAbout();
+    await push(env, state);
+    expect(view()).toEqual(expected);
+    await click($('#update-action-btn'));
+    for (const name of ['checkForUpdates', 'downloadUpdate', 'installUpdate', 'openReleasePage']) {
+      expect(env.bridge[name]).not.toHaveBeenCalled();
+    }
+  });
+
+  test('a sign-in that expires hides the update button on the next state', async () => {
+    const env = await about();
+    await push(env, { phase: 'available', version: V });
+    expect($('#update-action-btn').hidden).toBe(false);
+    env.app.signedIn = false;
+    env.authExpired();
+    await settle();
+    await showSettings(env, 'about');
+    await push(env, { phase: 'available', version: V });
+    expect(view()).toEqual(SIGNED_OUT);
+  });
+
+  test('before the first state', async () => {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.bridge.getUpdateState.mockReturnValue(new Promise(() => {}));
+    await showSettings(env, 'about');
+    expect(view()).toEqual(row('info', 'neutral', '', ['Check for updates', 'off', 'secondary']));
+    expect(glyph().classList.contains('is-entering')).toBe(false);
+  });
+
+  test('the mark is replaced only when its icon changes, and the status is said once', async () => {
+    const env = await about();
+    await push(env, { phase: 'downloading', version: V, percent: 10 });
+    const first = glyph();
+    const changes = [];
+    const observer = new MutationObserver((list) => changes.push(...list));
+    observer.observe($('#update-status'), { childList: true, characterData: true, subtree: true });
+    await push(env, { phase: 'downloading', version: V, percent: 20 });
+    expect($('#update-percent').textContent).toBe('20%');
+    expect(glyph()).toBe(first);
+    expect(changes).toHaveLength(0);
+    await push(env, { phase: 'downloaded', version: V, percent: 100 });
+    expect(glyph()).not.toBe(first);
+    expect(glyph().classList.contains('is-entering')).toBe(true);
+    // Positive control: the observer does see a new status.
+    expect(changes.length).toBeGreaterThan(0);
+    observer.disconnect();
+  });
+
+  async function focusedAction(move) {
+    const env = await about();
+    const gate = deferred();
+    env.bridge.checkForUpdates.mockReturnValue(gate.promise);
+    const btn = $('#update-action-btn');
+    btn.focus();
+    btn.click();
+    await settle();
+    // A browser drops the focus of a disabled button. jsdom does not, and it
+    // ignores blur() there, so another element takes the focus and leaves.
+    const other = document.body.appendChild(document.createElement('button'));
+    other.focus();
+    other.remove();
+    expect(document.activeElement).toBe(document.body);
+    if (move) move();
+    gate.resolve(ok(updateState({ phase: 'not-available' })));
+    await settle();
+    return btn;
+  }
+
+  test('the button gets the focus back after its action', async () => {
+    const btn = await focusedAction();
+    expect(document.activeElement).toBe(btn);
+  });
+
+  test('focus that moved elsewhere stays there', async () => {
+    await focusedAction(() => tab('general').focus());
+    expect($('#update-status').textContent).toBe('Cloud Backup is up to date.');
+    expect(document.activeElement).toBe(tab('general'));
+  });
+});
+
+describe('a check that is asked for', () => {
+  async function asked(state, { signed = true, check = true, open = false } = {}) {
+    const env = signed ? await start({ signedIn: true, account: 'jane.doe' }) : await start();
+    env.updateState = updateState(state);
+    if (open) await showSettings(env);
+    await showSettings(env, 'about', { check });
+    return env;
+  }
+
+  test.each(['idle', 'not-available', 'error'])('runs once from %s', async (phase) => {
+    const env = await asked({ phase });
+    expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['available', 'downloading', 'downloaded', 'checking', 'unsupported'])(
+    'does nothing from %s', async (phase) => {
+      const env = await asked({ phase, version: '9.9.9' });
+      expect(selectedTab()).toEqual(['about']);
+      for (const name of ['checkForUpdates', 'downloadUpdate', 'installUpdate']) {
+        expect(env.bridge[name]).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  test('does nothing when signed out', async () => {
+    const env = await asked({ phase: 'idle' }, { signed: false });
+    expect($('#update-status').textContent).toBe('Sign in to check for updates.');
+    expect(env.bridge.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  test('is not run by a plain show', async () => {
+    const env = await asked({ phase: 'idle' }, { check: false });
+    expect(selectedTab()).toEqual(['about']);
+    expect(env.bridge.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  test('runs when Settings is already open', async () => {
+    const env = await asked({ phase: 'idle' }, { open: true });
+    expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Back from Settings', () => {
+  test('when signed out, the sign-in card comes back', async () => {
+    await showSettings(await start(), 'about');
+    expect(isHidden('session-status')).toBe(true);
+    await click($('#settings-close-btn'));
+    expect(isHidden('settings')).toBe(true);
+    expect(isHidden('dashboard')).toBe(true);
+    expectSignInCard();
+  });
+});
+
+describe('a page that the menu or tray asks for', () => {
+  /** Runs the boot handler of app.js. Only this page's handler runs. */
+  function bootHandler() {
+    const spy = jest.spyOn(document, 'addEventListener');
+    require('../src/renderer/app');
+    const [, handler] = spy.mock.calls.find((c) => c[0] === 'DOMContentLoaded');
+    spy.mockRestore();
+    return handler;
+  }
+
+  async function booted(pending = null, setup = () => {}) {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    env.bridge.takeNavigation.mockResolvedValueOnce(ok(pending));
+    setup(env);
+    await bootHandler()();
+    await settle();
+    return env;
+  }
+
+  async function ask(env, data) {
+    env.bridge.takeNavigation.mockResolvedValue(ok(data));
+    env.navigate({});
+    await settle();
+  }
+
+  test('one that waits at boot is shown after the session check', async () => {
+    const env = await booted({ page: 'about', check: true });
+    expect(isHidden('settings')).toBe(false);
+    expect(isHidden('dashboard')).toBe(true);
+    expect(selectedTab()).toEqual(['about']);
+    expect(env.bridge.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  test('with none waiting, the home view stays', async () => {
+    const env = await booted();
+    expect(env.bridge.takeNavigation).toHaveBeenCalledTimes(1);
+    expect(isHidden('settings')).toBe(true);
+    expect(isHidden('dashboard')).toBe(false);
+  });
+
+  test.each([['about', 'about'], ['settings', 'general'], ['/etc', 'general']])(
+    'a pushed %s opens the %s tab with no check', async (page, name) => {
+      const env = await booted();
+      await ask(env, { page, check: false });
+      expect(isHidden('settings')).toBe(false);
+      expect(selectedTab()).toEqual([name]);
+      expect(env.bridge.checkForUpdates).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    ['a modal', () => Object.assign(document.createElement('div'), { className: 'modal-overlay' })],
+    ['a dialog', () => { const d = document.createElement('dialog'); d.setAttribute('open', ''); return d; }],
+  ])('%s stays on top and the request is dropped', async (_label, make) => {
+    const env = await booted();
+    const cover = make();
+    document.body.append(cover);
+    await ask(env, { page: 'about', check: true });
+    expect(env.bridge.takeNavigation).toHaveBeenCalledTimes(2);
+    expect(isHidden('settings')).toBe(true);
+    // Positive control: without the cover the same request opens About.
+    cover.remove();
+    await ask(env, { page: 'about', check: false });
+    expect(isHidden('settings')).toBe(false);
+  });
+
+  test('a push before the boot ends waits for the boot', async () => {
+    const env = load({ signedIn: true, account: 'jane.doe' });
+    const gate = deferred();
+    env.bridge.setSettings.mockReturnValue(gate.promise);
+    env.bridge.takeNavigation.mockResolvedValueOnce(ok({ page: 'about', check: false }));
+    const done = bootHandler()();
+    await settle();
+    expect(env.bridge.onNavigate).toHaveBeenCalledTimes(1);
+    env.navigate({});
+    await settle();
+    expect(env.bridge.takeNavigation).not.toHaveBeenCalled();
+    gate.resolve(ok());
+    await done;
+    await settle();
+    expect(env.bridge.takeNavigation).toHaveBeenCalledTimes(1);
+    expect(selectedTab()).toEqual(['about']);
+  });
+});
+
+// ---- Settings over an error card (LOGIC-4, LOGIC-5) --------------------------
+
+const SESSION = 'GET /backup/api/session';
+const ERROR_CARDS = [
+  ['the Connection Error card', () => fail('network'), 'Could not reach the server.'],
+  ['the auth check card', () => http(503, { error: 'auth_check_unavailable' }), CHECK_MESSAGE],
+];
+
+function expectErrorCard(message) {
+  expect(isHidden('session-status')).toBe(false);
+  expect(cardText()).toContain(message);
+  expect(buttons(card()).map(text).sort()).toEqual(['Change server', 'Retry', 'Sign out']);
+  expectSignedOutLayout();
+}
+
+async function onErrorCard(answer) {
+  const env = load({ signedIn: true, account: 'jane.doe' });
+  env.routes[SESSION] = answer;
+  await check();
+  return env;
+}
+
+describe('LOGIC-4: Back from Settings with no session', () => {
+  test.each(ERROR_CARDS)('over %s, the card comes back', async (_label, answer, message) => {
+    await onErrorCard(answer);
+    expectErrorCard(message);
+    await showSettings(null);
+    expect(isHidden('settings')).toBe(false);
+    await click($('#settings-close-btn'));
+    expectErrorCard(message);
+  });
+
+  test.each(ERROR_CARDS)('over %s, a server that answers again gives the home view', async (_label, answer) => {
+    const env = await onErrorCard(answer);
+    await showSettings(env);
+    delete env.routes[SESSION];
+    await click($('#settings-close-btn'));
+    expectHome();
+  });
+});
+
+describe('LOGIC-5: the update row over an error card', () => {
+  async function expectNotSignedOut(env, message) {
+    expectErrorCard(message);
+    await showSettings(env, 'about');
+    await push(env, { phase: 'idle' });
+    expect($('#update-status').textContent).toBe('Check for the newest version.');
+    expect($('#update-action-btn').hidden).toBe(false);
+    expect(text($('#update-action-btn'))).toBe('Check for updates');
+  }
+
+  test.each(ERROR_CARDS)('after a sign-in that ends on %s', async (_label, answer, message) => {
+    const env = await start();
+    expectSignInCard();
+    env.routes[SESSION] = answer;
+    await click($('#sign-in-btn'));
+    await expectNotSignedOut(env, message);
+  });
+
+  test('after a saved server that ends on the Connection Error card', async () => {
+    const env = await start({ serverUrl: null });
+    env.bridge.setServerUrl.mockImplementation(async (url) => {
+      Object.assign(env.app, { serverUrl: url, signedIn: true, account: 'jane.doe' });
+      return ok({ serverUrl: url, changed: true });
+    });
+    env.routes[SESSION] = () => fail('network');
+    $('#server-url').value = SERVER;
+    await click(button(card(), 'Save'));
+    await expectNotSignedOut(env, 'Could not reach the server.');
   });
 });

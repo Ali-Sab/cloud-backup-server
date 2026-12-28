@@ -165,7 +165,8 @@ The installers are named `CloudBackup-<version>-mac.dmg` (and `.zip`) and
 `CloudBackup-<version>-win-setup.exe`. The server builds these names from the version.
 
 A release is a `vX.Y.Z` tag equal to the package version, pushed from `main`. The tag starts
-`.github/workflows/release.yml`. It builds both installers and publishes a **draft** release.
+`.github/workflows/release.yml`. It builds both installers and publishes a **draft** release. The
+draft holds notes made from the commit subjects since the previous tag; edit them before you publish.
 Publish the draft by hand on the Releases page. The feed files `latest.yml` (Windows) and
 `latest-mac.yml` (macOS) must ship with the installers. Without them the app cannot find an update.
 `latest-mac.yml` points at the ZIP, so the ZIP must ship with it, not only the DMG.

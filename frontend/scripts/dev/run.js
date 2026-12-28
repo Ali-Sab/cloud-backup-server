@@ -13,7 +13,7 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, Menu } = require('electron');
 const { startApp } = require('../../src/main/app');
 const { registerSchemes } = require('../../src/main/app-scheme');
 const { bootstrap } = require('./bootstrap');
@@ -155,10 +155,21 @@ const fakeLoginItem = {
   },
 };
 
+/** The item with this label in the application menu or a submenu of it. */
+function findMenuItem(items, label) {
+  for (const item of items) {
+    if (item.label === label) return item;
+    const found = item.submenu && findMenuItem(item.submenu.items, label);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * Drives the real tray handlers from a flow. The tray icon itself cannot be
  * shown under xvfb, so a flow writes { action, nonce } to tray-probe.json; this
  * loop executes the same function the tray menu calls and writes the result.
+ * 'close' closes the window. 'menu' clicks the application menu item `label`.
  */
 function startTrayProbe(handles) {
   const probeFile = path.join(ROOT, 'tray-probe.json');
@@ -190,6 +201,15 @@ function startTrayProbe(handles) {
     } else if (request.action === 'quit') {
       answer({ action: 'quit', nonce, done: true });
       handles.trayQuit();
+    } else if (request.action === 'close') {
+      const [open] = BrowserWindow.getAllWindows();
+      answer({ action: 'close', nonce, done: !!open });
+      if (open) open.close();
+    } else if (request.action === 'menu') {
+      const menu = Menu.getApplicationMenu();
+      const item = menu && findMenuItem(menu.items, request.label);
+      answer({ action: 'menu', nonce, done: !!item });
+      if (item) item.click();
     } else if (request.action === 'tooltip') {
       // Read-only: the text the app last computed for the tray, with no
       // tray host and no handler call.
@@ -311,6 +331,10 @@ async function main() {
     seedToken: MIGRATE_SEED ? TOKEN : null,
     loginItem: fakeLoginItem,
     keepAlive: KEEP_ALIVE,
+    appVersion: require('../../package.json').version,
+    // No browser or file manager opens under xvfb, so a flow reads these logs.
+    openUrl: async (url) => fs.appendFileSync(path.join(ROOT, 'opened-links.log'), url + '\n'),
+    showItem: (file) => fs.appendFileSync(path.join(ROOT, 'shown-items.log'), file + '\n'),
     // xvfb has no tray host, so the probe drives the handlers without one.
     keepAliveWithoutTray: KEEP_ALIVE,
     // A system notice cannot be seen under xvfb, so a flow reads this log.

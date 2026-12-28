@@ -128,6 +128,9 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
 - **Exclusions:** each folder has exclusion rules for files that must never be backed up or restored.
 - **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over
   from an earlier version; the other settings return to their defaults once.
+- **Open Settings:** press Ctrl+, (Cmd+, on macOS), or use the app menu or the tray menu.
+- **Log:** Settings → About → **Show log** opens the folder with the app's log file. The log holds
+  event names, codes and counts. Read it before you share it.
 - **Start with the computer:** on Windows and macOS, Settings has the switch
   `Start Cloud Backup when I sign in to this computer`. It is off by default. The app then starts
   with no window, and the tray or menu-bar icon opens it. If you move the repository folder, turn
@@ -142,7 +145,7 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   then each hour, and asks when there is a new version. **Update** installs it, **Remind me later**
   asks again after a day, and **Don't ask again** skips that version. On Windows, the app downloads
   the update, then restarts to install it. The restart stops a running backup or download. On macOS it opens the web page, where you can download the
-  new DMG, because the build is unsigned. Settings → Updates also checks by hand.
+  new DMG, because the build is unsigned. Settings → About also checks by hand.
 - To run a program or script, use the file manager.
 
 ---
@@ -207,4 +210,4 @@ make clean             Remove build artefacts
 
 ## License
 
-[GNU General Public License v3.0](LICENSE)
+[GNU Affero General Public License v3.0](LICENSE)

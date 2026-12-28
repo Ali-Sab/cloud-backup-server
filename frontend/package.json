@@ -21,7 +21,7 @@
     "backup",
     "electron"
   ],
-  "license": "GPL-3.0",
+  "license": "AGPL-3.0-only",
   "dependencies": {
     "electron-updater": "6.8.11"
   },

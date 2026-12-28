@@ -5895,3 +5895,106 @@ describe('downloadServerNewer', () => {
     expect(h.server.calls).toEqual([]);
   });
 });
+
+describe('transferKinds', () => {
+  const NONE = { backup: false, download: false };
+  const BACKUP = { backup: true, download: false };
+  const DOWNLOAD = { backup: false, download: true };
+  const link = (h) => ({ serverUrl: SERVER_URL, root: h.root });
+
+  // Each operation waits on the request named `route` until the gate opens.
+  const UPLOADS = [
+    ['backupFolder', () => harnessWith({ 'a.txt': 'a' }), 'upload', (h) => h.engine.backupFolder(ID), BACKUP],
+    ['backupFile', () => harnessWith({ 'a.txt': 'a' }), 'upload', (h) => h.engine.backupFile(ID, 'a.txt'), BACKUP],
+    ['moveToCloudOnly', () => harnessWith({ 'a.txt': 'a' }), 'upload',
+      (h) => h.engine.moveToCloudOnly(ID, 'a.txt'), BACKUP],
+  ];
+  const DOWNLOADS = [
+    ['restore', () => restoreHarness('two'), 'content',
+      (h) => h.engine.restore({ folderId: ID, path: 'a.txt', versionId: h.v1.id }), DOWNLOAD],
+    ['downloadMissing', () => {
+      const h = makeHarness();
+      h.server.addVersion('a.txt', 'one');
+      return h;
+    }, 'content', (h) => h.engine.downloadMissing(ID, 'a.txt', link(h)), DOWNLOAD],
+    ['downloadServerNewer', () => {
+      const h = harnessWith({ 'a.txt': 'one' });
+      h.server.addVersion('a.txt', 'one');
+      h.server.addVersion('a.txt', 'two');
+      seedIndex(h, { 'a.txt': statEntryFor(h, 'a.txt', sha256('one'), sha256('one')) });
+      return h;
+    }, 'content', (h) => h.engine.downloadServerNewer(ID, 'a.txt', link(h)), DOWNLOAD],
+  ];
+
+  test('an idle engine has none', () => {
+    expect(makeHarness().engine.transferKinds()).toStrictEqual(NONE);
+  });
+
+  test.each([...UPLOADS, ...DOWNLOADS])('%s counts while it runs, and not after', async (_name, build, route, call, kinds) => {
+    const h = build();
+    const gate = deferred();
+    h.server.on(route, async (request, next) => { await gate.promise; return next(); });
+    const run = call(h);
+    await waitFor(() => h.server.of(route).length > 0);
+    expect(h.engine.transferKinds()).toStrictEqual(kinds);
+    gate.resolve();
+    await run;
+    expect(h.engine.transferKinds()).toStrictEqual(NONE);
+  });
+
+  test.each([...UPLOADS, ...DOWNLOADS])('a %s that fails does not stay counted', async (_name, build, route, call, kinds) => {
+    const h = build();
+    const gate = deferred();
+    h.server.on(route, async () => { await gate.promise; throw new TransportError('network'); });
+    const run = call(h);
+    run.catch(() => {});
+    await waitFor(() => h.server.of(route).length > 0);
+    expect(h.engine.transferKinds()).toStrictEqual(kinds);
+    gate.resolve();
+    await run.catch(() => {});
+    expect(h.engine.transferKinds()).toStrictEqual(NONE);
+  });
+
+  test('a second backupFolder that joins the run counts once', async () => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    const gate = deferred();
+    h.server.on('upload', async (request, next) => { await gate.promise; return next(); });
+    const first = h.engine.backupFolder(ID);
+    const second = h.engine.backupFolder(ID);
+    expect(second).toBe(first);
+    gate.resolve();
+    await first;
+    expect(h.engine.transferKinds()).toStrictEqual(NONE);
+  });
+
+  test('an upload and a download at once are both counted', async () => {
+    const h = restoreHarness('two');
+    const gate = deferred();
+    h.server.on('content', async (request, next) => { await gate.promise; return next(); });
+    const restore = h.engine.restore({ folderId: ID, path: 'a.txt', versionId: h.v1.id });
+    const backup = h.engine.backupFolder(ID);
+    await waitFor(() => h.server.of('content').length > 0);
+    expect(h.engine.transferKinds()).toStrictEqual({ backup: true, download: true });
+    gate.resolve();
+    await Promise.all([restore, backup]);
+    expect(h.engine.transferKinds()).toStrictEqual(NONE);
+  });
+
+  test.each([
+    ['localStatus', (h) => h.engine.localStatus(ID)],
+    ['countChanges', (h) => h.engine.countChanges(ID)],
+    ['previewExclusions', (h) => h.engine.previewExclusions(ID)],
+  ])('%s is a scan and is not counted', async (_name, call) => {
+    const h = harnessWith({ 'a.txt': 'a' });
+    const gate = deferred();
+    h.scanFolder.mockImplementation(async (...args) => {
+      await gate.promise;
+      return scanner.scanFolder(...args);
+    });
+    const run = call(h);
+    await waitFor(() => h.scanFolder.mock.calls.length > 0);
+    expect(h.engine.transferKinds()).toStrictEqual(NONE);
+    gate.resolve();
+    await run;
+  });
+});

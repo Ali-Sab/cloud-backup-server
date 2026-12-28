@@ -27,6 +27,9 @@ const { createLoginItem } = require('./login-item');
 const { createDownloader } = require('./download-all');
 const { createChangeScan } = require('./change-scan');
 const { createUpdater } = require('./updater');
+const { createWindowState, MIN_SIZE, DEFAULT_BACKGROUNDS } = require('./window-state');
+const { contextMenuTemplate } = require('./context-menu');
+const { quitDialogOptions } = require('./quit-dialog');
 const { createUpdatePrompt, DAY_MS, SCHEDULE } = require('./update-prompt');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 const { APP_ID, PRODUCT_NAME } = require('./app-identity');
@@ -56,6 +59,7 @@ async function boot(electron, {
   loginItem = null, startHidden = false, electronUpdater = null, updaterFactory = null,
   updateSchedule = SCHEDULE, updateRemindMs = DAY_MS,
   appVersion = null, openUrl = null, showItem = null,
+  confirmQuit = null, popupMenu = null,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
@@ -65,6 +69,10 @@ async function boot(electron, {
   }
 
   let win = null;
+  // Replaced once the app state exists.
+  let closeQuits = () => false;
+  let quitting = false;
+  let quitAsking = false;
   // The page that the menu or tray asked for, until the renderer takes it.
   let pendingPage = null;
   let tray = null;
@@ -81,7 +89,7 @@ async function boot(electron, {
   }
 
   function trayQuit() {
-    app.quit();
+    requestQuit();
   }
 
   // Registered before the first await, so an early second instance is handled.
@@ -91,7 +99,7 @@ async function boot(electron, {
     showWindow();
   });
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin' && !keepsRunning()) app.quit();
+    if (closeQuits() || (process.platform !== 'darwin' && !keepsRunning())) app.quit();
   });
 
   await app.whenReady();
@@ -182,6 +190,12 @@ async function boot(electron, {
       media.releaseAll();
     },
     confirmServerChange,
+  });
+  closeQuits = () => keepsRunning() && appState.getConfig().closeAction === 'quit';
+  const windowState = createWindowState({
+    filePath: path.join(userData, 'window-state.json'),
+    getScreen: () => electron.screen || null,
+    log: () => logger.error('window-state'),
   });
   const transport = createTransport({
     getServerUrl: () => appState.getConfig().serverUrl,
@@ -317,6 +331,37 @@ async function boot(electron, {
     windowMs: noticeWindowMs,
   });
 
+  function busyKind() {
+    const t = engine.transferKinds();
+    // A folder download is also busy between two files.
+    const download = t.download || downloader.isRunning();
+    if (t.backup && download) return 'both';
+    if (t.backup) return 'backup';
+    return download ? 'download' : null;
+  }
+  async function askDialog(kind) {
+    const options = quitDialogOptions(kind);
+    const parent = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() ? win : null;
+    if (!parent && process.platform === 'darwin' && typeof app.focus === 'function') app.focus({ steal: true });
+    const r = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+    return r.response === 1;
+  }
+  const ask = confirmQuit || askDialog;
+  // Only explicit quit commands come here: OS shutdown and the updater are never held.
+  function requestQuit() {
+    const kind = busyKind();
+    if (!kind) {
+      app.quit();
+      return;
+    }
+    if (quitAsking) return;
+    quitAsking = true;
+    Promise.resolve(ask(kind)).then((yes) => { if (yes) app.quit(); })
+      .catch(() => logger.error('quit-dialog'))
+      .finally(() => { quitAsking = false; });
+  }
+  const confirmInstall = () => (busyKind() ? ask('install') : true);
+
   // The window has its own session. The main process requests stay on the default session.
   const ui = session.fromPartition(UI_PARTITION);
   ui.protocol.handle(SCHEME, (request) => media.handle(request));
@@ -341,13 +386,14 @@ async function boot(electron, {
   };
   // Updates are optional: the factory (tests) or electron-updater, or nothing.
   const updater = updaterFactory
-    ? updaterFactory({ send: sendUpdate, app, openExternal })
+    ? updaterFactory({ send: sendUpdate, app, openExternal, confirmInstall })
     : createUpdater({
       autoUpdater: electronUpdater ? electronUpdater.autoUpdater : null,
       app,
       send: sendUpdate,
       openExternal,
       getFeed,
+      confirmInstall,
       log: {
         error: (line) => {
           console.error(line);
@@ -382,6 +428,7 @@ async function boot(electron, {
     settings: () => openPage('settings'),
     about: () => openPage('about'),
     checkUpdates: () => openPage('about', true),
+    quit: () => requestQuit(),
     openLink: (id) => {
       Promise.resolve(openExternal(linkUrl(id, info()))).catch(() => logger.error('open-link'));
     },
@@ -407,6 +454,11 @@ async function boot(electron, {
       logger.info('show-log');
       (showItem || ((file) => shell.showItemInFolder(file)))(logger.file);
     },
+    windowInfo: () => ({ closeActionSupported: keepsRunning(), platform: process.platform }),
+    setWindowBackground: (colour) => {
+      windowState.setBackground(colour);
+      if (win && !win.isDestroyed()) win.setBackgroundColor(colour);
+    },
   });
   registerIpc({
     ipcMain, handlers, isTrustedSender,
@@ -430,10 +482,26 @@ async function boot(electron, {
   scheduler.start();
   changeScan.start();
 
+  // Said once: a close that leaves the app running is not what every user expects.
+  function noticeStillRunning() {
+    if (process.platform === 'darwin' || !keepsRunning() || windowState.noticeShown()) return;
+    windowState.markNoticeShown();
+    (showNotification || showSystemNotice)({
+      title: 'Cloud Backup is still running',
+      body: 'It stays in the system tray, next to the clock. To stop it, right-click the icon and choose Quit. '
+        + 'You can change this in Settings.',
+    });
+  }
+
   function createWindow() {
+    const dark = !(electron.nativeTheme && electron.nativeTheme.shouldUseDarkColors === false);
     const w = new BrowserWindow({
-      width: 1024,
-      height: 768,
+      ...windowState.options(),
+      minWidth: MIN_SIZE.width,
+      minHeight: MIN_SIZE.height,
+      // Shown when the page has painted, over its own background colour: no white flash.
+      show: false,
+      backgroundColor: windowState.background() || DEFAULT_BACKGROUNDS[dark ? 'dark' : 'light'],
       title: 'Cloud Backup',
       webPreferences: {
         preload: preloadPath,
@@ -446,7 +514,24 @@ async function boot(electron, {
       },
     });
     win = w;
+    let revealed = false;
+    const reveal = () => {
+      if (revealed || w.isDestroyed()) return;
+      revealed = true;
+      if (windowState.isMaximized()) w.maximize();
+      w.show();
+    };
+    w.once('ready-to-show', reveal);
+    // A page that never paints must not leave an invisible window.
+    const fallback = setTimeout(reveal, 3000);
+    if (fallback && typeof fallback.unref === 'function') fallback.unref();
     const contents = w.webContents;
+    contents.on('context-menu', (_event, params) => {
+      const template = contextMenuTemplate(params);
+      if (!template) return;
+      if (popupMenu) popupMenu(template, w);
+      else electron.Menu.buildFromTemplate(template).popup({ window: w });
+    });
     contents.on('render-process-gone', (_event, details) => {
       logger.error('renderer-gone', { reason: details && details.reason });
     });
@@ -461,6 +546,16 @@ async function boot(electron, {
     });
     // Back at the window: scans older than 20 seconds are redone.
     w.on('focus', () => changeScan.refreshAll({ maxAgeMs: 20000 }));
+    w.on('close', (event) => {
+      windowState.save(w);
+      if (quitting) return;
+      if (closeQuits()) {
+        event.preventDefault();
+        setImmediate(requestQuit);
+        return;
+      }
+      noticeStillRunning();
+    });
     w.on('closed', () => {
       if (win === w) {
         win = null;
@@ -494,10 +589,9 @@ async function boot(electron, {
   booted = true;
   if (keepAlive) {
     try {
-      // A placeholder glyph until real artwork exists. The packaged layout has no
-      // build config today, so this relative path is correct for `npm start` and
-      // for a future packaged build that keeps src/ and assets/ siblings.
-      const iconPath = path.join(__dirname, '..', '..', 'assets', 'tray.png');
+      // macOS tints a file named *Template to match the menu bar.
+      const iconPath = path.join(__dirname, '..', '..', 'assets',
+        process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png');
       const nativeImage = electron.nativeImage;
       let icon;
       if (nativeImage && typeof nativeImage.createFromPath === 'function') {
@@ -527,6 +621,7 @@ async function boot(electron, {
   });
   // The scheduler owns filesystem watchers and timers, so it stops with the app.
   app.on('before-quit', () => {
+    quitting = true;
     logger.info('quit');
     scheduler.stop();
     changeScan.stop();

@@ -6,8 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const { decodePng } = require('../scripts/dev/png');
 
-const FILE = path.join(__dirname, '..', 'assets', 'tray.png');
-const COLOUR = [0x2A, 0x85, 0xFF];
+const ASSETS = path.join(__dirname, '..', 'assets');
+const BLUE = [0x2A, 0x85, 0xFF];
+const BLACK = [0, 0, 0];
 
 const luminance = ([r, g, b]) => {
   const lin = (v) => {
@@ -21,37 +22,47 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-describe('assets/tray.png', () => {
-  const png = decodePng(fs.readFileSync(FILE));
+function load(name) {
+  const png = decodePng(fs.readFileSync(path.join(ASSETS, name)));
+  const at = (x, y) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x) * 4 + 4)];
   const pixels = [];
-  for (let i = 0; i < png.data.length; i += 4) {
-    pixels.push([png.data[i], png.data[i + 1], png.data[i + 2], png.data[i + 3]]);
+  for (let y = 0; y < png.height; y += 1) {
+    for (let x = 0; x < png.width; x += 1) pixels.push(at(x, y));
   }
+  return { png, at, pixels };
+}
 
-  // The codec refuses any other depth or colour type.
-  test('is 32x32', () => {
-    expect([png.width, png.height]).toEqual([32, 32]);
+describe.each([
+  ['tray.png', 16, BLUE],
+  ['tray@1.25x.png', 20, BLUE],
+  ['tray@1.5x.png', 24, BLUE],
+  ['tray@2x.png', 32, BLUE],
+  ['trayTemplate.png', 16, BLACK],
+  ['trayTemplate@2x.png', 32, BLACK],
+])('assets/%s', (name, size, colour) => {
+  test(`is ${size}x${size}`, () => {
+    const { png } = load(name);
+    expect([png.width, png.height]).toEqual([size, size]);
   });
 
-  test('every visible pixel is the tray blue #2A85FF', () => {
-    const visible = pixels.filter((p) => p[3] > 0);
+  test(`every visible pixel is rgb(${colour.join(', ')})`, () => {
+    const visible = load(name).pixels.filter((p) => p[3] > 0);
     expect(visible.length).toBeGreaterThan(0);
-    const wrong = visible.filter((p) => p[0] !== COLOUR[0] || p[1] !== COLOUR[1] || p[2] !== COLOUR[2]);
-    expect(wrong.length).toBe(0);
+    expect(visible.filter((p) => p.slice(0, 3).join() !== colour.join())).toEqual([]);
   });
 
-  // The shipped alpha is hard-edged (0 or 255), and the plan keeps it unchanged.
-  test('keeps the shape: a transparent background and a solid mark', () => {
-    const clear = pixels.filter((p) => p[3] === 0).length;
-    const opaque = pixels.filter((p) => p[3] === 255).length;
-    expect(clear).toBe(678);
-    expect(opaque).toBe(346);
+  test('has clear corners, and both solid and anti-aliased pixels', () => {
+    const { at, pixels } = load(name);
+    const last = size - 1;
+    expect([at(0, 0), at(last, 0), at(0, last), at(last, last)].map((p) => p[3])).toEqual([0, 0, 0, 0]);
+    expect(pixels.some((p) => p[3] === 255)).toBe(true);
+    expect(pixels.some((p) => p[3] > 0 && p[3] < 255)).toBe(true);
   });
-
-  test.each([['#202020', [0x20, 0x20, 0x20]], ['#F3F3F3', [0xF3, 0xF3, 0xF3]]])(
-    'reads against the tray background %s with contrast of at least 3',
-    (_name, background) => {
-      expect(contrast(COLOUR, background)).toBeGreaterThanOrEqual(3);
-    },
-  );
 });
+
+test.each([['#202020', [0x20, 0x20, 0x20]], ['#F3F3F3', [0xF3, 0xF3, 0xF3]]])(
+  'the tray blue reads against %s with contrast of at least 3',
+  (_name, background) => {
+    expect(contrast(BLUE, background)).toBeGreaterThanOrEqual(3);
+  },
+);

@@ -156,7 +156,9 @@ Jest tests are in `frontend/__tests__/`. The Electron app is not started in the 
 ## Packaging and releases
 
 The installer configuration is the `build` field of `frontend/package.json`. The app icon
-`frontend/assets/icon.png` is generated from the tray mark with `node scripts/dev/make-icon.js`.
+and the tray icons in `frontend/assets/` are drawn from `frontend/scripts/dev/art/*.svg`; there is no
+generator. The Windows installer includes `frontend/installer/installer.nsh`, which removes the
+start-at-login entry at an uninstall.
 
 `npm run dist:mac` needs macOS, and `npm run dist:win` needs Windows or Wine. Neither runs on the
 Pi.

@@ -16,10 +16,11 @@ const toastFor = (message) => toastNodes().find(
 );
 
 describe('UI module surface', () => {
-  test('exposes toast and nothing else', () => {
+  test('exposes toast, call and nothing else', () => {
     const UI = loadUI();
     expect(typeof UI.toast).toBe('function');
-    expect(Object.keys(UI)).toEqual(['toast']);
+    expect(typeof UI.call).toBe('function');
+    expect(Object.keys(UI)).toEqual(['toast', 'call']);
   });
 });
 

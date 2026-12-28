@@ -205,17 +205,19 @@ function load(state = {}, storage = {}, options = {}) {
   bridge.getDownload = jest.fn(async () => ok(null));
   env.appInfo = {
     version: '0.1.0', electron: '33.2.0', chromium: '130.0.6723.59', platform: 'win32', arch: 'x64',
+    repo: 'github.com/Ali-Sab/cloud-backup-server',
   };
   bridge.getAppInfo = jest.fn(async () => ok({ ...env.appInfo }));
   bridge.openLink = jest.fn(async () => ok());
   bridge.openReleaseNotes = jest.fn(async () => ok());
   bridge.showLog = jest.fn(async () => ok());
+  bridge.setWindowBackground = jest.fn(async () => ok());
   bridge.takeNavigation = jest.fn(async () => ok(null));
   bridge.onNavigate = jest.fn((cb) => { env.navigate = cb; return () => {}; });
   env.bridge = bridge;
   window.electronAPI = bridge;
   env.toast = jest.fn();
-  window.UI = { toast: env.toast };
+  window.UI = { toast: env.toast, call: require('../src/renderer/ui').UI.call };
   window.confirm = jest.fn(() => true);
 
   const client = require('../src/renderer/api-client');
@@ -9943,5 +9945,153 @@ describe('LOGIC-5: the update row over an error card', () => {
     $('#server-url').value = SERVER;
     await click(button(card(), 'Save'));
     await expectNotSignedOut(env, 'Could not reach the server.');
+  });
+});
+
+describe('the source code label', () => {
+  test.each([
+    ['missing', undefined], ['markup', XSS], ['too long', 'a'.repeat(101)], ['not text', 5], ['empty', ''],
+  ])('a repo that is %s leaves the hint empty', async (_label, repo) => {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.appInfo = { ...env.appInfo, repo };
+    await showSettings(env, 'about');
+    expect($('#about-source-hint').textContent).toBe('');
+    expect($('#about-source-hint').children).toHaveLength(0);
+    expect($('#settings').querySelectorAll('img')).toHaveLength(0);
+  });
+
+  test('the hint of the Source code row is what getAppInfo says', async () => {
+    const env = await start({ signedIn: true, account: 'jane.doe' });
+    env.appInfo = { ...env.appInfo, repo: 'example.org/a_b/c-d' };
+    await showSettings(env, 'about');
+    expect($('#about-link-source #about-source-hint').textContent).toBe('example.org/a_b/c-d');
+  });
+});
+
+describe('the card "When I close the window"', () => {
+  const open = async (state = {}) => showSettings(await start({
+    signedIn: true, account: 'jane.doe', closeActionSupported: true, platform: 'win32', closeAction: 'tray', ...state,
+  }));
+  const radio = (value) => $('#close-action-' + value);
+  const checked = () => ['tray', 'quit'].filter((v) => radio(v).checked);
+  const options = () => [...document.querySelectorAll('#close-action-section .close-option-text')]
+    .map((el) => [text(el.firstElementChild), text(el.querySelector('.settings-row-hint'))]);
+  async function pick(value) {
+    radio(value).click();
+    await settle();
+  }
+
+  test('sits between Backups and Notifications, as a fieldset of two radios', async () => {
+    await open();
+    expect([...document.querySelectorAll('#settings-general .settings-section-title')].map(text))
+      .toEqual(['Appearance', 'Backups', 'When I close the window', 'Notifications', 'Server']);
+    expect($('#close-action-section fieldset.close-action > legend')).toBeTruthy();
+    expect(['tray', 'quit'].map((v) => [radio(v).type, radio(v).name, radio(v).value, !!radio(v).closest('label.close-option')]))
+      .toEqual([['radio', 'close-action', 'tray', true], ['radio', 'close-action', 'quit', true]]);
+  });
+
+  test.each([
+    ['win32', [['Keep running in the tray', 'Backups can still run. To quit, use the tray icon.'],
+      ['Quit Cloud Backup', 'No backups run until you open it again.']]],
+    ['linux', [['Keep running in the tray', 'Backups can still run. To quit, use the tray icon.'],
+      ['Quit Cloud Backup', 'No backups run until you open it again.']]],
+    ['darwin', [['Keep Cloud Backup running', 'It stays in the Dock and the menu bar. Quit with Cmd+Q.'],
+      ['Quit Cloud Backup', 'No backups run until you open it again.']]],
+  ])('on %s it has its wording', async (platform, words) => {
+    await open({ platform });
+    expect(options()).toEqual(words);
+  });
+
+  test.each([['tray', 'tray'], ['quit', 'quit'], [undefined, 'tray'], ['other', 'tray']])(
+    'the saved value %s checks %s', async (closeAction, value) => {
+      await open({ closeAction });
+      expect(checked()).toEqual([value]);
+    },
+  );
+
+  test.each([[false], [undefined]])('is not there when closeActionSupported is %s', async (closeActionSupported) => {
+    await open({ closeActionSupported });
+    expect($('#close-action-section')).toBeNull();
+    expect($('#notifications-toggle')).toBeTruthy();
+    // Positive control: the same page shows the card when it is supported.
+    await open();
+    expect($('#close-action-section')).toBeTruthy();
+  });
+
+  test('a change is saved', async () => {
+    const env = await open();
+    env.bridge.setSettings.mockClear();
+    await pick('quit');
+    await pick('tray');
+    expect(env.bridge.setSettings.mock.calls).toEqual([[{ closeAction: 'quit' }], [{ closeAction: 'tray' }]]);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['refused', async () => fail('internal_error')],
+    ['rejected', async () => { throw new Error('ipc down'); }],
+  ])('a %s save checks the last saved option again', async (_label, answer) => {
+    const env = await open();
+    env.bridge.setSettings.mockImplementation(answer);
+    await pick('quit');
+    expect(checked()).toEqual(['tray']);
+    expect(env.toast.mock.calls).toEqual([['Could not save the setting.', 'error']]);
+
+    env.bridge.setSettings.mockResolvedValue(ok());
+    await pick('quit');
+    env.bridge.setSettings.mockImplementation(answer);
+    await pick('tray');
+    expect(checked()).toEqual(['quit']);
+  });
+});
+
+describe('the window background follows the theme', () => {
+  let colour = '';
+  let spy;
+  beforeEach(() => {
+    const real = window.getComputedStyle.bind(window);
+    spy = jest.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => (
+      el === document.documentElement
+        ? { getPropertyValue: (name) => (name === '--color-bg' ? colour : '') }
+        : real(el, pseudo)));
+  });
+  afterEach(() => spy.mockRestore());
+
+  const sentColours = (env) => env.bridge.setWindowBackground.mock.calls;
+
+  test('it is reported at the start and on each theme change, trimmed and lower case', async () => {
+    colour = ' #0A0E19 ';
+    const env = await start();
+    expect(sentColours(env)).toEqual([['#0a0e19']]);
+    env.bridge.setWindowBackground.mockClear();
+    colour = '#F5FAF5';
+    window.Theme.set('paper-forest');
+    await settle();
+    expect(sentColours(env)).toEqual([['#f5faf5']]);
+  });
+
+  test.each([[''], ['red'], ['rgb(0, 0, 0)'], ['#fff'], ['#0a0e19ff']])(
+    'the value "%s" is not sent', async (value) => {
+      colour = value;
+      const env = await start();
+      window.Theme.set('paper-forest');
+      await settle();
+      expect(sentColours(env)).toEqual([]);
+      // Positive control: the same page sends a hex colour.
+      colour = '#f7f5f0';
+      window.Theme.set('paper-violet');
+      await settle();
+      expect(sentColours(env)).toEqual([['#f7f5f0']]);
+    },
+  );
+
+  test('a rejected report is swallowed', async () => {
+    colour = '#f7f5f0';
+    const env = await start();
+    env.bridge.setWindowBackground.mockImplementation(async () => { throw new Error('forbidden'); });
+    window.Theme.set('paper-forest');
+    await settle();
+    expect(env.bridge.setWindowBackground).toHaveBeenCalledTimes(2);
+    expect(env.toast).not.toHaveBeenCalled();
   });
 });

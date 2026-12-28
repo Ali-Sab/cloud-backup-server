@@ -65,6 +65,7 @@ module.exports = {
     await probe(t, 'menu', 1, 'About Cloud Backup');
     await t.wait(selected('about'));
     await t.wait(VERSION_SHOWN);
+    await t.wait("document.getElementById('about-source-hint').textContent === 'github.com/Ali-Sab/cloud-backup-server'");
     await t.shot('about-page');
 
     // 2. The links are built in main.

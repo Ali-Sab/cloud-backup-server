@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   takeNavigation: invoke('app:take-navigation', 0),
   showLog: invoke('app:show-log', 0),
   openReleaseNotes: invoke('app:open-release-notes', 0),
+  setWindowBackground: invoke('window:set-background', 1),
 
   onAuthExpired: on('auth-expired'),
   onBackupProgress: on('backup-progress'),

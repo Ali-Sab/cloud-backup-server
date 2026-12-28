@@ -55,6 +55,7 @@ const INVOKE = [
   ['takeNavigation', 'app:take-navigation', 0],
   ['showLog', 'app:show-log', 0],
   ['openReleaseNotes', 'app:open-release-notes', 0],
+  ['setWindowBackground', 'window:set-background', 1],
 ];
 
 const ON = [
@@ -85,12 +86,12 @@ function load() {
 }
 
 describe('preload surface', () => {
-  test('P1: exposes only electronAPI, with exactly the 53 methods', () => {
+  test('P1: exposes only electronAPI, with exactly the 54 methods', () => {
     const t = load();
     expect(t.exposed).toHaveBeenCalledTimes(1);
     expect(t.exposed.mock.calls[0][0]).toBe('electronAPI');
     const names = [...INVOKE, ...ON].map(([name]) => name).sort();
-    expect(names).toHaveLength(53);
+    expect(names).toHaveLength(54);
     expect(Object.keys(t.api).sort()).toEqual(names);
     for (const name of names) expect(typeof t.api[name]).toBe('function');
     expect(Object.keys(t.CHANNELS).sort()).toEqual(INVOKE.map(([name, , , key]) => key || name).sort());

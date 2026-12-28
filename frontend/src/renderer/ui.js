@@ -87,7 +87,20 @@
     setTimeout(dismiss, durationMs);
   }
 
-  const UI = { toast };
+  /** Runs a bridge call. A refusal or a rejection shows `failed` as an error toast. */
+  async function call(run, failed) {
+    let r;
+    try {
+      r = await run();
+    } catch {
+      r = null;
+    }
+    if (r && r.ok) return true;
+    window.UI.toast(failed, 'error');
+    return false;
+  }
+
+  const UI = { toast, call };
 
   if (typeof module !== 'undefined') {
     module.exports = { UI };

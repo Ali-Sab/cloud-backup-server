@@ -10,12 +10,13 @@ const { VERSION_RULE } = require('./updater');
  * @typedef {{serverUrl:string|null, account:{id:string, name:string}|null,
  *   folders:Object<string,{localPath:string, skipped?:string[]}>,
  *   autoBackup:boolean, autoBackupMigrated:boolean, startAtLogin:boolean,
- *   notifications:boolean, updatePrompt:{skip:string|null,
+ *   notifications:boolean, closeAction:'tray'|'quit', updatePrompt:{skip:string|null,
  *   later:{version:string, at:number}|null}}} AppConfig
  */
 // The server's account ID: 32 lowercase hex characters.
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
 const MAX_SKIPPED_PER_FOLDER = 500;
+const CLOSE_ACTIONS = Object.freeze(['tray', 'quit']);
 const DEFAULT_CONFIG = Object.freeze({
   serverUrl: null,
   account: null,
@@ -24,6 +25,7 @@ const DEFAULT_CONFIG = Object.freeze({
   autoBackupMigrated: false,
   startAtLogin: false,
   notifications: true,
+  closeAction: 'tray',
   updatePrompt: Object.freeze({ skip: null, later: null }),
 });
 
@@ -114,6 +116,7 @@ function loadConfig(filePath) {
   if (typeof raw.autoBackupMigrated === 'boolean') cfg.autoBackupMigrated = raw.autoBackupMigrated;
   if (typeof raw.startAtLogin === 'boolean') cfg.startAtLogin = raw.startAtLogin;
   if (typeof raw.notifications === 'boolean') cfg.notifications = raw.notifications;
+  if (CLOSE_ACTIONS.includes(raw.closeAction)) cfg.closeAction = raw.closeAction;
   if (isPlainObject(raw.updatePrompt)) {
     const { skip, later } = raw.updatePrompt;
     if (isUpdateVersion(skip)) cfg.updatePrompt.skip = skip;
@@ -135,6 +138,7 @@ module.exports = {
   loadConfig,
   saveConfig,
   DEFAULT_CONFIG,
+  CLOSE_ACTIONS,
   defaults,
   ACCOUNT_ID,
   MAX_SKIPPED_PER_FOLDER,

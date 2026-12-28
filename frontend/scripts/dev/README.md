@@ -45,7 +45,7 @@ A `steps` file is a CommonJS array of `{eval|click|wait|shot|sleep}` objects.
   line stay inside their box, a device row's last-used meta neither runs under the Revoke
   button nor clips, and in the folder view the title stays readable and the
   search box takes a full line without overlapping the sort control. Run it at
-  `HARNESS_WINDOW=560x520` and `320x520` (the window has no minimum width); it
+  `HARNESS_WINDOW=560x520` and `320x520` (the minimum window width is 320 px); it
   also passes at the default size. It throws and names the card or row index.
 - `scripts/dev/steps/icon-geometry.js` — opens a folder and measures every file-row icon button and status slot: the SVG must be square, 14/16/20 px, non-zero and centred in its box. It also checks the list, row and action overflow: the file list and each row do not scroll sideways, the actions stay inside the row, and no action button clips its content. Catches an icon that is present in the DOM but squeezed to nothing by padding.
 
@@ -232,7 +232,10 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `backup-failure-notice` | `HARNESS_FAST_RETRY=1`: auto-backup on, fails two uploads of `notify.txt`, turns the Notifications switch off in Settings, fails two uploads of `notify2.txt` | two failed runs give one notice that names the folder, the recovery gives no second one, the switch is saved to the config and read back, and with it off two failed runs give no notice |
 | `update-settings` | `HARNESS_FAKE_UPDATER=1`: opens Settings, About tab, checks for updates, downloads and installs the fake 9.9.9, then closes and reopens Settings | the version and the idle text show first; Check offers 9.9.9; the percent passes 50%; Install writes `update-install.json`; the ready state survives a reopen |
 | `about-page` | `HARNESS_TRAY_PROBE=1`, `HARNESS_FAKE_UPDATER=1`: opens About from the application menu, uses each link and Show log, runs Check for Updates and Settings from the menu, then closes the window and opens About again, then signs out and opens About | the version is the package version; the URLs in `opened-links.log` are the fixed ones; the shown file is `userdata/logs/main.log` with no token or path; one check; a menu item with no window opens one on About; signed out, no update button, and Back shows the sign-in card |
-| `narrow-window` | `HARNESS_WINDOW=320x400`: visits every view and dialog | no sideways scroll; no dialog or button leaves the window |
+| `window-state` | `HARNESS_TRAY_PROBE=1`, `keepAlive`: picks the Paper Violet theme, closes the window, opens it from the tray handler, closes it again | `window-state.json` holds the size and `#f7f5f0`; the next window has that size and colour and is visible; one still-running notice in `notifications.log` |
+| `text-context-menu` | right-clicks the server address field with real mouse events | the logged menu has `cut`, `copy`, `paste` and `selectAll` |
+| `quit-warning` | `HARNESS_TRAY_PROBE=1`, `HARNESS_FAKE_UPDATER=1`, `keepAlive`: chooses Quit on close, holds one upload open, then installs an update, closes the window and uses Quit in the menu | each asks once with its kind; a no installs nothing and keeps the window; a yes writes `update-install.json` and ends the process |
+| `narrow-window` | `HARNESS_WINDOW=320x400`: visits every view and dialog; `HARNESS_TRAY_PROBE=1`, `keepAlive` for the close card | no sideways scroll; no dialog or button leaves the window; the header is one row; the three update buttons are in view; the download list has 80 px or more and shows its first file |
 | `update-prompt` | `HARNESS_FAKE_UPDATER=1`, `HARNESS_UPDATE_PROMPT=1`, `HARNESS_REMIND_MS=4000`: waits for the dialog, answers "Remind me later", then "Don't ask again", then changes `<root>/update-offer.json`, answers "Update", revokes its own device with the dialog open, signs in again and answers "Update" | the dialog opens with no click for 9.9.9 over 0.1.0; later is saved in `config.json` with a time at most 4 s ahead and no question follows the next checks; it asks again after that time; a skipped version is not asked again; a newer version is; without install, Update writes `release-page.json`; an expired sign-in closes the dialog, and the next sign-in asks again; with install, `update-install.json` names the version the feed has at the click, not the one in the dialog |
 | `newer-server-conflict` | backs up Documents, writes a newer `notes/todo.md` on the server, scans changes, downloads it from the row, edits `readme.txt` and `versions.txt` locally with newer server versions, backs up each, and resolves the conflicts keep-local then use-server | a newer server file is offer-only (card `Newer on server · 1 file` in `warn`, nothing uploaded, local bytes and index base unchanged until the download click, then local bytes and server `mtime_ms` match the server); a two-sided edit stops the backup with the toast `1 file changed here and on the server`, card `Conflict · 1 file changed here and on the server` in `warn`, unchanged server current/count and local bytes, and the index keeps the baseline base; the modal shows the local size and Modified date, the server version, size and Modified date, labels both `On this PC` and `On the server`, and offers `Keep this PC's version` and `Use the server version`; keep-local uploads this PC's version as the new current and keeps the old server version in history; use-server restores the server version locally with its mtime, keeps the local edit as a version, and updates the index base with no `pendingRestore` |
 
@@ -256,11 +259,18 @@ can drive the handlers.
 
 `close` closes the window. `menu` clicks the application menu item named by
 `label`, also in a submenu. Both answer `{action, nonce, done}` before they act;
-`done` is false when there is no window or no such item.
+`done` is false when there is no window or no such item. `info` is read-only and
+also answers `background` (the window colour) and `visible`.
 
-The tray artwork is `frontend/assets/tray.png`, a 32x32 monochrome placeholder
-glyph drawn for this harness. It is not final artwork and should be replaced
-before a public release.
+The tray and app icons in `frontend/assets/` come from the drawings in
+`scripts/dev/art/`, which are not packaged.
+
+### Stand-ins for dialogs and menus
+
+A native dialog or menu cannot be used under xvfb. The harness appends each
+quit or install question to `<root>/quit-asked.log` and answers it from
+`<root>/quit-answer.json` (`{"quit": true}`; unreadable means no). It appends
+each context-menu template to `<root>/context-menu.log`.
 
 ### Stand-ins for the browser and the file manager
 
@@ -437,7 +447,12 @@ assert fires, revert. All of these are recorded here.
 | `update-settings` | `settings.js`: make `renderUpdate` return early | `timed out waiting for: document.getElementById('update-status').textContent === 'Check for the newest version.'` |
 | `about-page` | `settings.js`: remove the signed-out branch in `hide()` | `timed out waiting for:` the visible `sign-in-btn`, after Back |
 | `about-page` | `renderer/app.js`: remove `if (canNavigate) await openPending();` | `timed out waiting for the new window to open on About` |
+| `about-page` | `main/app-info.js`: remove `repo` from `appInfo` | `timed out waiting for:` the `about-source-hint` text |
+| `window-state` | `main/app.js`: replace `...windowState.options()` with 1024x768 | `reopened 1024x768, expected 900x640` |
+| `text-context-menu` | `main/app.js`: remove the `context-menu` listener | `timed out waiting for a line in context-menu.log` |
+| `quit-warning` | `main/engine.js`: make `transferKinds` return both false | `timed out waiting for the question install` |
 | `narrow-window` | `styles.css`: remove `.app-header { flex-wrap: wrap; }` from the narrow-window fixes | `update dialog: the page scrolls sideways: 335 > 305` |
+| `narrow-window` | `styles.css`: remove `position: sticky;` from `.update-dialog-actions` | `update dialog buttons not in view:` |
 | `update-prompt` | `update-prompt.js` (main) `onState`: remove the `skip === version` return | `the dialog came back after "Don't ask again"` |
 | `update-prompt` | `update-prompt.js` (renderer) `init`: remove the `onAuthExpired` line | `timed out waiting for: !document.getElementById('update-dialog')` |
 | `update-prompt` | `app.js` `onAuthExpired`: remove the `updatePrompt.pending()` call | `timed out waiting for:` the dialog for 9.9.11 after the second sign-in |

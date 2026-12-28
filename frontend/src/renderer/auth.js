@@ -428,12 +428,26 @@
     }());
 
     window.Theme = THEME;
+    // The main process paints the next window in this colour before the page loads.
+    function reportBackground() {
+      const colour = getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim();
+      const bridge = window.electronAPI;
+      if (!/^#[0-9a-f]{6}$/i.test(colour) || !bridge || !bridge.setWindowBackground) return;
+      Promise.resolve(bridge.setWindowBackground(colour.toLowerCase())).catch(() => {});
+    }
+    THEME.onChange(reportBackground);
+    reportBackground();
 
     // The panel only reads and writes the store.
     (function initThemePicker() {
       const btn = document.getElementById('theme-btn');
       const panel = document.getElementById('theme-panel');
       if (!btn || !panel) return;
+      // A narrow window shows the moon in place of the word (styles.css).
+      if (window.Icons) {
+        btn.classList.add('has-icon');
+        btn.appendChild(window.Icons.icon('moon', 'lg'));
+      }
       const cards = panel.querySelectorAll('.theme-card');
       const swatches = panel.querySelectorAll('.swatch');
 

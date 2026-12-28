@@ -29,10 +29,11 @@ function releaseNotesUrl(version) {
     ? REPO + '/releases/tag/v' + encodeURIComponent(version) : null;
 }
 
-/** @returns {{version:string, electron:string, chromium:string, platform:string, arch:string}} */
+/** @returns {{version:string, electron:string, chromium:string, platform:string, arch:string, repo:string}} */
 function appInfo({ version, versions = process.versions, platform = process.platform, arch = process.arch }) {
   return {
     version: version || '', electron: versions.electron || '', chromium: versions.chrome || '', platform, arch,
+    repo: REPO.replace(/^https:\/\//, ''),
   };
 }
 

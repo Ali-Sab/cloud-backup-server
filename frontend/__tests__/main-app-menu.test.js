@@ -6,7 +6,7 @@ const { buildMenuTemplate } = require('../src/main/app-menu');
 
 function build(platform, isDev = false) {
   const actions = {
-    settings: jest.fn(), about: jest.fn(), checkUpdates: jest.fn(), openLink: jest.fn(),
+    settings: jest.fn(), about: jest.fn(), checkUpdates: jest.fn(), openLink: jest.fn(), quit: jest.fn(),
   };
   const template = buildMenuTemplate({ platform, isDev, appName: 'Cloud Backup', actions });
   return { actions, template };
@@ -37,7 +37,8 @@ describe.each(['darwin', 'win32', 'linux'])('the menu on %s', (platform) => {
     expect(find(template, 'Check for Updates…')).toHaveLength(1);
     expect(roles(template)).toContain('editMenu');
     expect(roles(template)).toContain('close');
-    expect(roles(template)).toContain('quit');
+    // The role would quit without the warning about a running transfer.
+    expect(roles(template)).not.toContain('quit');
   });
 
   test('each click calls its action, with no Electron argument', () => {
@@ -52,6 +53,12 @@ describe.each(['darwin', 'win32', 'linux'])('the menu on %s', (platform) => {
     press(template, 'Report a Problem');
     press(template, 'Licence');
     expect(actions.openLink.mock.calls).toEqual([['source'], ['issues'], ['licence']]);
+  });
+
+  test('the quit item calls quit, with no Electron argument', () => {
+    const { actions, template } = build(platform);
+    press(template, { darwin: 'Quit Cloud Backup', win32: 'Exit', linux: 'Quit' }[platform]);
+    expect(actions.quit.mock.calls).toEqual([[]]);
   });
 
   test('the developer items are there only in a development build', () => {
@@ -76,8 +83,9 @@ test('on darwin the app menu comes first and Help holds the links', () => {
   expect(top(template)).toEqual(['Cloud Backup', 'File', 'editMenu', 'View', 'windowMenu', 'help']);
   expect(shape(template[0])).toEqual([
     'About Cloud Backup', 'Check for Updates…', '-', 'Settings…', '-', 'services', '-',
-    'hide', 'hideOthers', 'unhide', '-', 'quit',
+    'hide', 'hideOthers', 'unhide', '-', 'Quit Cloud Backup',
   ]);
+  expect(template[0].submenu[template[0].submenu.length - 1].accelerator).toBe('Cmd+Q');
   expect(shape(template[1])).toEqual(['close']);
   expect(shape(template[5])).toEqual(['Source Code', 'Report a Problem', 'Licence']);
 });
@@ -86,7 +94,8 @@ test.each([['win32', 'Exit'], ['linux', 'Quit']])('on %s, File ends with %s', (p
   const { template } = build(platform);
   expect(top(template)).toEqual(['&File', 'editMenu', 'View', '&Help']);
   expect(shape(template[0])).toEqual(['Settings…', '-', 'close', label]);
-  expect(template[0].submenu[3]).toMatchObject({ role: 'quit', label });
+  expect(template[0].submenu[3].role).toBeUndefined();
+  expect(template[0].submenu[3].accelerator).toBe(platform === 'linux' ? 'Ctrl+Q' : undefined);
   expect(shape(template[3])).toEqual([
     'Check for Updates…', '-', 'Source Code', 'Report a Problem', 'Licence', '-', 'About Cloud Backup',
   ]);

@@ -36,6 +36,7 @@
   // A version is shown as text, so it may hold only these characters.
   const UPDATE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
   const MAX_UPDATE_VERSION = 64;
+  const REPO_LABEL = /^[A-Za-z0-9._/-]{1,100}$/;
   // The fixed error codes the main process can send.
   const UPDATE_ERROR_CODES = new Set(['network', 'signature', 'checksum', 'signed_out', 'no_release', 'update_failed']);
 
@@ -44,6 +45,7 @@
   let _autoBackupSaved = false;
   let _notificationsSaved = true;
   let _startAtLoginSaved = false;
+  let _closeActionSaved = 'tray';
   // The last update state shown, and the unsubscribe of the pushed states.
   let _updateState = null;
   let _updateOff = null;
@@ -61,15 +63,36 @@
 
   // ---- Render ----------------------------------------------------------------
 
-  function aboutRow(id, link, label, hint) {
+  function aboutRow(id, link, label, hint, hintId) {
     const attr = link ? ` data-link="${link}"` : '';
     return `<button type="button" class="about-row" id="${id}"${attr}>
-              <span class="about-row-text"><span class="about-row-label">${label}</span><span class="settings-row-hint">${hint}</span></span>
+              <span class="about-row-text"><span class="about-row-label">${label}</span><span class="settings-row-hint"${hintId ? ` id="${hintId}"` : ''}>${hint}</span></span>
             </button>`;
   }
 
+  // close is { action, mac }, or null where closing the window cannot keep the app running.
+  function closeSection(close) {
+    if (!close) return '';
+    const tray = close.mac
+      ? ['Keep Cloud Backup running', 'It stays in the Dock and the menu bar. Quit with Cmd+Q.']
+      : ['Keep running in the tray', 'Backups can still run. To quit, use the tray icon.'];
+    const option = (value, label, hint) => `
+            <label class="close-option">
+              <input type="radio" name="close-action" id="close-action-${value}" value="${value}" ${close.action === value ? 'checked' : ''}>
+              <span class="close-option-text"><span>${label}</span>
+                <span class="settings-row-hint">${hint}</span></span>
+            </label>`;
+    return `
+        <section class="settings-section" id="close-action-section">
+          <fieldset class="close-action">
+            <legend class="settings-section-title">When I close the window</legend>${option('tray', tray[0], tray[1])}${
+  option('quit', 'Quit Cloud Backup', 'No backups run until you open it again.')}
+          </fieldset>
+        </section>`;
+  }
+
   // startAtLogin is null where the system has no support.
-  function render(autoBackupOn, notificationsOn, startAtLogin) {
+  function render(autoBackupOn, notificationsOn, startAtLogin, close) {
     const el = document.getElementById('settings');
 
     const startAtLoginRow = startAtLogin === null ? '' : `
@@ -121,6 +144,7 @@
             </label>
           </div>${startAtLoginRow}
         </section>
+${closeSection(close)}
 
         <section class="settings-section">
           <h3 class="settings-section-title">Notifications</h3>
@@ -185,7 +209,7 @@
         <section class="settings-section">
           <h3 class="settings-section-title">Source and licence</h3>
           <div class="about-rows">
-            ${aboutRow('about-link-source', 'source', 'Source code', 'github.com/Ali-Sab/cloud-backup-server')}
+            ${aboutRow('about-link-source', 'source', 'Source code', '', 'about-source-hint')}
             ${aboutRow('about-link-licence', 'licence', 'Licence', 'GNU AGPL v3')}
           </div>
           <span class="settings-row-hint about-copyright">Copyright © 2022-2026 Alison Sabuwala. Free software under the GNU AGPL v3, with no warranty.</span>
@@ -201,15 +225,8 @@
     document.getElementById('notifications-toggle').addEventListener('change', async function (e) {
       const toggle = e.target;
       const wanted = toggle.checked;
-      let r;
-      try {
-        r = await window.electronAPI.setSettings({ notifications: wanted });
-      } catch {
-        r = { ok: false, error: { code: 'internal_error' } };
-      }
-      if (!r || !r.ok) {
+      if (!(await window.UI.call(() => window.electronAPI.setSettings({ notifications: wanted }), 'Could not save the setting.'))) {
         toggle.checked = _notificationsSaved;
-        window.UI.toast('Could not save the setting.', 'error');
         return;
       }
       _notificationsSaved = wanted;
@@ -217,16 +234,9 @@
     document.getElementById('auto-backup-toggle').addEventListener('change', async function (e) {
       const toggle = e.target;
       const wanted = toggle.checked;
-      let r;
-      try {
-        r = await window.electronAPI.setSettings({ autoBackup: wanted });
-      } catch {
-        r = { ok: false, error: { code: 'internal_error' } };
-      }
-      if (!r || !r.ok) {
+      if (!(await window.UI.call(() => window.electronAPI.setSettings({ autoBackup: wanted }), 'Could not save the setting.'))) {
         // Show the saved value again: the write never reached the main process.
         toggle.checked = _autoBackupSaved;
-        window.UI.toast('Could not save the setting.', 'error');
         return;
       }
       _autoBackupSaved = wanted;
@@ -235,20 +245,24 @@
       document.getElementById('start-at-login-toggle').addEventListener('change', async function (e) {
         const toggle = e.target;
         const wanted = toggle.checked;
-        let r;
-        try {
-          r = await window.electronAPI.setSettings({ startAtLogin: wanted });
-        } catch {
-          r = { ok: false, error: { code: 'internal_error' } };
-        }
-        if (!r || !r.ok) {
+        if (!(await window.UI.call(() => window.electronAPI.setSettings({ startAtLogin: wanted }), 'Could not save the setting.'))) {
           toggle.checked = _startAtLoginSaved;
-          window.UI.toast('Could not save the setting.', 'error');
           return;
         }
         _startAtLoginSaved = wanted;
       });
     }
+    document.querySelectorAll('input[name="close-action"]').forEach(function (radio) {
+      radio.addEventListener('change', async function () {
+        const wanted = radio.value;
+        if (!(await window.UI.call(() => window.electronAPI.setSettings({ closeAction: wanted }),
+          'Could not save the setting.'))) {
+          document.getElementById('close-action-' + _closeActionSaved).checked = true;
+          return;
+        }
+        _closeActionSaved = wanted;
+      });
+    });
     document.getElementById('server-url-save-btn').addEventListener('click', saveServerUrl);
     document.getElementById('update-action-btn').addEventListener('click', runUpdateAction);
     bindTabs();
@@ -290,17 +304,6 @@
 
   // ---- About -----------------------------------------------------------------
 
-  /** Runs a bridge call. A failure shows the toast. */
-  async function openFromAbout(call, failed) {
-    let r;
-    try {
-      r = await call();
-    } catch {
-      r = null;
-    }
-    if (!r || !r.ok) window.UI.toast(failed, 'error');
-  }
-
   function bindAbout() {
     const notes = document.getElementById('update-notes-btn');
     if (window.Icons) {
@@ -310,17 +313,17 @@
       });
     }
     notes.addEventListener('click', function () {
-      openFromAbout(() => window.electronAPI.openReleaseNotes(), 'Could not open the link.');
+      window.UI.call(() => window.electronAPI.openReleaseNotes(), 'Could not open the link.');
     });
     document.querySelectorAll('#settings-about [data-link]').forEach(function (row) {
       row.addEventListener('click', function () {
-        openFromAbout(() => window.electronAPI.openLink(row.dataset.link), 'Could not open the link.');
+        window.UI.call(() => window.electronAPI.openLink(row.dataset.link), 'Could not open the link.');
       });
     });
     document.getElementById('about-show-log').addEventListener('click', async function (e) {
       const row = e.currentTarget;
       row.disabled = true;
-      await openFromAbout(() => window.electronAPI.showLog(), 'Could not open the log.');
+      await window.UI.call(() => window.electronAPI.showLog(), 'Could not open the log.');
       row.disabled = false;
     });
   }
@@ -347,6 +350,9 @@
       const arch = typeof data.arch === 'string' && word.test(data.arch) ? ` (${data.arch})` : '';
       parts.push(system + arch);
     }
+    const repo = typeof data.repo === 'string' && REPO_LABEL.test(data.repo) ? data.repo : '';
+    document.getElementById('about-source-hint').textContent = repo;
+
     const runtime = document.getElementById('about-runtime');
     runtime.textContent = parts.join(' · ');
     runtime.hidden = parts.length === 0;
@@ -650,7 +656,11 @@
     _notificationsSaved = notificationsOn;
     const startAtLogin = data && data.startAtLoginSupported ? data.startAtLogin === true : null;
     _startAtLoginSaved = startAtLogin === true;
-    render(autoBackupOn, notificationsOn, startAtLogin);
+    const close = data && data.closeActionSupported
+      ? { action: data.closeAction === 'quit' ? 'quit' : 'tray', mac: data.platform === 'darwin' }
+      : null;
+    _closeActionSaved = close ? close.action : 'tray';
+    render(autoBackupOn, notificationsOn, startAtLogin, close);
     document.getElementById('server-url-input').value = (data && data.serverUrl) || '';
     document.getElementById('settings').classList.remove('hidden');
     paintUpdate(null);

@@ -81,6 +81,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
   app.isPackaged = packaged;
   app.requestSingleInstanceLock = jest.fn(() => lock);
   app.quit = jest.fn();
+  app.focus = jest.fn();
   app.whenReady = jest.fn(() => ready);
   app.getPath = jest.fn((name) => {
     if (name === 'home') return home;
@@ -105,6 +106,11 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       this.options = options;
       this.destroyed = false;
       this.minimized = false;
+      this.maximized = false;
+      this.visible = true;
+      this.bounds = { x: 40, y: 50, width: 900, height: 700 };
+      this.maximize = jest.fn();
+      this.setBackgroundColor = jest.fn();
       this.log = [];
       const webContents = new EventEmitter();
       const on = webContents.on.bind(webContents);
@@ -138,6 +144,21 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
     isDestroyed() { return this.destroyed; }
 
     isMinimized() { return this.minimized; }
+
+    isMaximized() { return this.maximized; }
+
+    isVisible() { return this.visible; }
+
+    getNormalBounds() { return { ...this.bounds }; }
+
+    /** As Electron: 'close' can be prevented, then 'closed' follows. */
+    close() {
+      const event = { defaultPrevented: false };
+      event.preventDefault = () => { event.defaultPrevented = true; };
+      this.emit('close', event);
+      if (!event.defaultPrevented) fake.closeWindow(this);
+      return event;
+    }
   }
 
   const storage = {
@@ -323,6 +344,10 @@ describe('start', () => {
     expect(win.options).toStrictEqual({
       width: 1024,
       height: 768,
+      minWidth: 320,
+      minHeight: 400,
+      show: false,
+      backgroundColor: '#0a0e19',
       title: 'Cloud Backup',
       webPreferences: {
         preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
@@ -688,6 +713,7 @@ describe('wiring', () => {
         serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
         configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
         startAtLoginSupported: false, startAtLogin: false,
+        closeAction: 'tray', closeActionSupported: false, platform: 'linux',
       },
     });
   });
@@ -1702,14 +1728,14 @@ describe('updates', () => {
     };
   }
 
-  test('the factory gets send, app and openExternal', async () => {
+  test('the factory gets send, app, openExternal and confirmInstall', async () => {
     const updater = fakeUpdater();
     const updaterFactory = jest.fn(() => updater);
     const fake = await boot({}, { updaterFactory });
 
     expect(updaterFactory).toHaveBeenCalledTimes(1);
     const [deps] = updaterFactory.mock.calls[0];
-    expect(Object.keys(deps).sort()).toEqual(['app', 'openExternal', 'send']);
+    expect(Object.keys(deps).sort()).toEqual(['app', 'confirmInstall', 'openExternal', 'send']);
     expect(deps.app).toBe(fake.electron.app);
 
     deps.send('probe', { a: 1 });
@@ -1970,6 +1996,7 @@ describe('app info and the log', () => {
       data: {
         version, electron: process.versions.electron || '', chromium: process.versions.chrome || '',
         platform: process.platform, arch: process.arch,
+        repo: 'github.com/Ali-Sab/cloud-backup-server',
       },
     });
     expect(logLines(fake)[0]).toBe(`INFO start version=${version} platform=${process.platform}`);
@@ -2108,5 +2135,478 @@ describe('app info and the log', () => {
     fake.uiSession.setProxy.mockImplementation(async () => { throw error; });
     await expect(startApp(fake.electron)).rejects.toBe(error);
     expect(logLines(fake).filter((l) => l.startsWith('ERROR '))).toEqual([`ERROR start code=${code}`]);
+  });
+});
+
+// ---- Window state, close and quit warnings ----------------------------------
+
+const onPlatform = (platform) => Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const stateFile = (fake) => path.join(fake.userData, 'window-state.json');
+const readState = (fake) => JSON.parse(fs.readFileSync(stateFile(fake), 'utf8'));
+const QUIT_LABEL = { linux: 'Quit', win32: 'Exit', darwin: 'Quit Cloud Backup' };
+
+/** Starts the app over a saved window state. */
+async function bootWith(windowState, options = {}, deps = {}, prepare = () => {}) {
+  const fake = fakeElectron(options);
+  if (windowState) fs.writeFileSync(stateFile(fake), JSON.stringify(windowState));
+  prepare(fake);
+  fake.started = await startApp(fake.electron, { noticeWindowMs: 0, ...deps });
+  return fake;
+}
+
+/** Makes the engine and the downloader report running transfers, after a start. */
+function busy({ backup = false, download = false, job = false } = {}) {
+  jest.spyOn(BackupEngine.prototype, 'transferKinds').mockReturnValue({ backup, download });
+  const { results } = createDownloader.mock;
+  jest.spyOn(results[results.length - 1].value, 'isRunning').mockReturnValue(job);
+}
+
+describe('the window at creation', () => {
+  test.each([
+    ['dark', true, undefined, '#0a0e19'],
+    ['light', false, undefined, '#f7f5f0'],
+    ['light with a saved colour', false, '#f5faf5', '#f5faf5'],
+    ['dark with a saved colour', true, '#f7f5f0', '#f7f5f0'],
+    ['dark with a saved colour outside the list', true, '#ffffff', '#0a0e19'],
+  ])('on a %s system the background is right', async (_label, dark, background, expected) => {
+    const fake = await bootWith(background ? { background } : null, {}, {}, (f) => {
+      f.electron.nativeTheme = { shouldUseDarkColors: dark };
+    });
+    expect(fake.windows[0].options.backgroundColor).toBe(expected);
+  });
+
+  test('the saved bounds are used, with the screen of the app', async () => {
+    const bounds = { x: 100, y: 60, width: 800, height: 600 };
+    const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+    const fake = await bootWith(bounds, {}, {}, (f) => {
+      f.electron.screen = { getAllDisplays: () => [{ workArea }], getPrimaryDisplay: () => ({ workArea }) };
+    });
+    expect(fake.windows[0].options).toMatchObject({ ...bounds, minWidth: 320, minHeight: 400 });
+  });
+
+  test.each([[false, 0], [true, 1]])('ready-to-show shows once; saved maximized %s maximizes %i times first', async (maximized, times) => {
+    const fake = await bootWith({ maximized });
+    const [win] = fake.windows;
+    expect(win.show).not.toHaveBeenCalled();
+    win.emit('ready-to-show');
+    win.emit('ready-to-show');
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(win.maximize).toHaveBeenCalledTimes(times);
+    if (times) {
+      expect(win.maximize.mock.invocationCallOrder[0]).toBeLessThan(win.show.mock.invocationCallOrder[0]);
+    }
+  });
+
+  test('a page that never paints is shown after 3 seconds, once', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const fake = await bootWith(null);
+      const [win] = fake.windows;
+      jest.advanceTimersByTime(2999);
+      expect(win.show).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(win.show).toHaveBeenCalledTimes(1);
+      win.emit('ready-to-show');
+      expect(win.show).toHaveBeenCalledTimes(1);
+      fake.closeWindow(win);
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
+  test('a window closed before it is ready is not shown', async () => {
+    const fake = await bootWith(null);
+    const [win] = fake.windows;
+    fake.closeWindow(win);
+    win.emit('ready-to-show');
+    expect(win.show).not.toHaveBeenCalled();
+    // Positive control: a live window of the same app is shown.
+    fake.electron.app.emit('activate');
+    fake.windows[1].emit('ready-to-show');
+    expect(fake.windows[1].show).toHaveBeenCalledTimes(1);
+  });
+
+  test('setWindowBackground colours the window, is saved, and the next window starts with it', async () => {
+    const fake = await boot({}, { keepAlive: true });
+    const [win] = fake.windows;
+    await expect(fake.invoke('setWindowBackground', '#f5faf5')).resolves.toStrictEqual({ ok: true, data: {} });
+    expect(win.setBackgroundColor.mock.calls).toEqual([['#f5faf5']]);
+    expect(readState(fake).background).toBe('#f5faf5');
+    fake.closeWindow(win);
+    fake.electron.app.emit('second-instance');
+    expect(fake.windows[1].options.backgroundColor).toBe('#f5faf5');
+  });
+
+  test('closing saves the size, and the next window has it', async () => {
+    const fake = await boot({}, { keepAlive: true });
+    fake.windows[0].close();
+    expect(readState(fake)).toMatchObject({ x: 40, y: 50, width: 900, height: 700 });
+    fake.electron.app.emit('second-instance');
+    expect(fake.windows[1].options).toMatchObject({ width: 900, height: 700 });
+  });
+
+  test.each([
+    ['darwin', 'trayTemplate.png'], ['win32', 'tray.png'], ['linux', 'tray.png'],
+  ])('on %s the tray image is %s', async (platform, name) => {
+    onPlatform(platform);
+    const fake = await boot({}, { keepAlive: true });
+    expect(fake.iconPaths).toEqual([path.join(SRC, '..', 'assets', name)]);
+    expect(fake.trays[0].icon.empty).toBe(false);
+  });
+});
+
+describe('quit while a transfer runs', () => {
+  const quitFrom = {
+    tray: (fake) => menuItem(fake.trays[0].menu, 'Quit').click(),
+    menu: (fake) => menuItem(fake.appMenu, QUIT_LABEL[process.platform]).click(),
+    trayQuit: (fake) => fake.started.trayQuit(),
+  };
+
+  async function running(kinds, answer = async () => false, platform = 'linux') {
+    onPlatform(platform);
+    const confirmQuit = jest.fn(answer);
+    const fake = await boot({}, { keepAlive: true, confirmQuit });
+    busy(kinds);
+    return { fake, confirmQuit, quit: fake.electron.app.quit };
+  }
+
+  test.each(Object.keys(quitFrom))('when idle, the %s quit quits at once with no question', async (from) => {
+    const t = await running({});
+    quitFrom[from](t.fake);
+    expect(t.quit).toHaveBeenCalledTimes(1);
+    expect(t.confirmQuit).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a backup', { backup: true }, 'backup'],
+    ['an engine download', { download: true }, 'download'],
+    ['a folder download between two files', { job: true }, 'download'],
+    ['both', { backup: true, job: true }, 'both'],
+  ])('with %s the question has its kind', async (_label, kinds, kind) => {
+    const t = await running(kinds);
+    quitFrom.tray(t.fake);
+    await tick();
+    expect(t.confirmQuit.mock.calls).toEqual([[kind]]);
+    expect(t.quit).not.toHaveBeenCalled();
+  });
+
+  test.each(Object.keys(quitFrom))('the %s quit asks, and Yes quits', async (from) => {
+    const t = await running({ backup: true }, async () => true);
+    quitFrom[from](t.fake);
+    await waitFor(() => t.quit.mock.calls.length > 0);
+    expect(t.quit).toHaveBeenCalledTimes(1);
+    expect(t.confirmQuit.mock.calls).toEqual([['backup']]);
+  });
+
+  test('two quits ask once, and a later one asks again', async () => {
+    const gate = deferred();
+    const t = await running({ backup: true }, () => gate.promise);
+    quitFrom.tray(t.fake);
+    quitFrom.menu(t.fake);
+    expect(t.confirmQuit).toHaveBeenCalledTimes(1);
+    gate.resolve(false);
+    await tick();
+    await tick();
+    expect(t.quit).not.toHaveBeenCalled();
+    quitFrom.tray(t.fake);
+    expect(t.confirmQuit).toHaveBeenCalledTimes(2);
+  });
+
+  test('a question that fails does not quit, is logged, and can be asked again', async () => {
+    const t = await running({ backup: true }, async () => { throw new Error('/home/u/x'); });
+    quitFrom.tray(t.fake);
+    await waitFor(() => linesOf(t.fake, 'quit-dialog').length === 1);
+    expect(linesOf(t.fake, 'quit-dialog')).toEqual(['ERROR quit-dialog']);
+    expect(t.quit).not.toHaveBeenCalled();
+    await tick();
+    quitFrom.tray(t.fake);
+    expect(t.confirmQuit).toHaveBeenCalledTimes(2);
+  });
+
+  test('before-quit never holds the quit, also while busy with closeAction quit', async () => {
+    const confirmQuit = jest.fn(async () => false);
+    const fake = await boot({ config: config({ closeAction: 'quit' }) }, { keepAlive: true, confirmQuit });
+    busy({ backup: true });
+    // Positive control: a quit command is asked about in this state.
+    fake.started.trayQuit();
+    await tick();
+    expect(confirmQuit).toHaveBeenCalledTimes(1);
+    confirmQuit.mockClear();
+    const event = { preventDefault: jest.fn() };
+    fake.electron.app.emit('before-quit', event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(confirmQuit).not.toHaveBeenCalled();
+  });
+
+  describe('the default question', () => {
+    async function asked({ platform = 'linux', response = 0, change = () => {} } = {}) {
+      onPlatform(platform);
+      const fake = await boot({}, { keepAlive: true });
+      const box = fake.electron.dialog.showMessageBox;
+      box.mockResolvedValue({ response });
+      busy({ backup: true });
+      change(fake);
+      menuItem(fake.trays[0].menu, 'Quit').click();
+      await tick();
+      await tick();
+      expect(box).toHaveBeenCalledTimes(1);
+      return { fake, args: box.mock.calls[0] };
+    }
+    const BOX = expect.objectContaining({
+      message: 'Quit while a backup is running?', buttons: ['Keep running', 'Quit anyway'], defaultId: 0,
+    });
+
+    test.each([[0, 0], [1, 1]])('button %i quits %i times', async (response, times) => {
+      const { fake } = await asked({ response });
+      expect(fake.electron.app.quit).toHaveBeenCalledTimes(times);
+    });
+
+    test('a visible window is the parent', async () => {
+      const { fake, args } = await asked({ platform: 'darwin' });
+      expect(args).toHaveLength(2);
+      expect(args[0]).toBe(fake.windows[0]);
+      expect(args[1]).toEqual(BOX);
+      expect(fake.electron.app.focus).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['a minimized window', (fake) => { fake.windows[0].minimized = true; }],
+      ['a hidden window', (fake) => { fake.windows[0].visible = false; }],
+      ['no window', (fake) => { fake.closeWindow(fake.windows[0]); }],
+    ])('with %s there is no parent, and only macOS takes the focus', async (_label, change) => {
+      const mac = await asked({ platform: 'darwin', change });
+      expect(mac.args).toEqual([BOX]);
+      expect(mac.fake.electron.app.focus.mock.calls).toEqual([[{ steal: true }]]);
+      jest.restoreAllMocks();
+      const win = await asked({ platform: 'win32', change });
+      expect(win.args).toEqual([BOX]);
+      expect(win.fake.electron.app.focus).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('install', () => {
+    async function confirmInstallOf(answer) {
+      const confirmQuit = jest.fn(answer);
+      const updaterFactory = jest.fn(() => ({
+        start: jest.fn(), stop: jest.fn(), state: () => ({ phase: 'idle', version: null }),
+      }));
+      await boot({}, { updaterFactory, confirmQuit, updateSchedule: null });
+      return { confirmInstall: updaterFactory.mock.calls[0][0].confirmInstall, confirmQuit };
+    }
+
+    test('when idle it is true at once, with no question', async () => {
+      const t = await confirmInstallOf(async () => false);
+      busy({});
+      expect(t.confirmInstall()).toBe(true);
+      expect(t.confirmQuit).not.toHaveBeenCalled();
+    });
+
+    test.each([true, false])('when busy it asks "install" and gives %s', async (yes) => {
+      const t = await confirmInstallOf(async () => yes);
+      busy({ job: true });
+      await expect(t.confirmInstall()).resolves.toBe(yes);
+      expect(t.confirmQuit.mock.calls).toEqual([['install']]);
+    });
+
+    test('the real updater asks before it installs while busy', async () => {
+      onPlatform('win32');
+      const autoUpdater = new EventEmitter();
+      autoUpdater.checkForUpdates = jest.fn(async () => {});
+      autoUpdater.downloadUpdate = jest.fn(async () => []);
+      autoUpdater.quitAndInstall = jest.fn();
+      autoUpdater.setFeedURL = jest.fn();
+      let yes = false;
+      const confirmQuit = jest.fn(async () => yes);
+      const fake = await boot(
+        { packaged: true, config: config(), token: 'tok' },
+        { electronUpdater: { autoUpdater }, updateSchedule: null, confirmQuit },
+      );
+      await fake.invoke('checkForUpdates');
+      autoUpdater.emit('update-available', { version: '2.0.0' });
+      await fake.invoke('downloadUpdate');
+      autoUpdater.emit('update-downloaded', { version: '2.0.0' });
+      busy({ backup: true });
+
+      await fake.invoke('installUpdate');
+      await tick();
+      expect(confirmQuit.mock.calls).toEqual([['install']]);
+      expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+      yes = true;
+      await fake.invoke('installUpdate');
+      await waitFor(() => autoUpdater.quitAndInstall.mock.calls.length === 1);
+      // The install is the one question; the quit does not ask again.
+      expect(confirmQuit).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe('closing the window', () => {
+  const NOTICE = {
+    title: 'Cloud Backup is still running',
+    body: 'It stays in the system tray, next to the clock. To stop it, right-click the icon and choose Quit. You can change this in Settings.',
+  };
+
+  async function closing({
+    closeAction, platform = 'win32', trayHost = true, deps = { keepAlive: true }, windowState = null,
+  } = {}) {
+    onPlatform(platform);
+    const showNotification = jest.fn();
+    const confirmQuit = jest.fn(async () => false);
+    const fake = await bootWith(
+      windowState,
+      { tray: trayHost, config: config(closeAction ? { closeAction } : {}) },
+      { showNotification, confirmQuit, ...deps },
+    );
+    return { fake, showNotification, confirmQuit, quit: fake.electron.app.quit };
+  }
+
+  test.each(['win32', 'linux', 'darwin'])('on %s with closeAction quit, the close is held and the app quits', async (platform) => {
+    const t = await closing({ closeAction: 'quit', platform });
+    const [win] = t.fake.windows;
+    const event = win.close();
+    expect(event.defaultPrevented).toBe(true);
+    await tick();
+    expect(t.quit).toHaveBeenCalledTimes(1);
+    expect(win.destroyed).toBe(false);
+    expect(t.showNotification).not.toHaveBeenCalled();
+    // A held close still saves the size.
+    expect(readState(t.fake).width).toBe(900);
+  });
+
+  test('with closeAction quit while busy, No keeps the window', async () => {
+    const t = await closing({ closeAction: 'quit' });
+    busy({ backup: true });
+    expect(t.fake.windows[0].close().defaultPrevented).toBe(true);
+    await tick();
+    await tick();
+    expect(t.confirmQuit.mock.calls).toEqual([['backup']]);
+    expect(t.quit).not.toHaveBeenCalled();
+    expect(t.fake.windows[0].destroyed).toBe(false);
+  });
+
+  test.each([['tray'], [undefined]])('with closeAction %s the window closes and nothing quits', async (closeAction) => {
+    const t = await closing({ closeAction });
+    expect(t.fake.windows[0].close().defaultPrevented).toBe(false);
+    await tick();
+    expect(t.quit).not.toHaveBeenCalled();
+    expect(readState(t.fake).width).toBe(900);
+  });
+
+  test('a saved setting applies without a restart', async () => {
+    const t = await closing();
+    await expect(t.fake.invoke('setSettings', { closeAction: 'quit' })).resolves.toMatchObject({ ok: true });
+    expect(t.fake.windows[0].close().defaultPrevented).toBe(true);
+  });
+
+  test('after before-quit the close passes, with no notice', async () => {
+    for (const closeAction of ['quit', 'tray']) {
+      const t = await closing({ closeAction });
+      t.fake.electron.app.emit('before-quit');
+      expect(t.fake.windows[0].close().defaultPrevented).toBe(false);
+      await tick();
+      expect(t.quit).not.toHaveBeenCalled();
+      expect(t.showNotification).not.toHaveBeenCalled();
+      expect(readState(t.fake).width).toBe(900);
+    }
+  });
+
+  test.each([
+    ['no keep-alive', { deps: {} }, 'linux'],
+    ['no tray', { trayHost: false }, 'linux'],
+    ['no tray on macOS', { trayHost: false }, 'darwin'],
+  ])('with %s the close is never held and there is no notice', async (_label, options, platform) => {
+    const t = await closing({ closeAction: 'quit', platform, ...options });
+    expect(t.fake.windows[0].close().defaultPrevented).toBe(false);
+    await tick();
+    expect(t.showNotification).not.toHaveBeenCalled();
+    // The size is saved in every case.
+    expect(readState(t.fake).width).toBe(900);
+    t.fake.electron.app.emit('window-all-closed');
+    expect(t.quit).toHaveBeenCalledTimes(platform === 'darwin' ? 0 : 1);
+  });
+
+  test.each([
+    ['darwin', 'quit', 1], ['darwin', 'tray', 0], ['linux', 'quit', 1], ['linux', 'tray', 0],
+  ])('on %s with closeAction %s, window-all-closed quits %i times', async (platform, closeAction, times) => {
+    const t = await closing({ closeAction, platform });
+    t.fake.electron.app.emit('window-all-closed');
+    expect(t.quit).toHaveBeenCalledTimes(times);
+  });
+
+  test.each(['win32', 'linux'])('on %s the first close says once that the app still runs', async (platform) => {
+    const t = await closing({ platform });
+    t.fake.windows[0].close();
+    expect(t.showNotification.mock.calls).toStrictEqual([[NOTICE]]);
+    expect(readState(t.fake).trayNoticeShown).toBe(true);
+    t.fake.electron.app.emit('second-instance');
+    t.fake.windows[1].close();
+    expect(t.showNotification).toHaveBeenCalledTimes(1);
+  });
+
+  test('a notice from an earlier run is not repeated', async () => {
+    const t = await closing({ windowState: { trayNoticeShown: true } });
+    t.fake.windows[0].close();
+    expect(t.showNotification).not.toHaveBeenCalled();
+    // Positive control: the close did run the close handling.
+    expect(readState(t.fake).width).toBe(900);
+  });
+
+  test('on darwin there is no notice', async () => {
+    const t = await closing({ platform: 'darwin' });
+    t.fake.windows[0].close();
+    expect(t.showNotification).not.toHaveBeenCalled();
+    // Positive control: the close did run the close handling.
+    expect(readState(t.fake).width).toBe(900);
+  });
+
+  test.each([
+    ['a tray', {}, { keepAlive: true }, true],
+    ['no keep-alive', {}, {}, false],
+    ['no tray', { tray: false }, { keepAlive: true }, false],
+    ['a host without a tray', { tray: false }, { keepAlive: true, keepAliveWithoutTray: true }, true],
+  ])('getAppState with %s says whether the close setting works', async (_label, options, deps, supported) => {
+    const fake = await boot(options, deps);
+    await expect(fake.invoke('getAppState')).resolves.toMatchObject({
+      ok: true, data: { closeActionSupported: supported, platform: process.platform, closeAction: 'tray' },
+    });
+  });
+});
+
+describe('the context menu of the window', () => {
+  const EDIT = { isEditable: true, editFlags: { canPaste: true } };
+  const off = (role) => ({ role, enabled: false });
+  const TEMPLATE = [
+    off('undo'), off('redo'), { type: 'separator' }, off('cut'), off('copy'), { role: 'paste', enabled: true },
+    { type: 'separator' }, off('selectAll'),
+  ];
+
+  test('a field opens the menu on its window; plain page space opens none', async () => {
+    const popupMenu = jest.fn();
+    const fake = await boot({}, { popupMenu });
+    const [win] = fake.windows;
+    win.webContents.emit('context-menu', {}, { isEditable: false, selectionText: '' });
+    expect(popupMenu).not.toHaveBeenCalled();
+    win.webContents.emit('context-menu', {}, EDIT);
+    expect(popupMenu.mock.calls).toHaveLength(1);
+    expect(popupMenu.mock.calls[0][0]).toStrictEqual(TEMPLATE);
+    expect(popupMenu.mock.calls[0][1]).toBe(win);
+  });
+
+  test('by default it is an Electron menu that pops up on the window', async () => {
+    const fake = await boot();
+    const popup = jest.fn();
+    const build = fake.electron.Menu.buildFromTemplate;
+    build.mockClear();
+    build.mockImplementation(() => ({ popup }));
+    const [win] = fake.windows;
+    win.webContents.emit('context-menu', {}, {});
+    expect(build).not.toHaveBeenCalled();
+    win.webContents.emit('context-menu', {}, EDIT);
+    expect(build.mock.calls).toStrictEqual([[TEMPLATE]]);
+    expect(popup.mock.calls).toHaveLength(1);
+    expect(popup.mock.calls[0][0].window).toBe(win);
   });
 });

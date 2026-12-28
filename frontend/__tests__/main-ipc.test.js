@@ -584,6 +584,7 @@ describe('createHandlers', () => {
   test.each([
     ['getAppState', [], {
       serverUrl: 'https://h', signedIn: false, startAtLoginSupported: true, startAtLogin: false,
+      closeActionSupported: false, platform: process.platform,
     }],
     ['getFolderLinks', [], { links: { 7: '/data' } }],
     ['readDirectory', [7], { entries: [], complete: true, errors: [] }],
@@ -652,7 +653,11 @@ describe('start with the computer', () => {
     t.appState.getState.mockReturnValue({ signedIn: true, startAtLogin: false });
     t.loginItem.isEnabled.mockReturnValue(true);
     await expect(t.invoke('getAppState')).resolves.toStrictEqual({
-      ok: true, data: { signedIn: true, startAtLoginSupported: true, startAtLogin: true },
+      ok: true,
+      data: {
+        signedIn: true, startAtLoginSupported: true, startAtLogin: true,
+        closeActionSupported: false, platform: process.platform,
+      },
     });
   });
 
@@ -661,6 +666,7 @@ describe('start with the computer', () => {
     const handlers = createHandlers(deps);
     await expect(handlers[CHANNELS.getAppState]()).resolves.toStrictEqual({
       serverUrl: 'https://h', signedIn: false, startAtLoginSupported: false, startAtLogin: false,
+      closeActionSupported: false, platform: process.platform,
     });
     await expect(handlers[CHANNELS.setSettings]({ startAtLogin: true })).resolves.toStrictEqual({});
     expect(deps.appState.setSettings).not.toHaveBeenCalled();
@@ -1335,7 +1341,7 @@ describe('the update channels', () => {
     const handlers = createHandlers(makeDeps());
     await expect(handlers[CHANNELS.getUpdateState]()).resolves.toStrictEqual({
       phase: 'unsupported', version: null, percent: null, errorCode: null,
-      canInstall: false, currentVersion: '',
+      canInstall: false, currentVersion: '', deferred: false,
     });
     // No rejection: an argument from the renderer is ignored.
     for (const name of ['checkForUpdates', 'downloadUpdate', 'installUpdate', 'openReleasePage']) {
@@ -1502,5 +1508,42 @@ describe('registerIpc onError', () => {
     for (const t of [known, forbidden, good]) expect(t.onError).not.toHaveBeenCalled();
     // Positive control: the same wiring does report an internal error.
     expect(bad.onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('window background and close support', () => {
+  function make() {
+    const setWindowBackground = jest.fn();
+    const windowInfo = jest.fn(() => ({ closeActionSupported: true, platform: 'darwin' }));
+    const handlers = createHandlers({ ...makeDeps(), setWindowBackground, windowInfo });
+    return { handlers, setWindowBackground };
+  }
+
+  test('the channel name', () => {
+    expect(CHANNELS.setWindowBackground).toBe('window:set-background');
+  });
+
+  test.each(['#0a0e19', '#f7f5f0', '#f5faf5'])('%s is passed on', async (colour) => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.setWindowBackground](colour, 'extra')).resolves.toStrictEqual({});
+    expect(t.setWindowBackground.mock.calls).toEqual([[colour]]);
+  });
+
+  test.each([
+    ['#000000'], ['red'], ['#F7F5F0'], [16185840], [null], [undefined], [['#f7f5f0']], [{}],
+  ])('%j is invalid_argument', async (colour) => {
+    const t = make();
+    await expect(t.handlers[CHANNELS.setWindowBackground](colour)).rejects.toMatchObject(invalidArgument);
+    expect(t.setWindowBackground).not.toHaveBeenCalled();
+  });
+
+  test('without the option a good colour is accepted', async () => {
+    const handlers = createHandlers(makeDeps());
+    await expect(handlers[CHANNELS.setWindowBackground]('#f7f5f0')).resolves.toStrictEqual({});
+  });
+
+  test('getAppState adds what windowInfo says', async () => {
+    await expect(make().handlers[CHANNELS.getAppState]())
+      .resolves.toMatchObject({ closeActionSupported: true, platform: 'darwin' });
   });
 });

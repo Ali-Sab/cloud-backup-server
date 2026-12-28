@@ -4,7 +4,7 @@
 
 const { EventEmitter } = require('events');
 const {
-  createUpdater, errorCodeOf, safeVersion, safePercent, PHASES, FEED_PATH,
+  createUpdater, errorCodeOf, safeVersion, safePercent, PHASES, FEED_PATH, gateInstall, UNSUPPORTED_STATE,
 } = require('../src/main/updater');
 const { EVENTS } = require('../src/main/ipc');
 const { delay } = require('./helpers/tmp');
@@ -57,7 +57,7 @@ function logged(log) {
 function setup({
   autoUpdater = new FakeUpdater(), isPackaged = true, platform = 'win32',
   allowMacInstall = false, send = jest.fn(), openExternal = jest.fn(async () => {}),
-  log = fakeLog(), app, getFeed,
+  log = fakeLog(), app, getFeed, confirmInstall,
 } = {}) {
   // What the signed-in app knows; a test changes it to move or drop the server.
   const feed = { current: { serverUrl: SERVER, token: 't' } };
@@ -65,6 +65,7 @@ function setup({
   const updater = createUpdater({
     autoUpdater, app: appFake, platform, allowMacInstall, send, openExternal, log,
     getFeed: getFeed || (() => (feed.current ? { ...feed.current } : null)),
+    ...(confirmInstall ? { confirmInstall } : {}),
   });
   return { autoUpdater, updater, send, openExternal, log, app: appFake, feed };
 }
@@ -345,7 +346,7 @@ describe('createUpdater', () => {
     expect(a).not.toBe(b);
     expect(a).toEqual(b);
     expect(Object.keys(a).sort())
-      .toEqual(['canInstall', 'currentVersion', 'errorCode', 'percent', 'phase', 'version']);
+      .toEqual(['canInstall', 'currentVersion', 'deferred', 'errorCode', 'percent', 'phase', 'version']);
     expect(Object.isFrozen(a)).toBe(true);
     expect(() => { a.phase = 'error'; }).toThrow(TypeError);
     expect(updater.state().phase).toBe('downloading');
@@ -678,5 +679,194 @@ describe('createUpdater: updateNow', () => {
     expect(t.updater.updateNow().phase).toBe('unsupported');
     expect(t.openExternal).not.toHaveBeenCalled();
     expect(checks(t)).toBe(0);
+  });
+});
+
+describe('gateInstall', () => {
+  function gate(confirm) {
+    const run = jest.fn();
+    const defer = jest.fn();
+    const confirmSpy = jest.fn(confirm);
+    return { run, defer, confirm: confirmSpy, install: gateInstall({ confirm: confirmSpy, run, defer }) };
+  }
+  const held = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  test('true runs at once, every time', () => {
+    const t = gate(() => true);
+    t.install();
+    expect(t.run).toHaveBeenCalledTimes(1);
+    t.install();
+    expect(t.run).toHaveBeenCalledTimes(2);
+    expect(t.defer).not.toHaveBeenCalled();
+  });
+
+  test('a promise asks once for two calls, then runs on yes', async () => {
+    const answer = held();
+    const t = gate(() => answer.promise);
+    expect(t.install()).toBeUndefined();
+    t.install();
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    expect(t.run).not.toHaveBeenCalled();
+    answer.resolve(true);
+    await delay(0);
+    expect(t.run).toHaveBeenCalledTimes(1);
+    expect(t.defer).not.toHaveBeenCalled();
+    t.install();
+    expect(t.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['false', (a) => a.resolve(false)],
+    ['a truthy value that is not true', (a) => a.resolve(1)],
+    ['a rejection', (a) => a.reject(new Error('dialog failed'))],
+  ])('%s defers, and the next call asks again', async (_label, settle) => {
+    const answer = held();
+    const t = gate(() => answer.promise);
+    t.install();
+    settle(answer);
+    await delay(0);
+    expect(t.run).not.toHaveBeenCalled();
+    expect(t.defer).toHaveBeenCalledTimes(1);
+    t.install();
+    expect(t.confirm).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createUpdater: confirmInstall', () => {
+  /** A started updater with a downloaded update, whose confirm the test answers. */
+  function downloaded() {
+    const answers = [];
+    const confirmInstall = jest.fn(() => new Promise((resolve, reject) => {
+      answers.push({ resolve, reject });
+    }));
+    const t = started({ confirmInstall });
+    offer(t, '2.0.0');
+    t.updater.download();
+    t.autoUpdater.emit('update-downloaded', { version: '2.0.0' });
+    return { ...t, confirmInstall, answers };
+  }
+  async function answer(t, value, index = 0) {
+    t.answers[index].resolve(value);
+    await delay(0);
+  }
+
+  test('every state has deferred false at first', () => {
+    expect(UNSUPPORTED_STATE.deferred).toBe(false);
+    expect(setup({ isPackaged: false }).updater.state().deferred).toBe(false);
+    expect(started().updater.state().deferred).toBe(false);
+  });
+
+  test('an idle app installs before install() returns', () => {
+    const confirmInstall = jest.fn(() => true);
+    const t = started({ confirmInstall });
+    offer(t, '2.0.0');
+    t.updater.download();
+    t.autoUpdater.emit('update-downloaded', { version: '2.0.0' });
+    t.updater.install();
+    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(confirmInstall).toHaveBeenCalledTimes(1);
+  });
+
+  test('a busy app returns at once, asks once for two calls, and installs on yes', async () => {
+    const t = downloaded();
+    expect(t.updater.install()).toMatchObject({ phase: 'downloaded', deferred: false });
+    t.updater.install();
+    expect(t.confirmInstall).toHaveBeenCalledTimes(1);
+    expect(quits(t)).toBe(0);
+    await answer(t, true);
+    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+  });
+
+  test('nothing is asked without a downloaded update', () => {
+    const confirmInstall = jest.fn(() => true);
+    const t = started({ confirmInstall });
+    offer(t, '2.0.0');
+    t.updater.install();
+    expect(confirmInstall).not.toHaveBeenCalled();
+    // Positive control: with the download done, the same call asks.
+    t.updater.download();
+    t.autoUpdater.emit('update-downloaded', { version: '2.0.0' });
+    t.updater.install();
+    expect(confirmInstall).toHaveBeenCalledTimes(1);
+  });
+
+  test('"update now" asks too, when its download ends', async () => {
+    const confirmInstall = jest.fn(async () => false);
+    const t = started({ confirmInstall });
+    t.updater.updateNow();
+    t.autoUpdater.emit('update-available', { version: '2.0.0' });
+    t.autoUpdater.emit('update-downloaded', { version: '2.0.0' });
+    await delay(0);
+    expect(confirmInstall).toHaveBeenCalledTimes(1);
+    expect(quits(t)).toBe(0);
+    expect(t.updater.state()).toMatchObject({ phase: 'downloaded', deferred: true });
+  });
+
+  test.each([
+    ['no', (a) => a.resolve(false)],
+    ['a failed dialog', (a) => a.reject(new Error('boom'))],
+  ])('%s leaves the update ready and sends deferred true', async (_label, settle) => {
+    const t = downloaded();
+    t.updater.install();
+    t.send.mockClear();
+    settle(t.answers[0]);
+    await delay(0);
+    expect(quits(t)).toBe(0);
+    expect(t.updater.state()).toMatchObject({ phase: 'downloaded', version: '2.0.0', deferred: true });
+    expect(t.send.mock.calls).toEqual([[EVENTS.UPDATE_STATE, expect.objectContaining({ deferred: true })]]);
+  });
+
+  test('the next install clears deferred and asks again', async () => {
+    const t = downloaded();
+    t.updater.install();
+    await answer(t, false);
+    t.send.mockClear();
+    expect(t.updater.install().deferred).toBe(false);
+    expect(t.send.mock.calls.map(([, state]) => state.deferred)).toEqual([false]);
+    expect(t.confirmInstall).toHaveBeenCalledTimes(2);
+    await answer(t, true, 1);
+    expect(quits(t)).toBe(1);
+  });
+
+  test('a later state has deferred false again', async () => {
+    const t = downloaded();
+    t.updater.install();
+    await answer(t, false);
+    t.autoUpdater.emit('error', new Error('boom'));
+    expect(t.updater.state()).toMatchObject({ phase: 'error', deferred: false });
+  });
+
+  test('a yes after the phase changed installs nothing', async () => {
+    const t = downloaded();
+    t.updater.install();
+    t.autoUpdater.emit('error', new Error('boom'));
+    await answer(t, true);
+    expect(quits(t)).toBe(0);
+  });
+
+  test('a no after the phase changed does not send deferred', async () => {
+    const t = downloaded();
+    t.updater.install();
+    t.autoUpdater.emit('error', new Error('boom'));
+    await answer(t, false);
+    expect(t.updater.state()).toMatchObject({ phase: 'error', deferred: false });
+  });
+
+  test.each([
+    ['moved to another server', { serverUrl: 'https://other.example', token: 'u' }],
+    ['signed out', null],
+  ])('a yes after the app %s installs nothing and drops the token', async (_label, next) => {
+    const t = downloaded();
+    t.updater.install();
+    t.feed.current = next;
+    await answer(t, true);
+    expect(quits(t)).toBe(0);
+    expect(t.autoUpdater.requestHeaders).toBeNull();
+    expect(t.updater.state().phase).toBe('idle');
   });
 });

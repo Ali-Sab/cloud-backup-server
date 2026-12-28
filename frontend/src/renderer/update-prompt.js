@@ -80,11 +80,26 @@
 
     async function decline(choice) {
       dismiss();
-      const r = await bridge.answerUpdatePrompt(choice);
-      if (!r.ok) window.UI.toast('Could not save the choice.', 'error');
+      await window.UI.call(() => bridge.answerUpdatePrompt(choice), 'Could not save the choice.');
+    }
+
+    // "Not now" at the quit warning: the download stays ready, and nothing restarts.
+    function renderDeferred() {
+      status.textContent = 'The update is ready. Install it in Settings, About tab.';
+      hint.hidden = true;
+      running = false;
+      close.textContent = 'Close';
+      if (close.hidden) {
+        close.hidden = false;
+        close.focus();
+      }
     }
 
     function render(state) {
+      if (state && state.phase === 'downloaded' && state.deferred === true) {
+        renderDeferred();
+        return;
+      }
       const phase = state && state.phase;
       const progress = {
         checking: 'Checking for the update…',
@@ -120,7 +135,7 @@
       }
       if (state.phase === 'error') window.UI.toast(FAILED, 'error');
       // The download ended, so a later state is not about it.
-      if (['error', 'not-available', 'idle'].includes(state.phase)) unfollow();
+      if (['error', 'not-available', 'idle'].includes(state.phase) || state.deferred === true) unfollow();
     }
 
     async function accept() {
@@ -142,14 +157,8 @@
       }
     }
 
-    notes.addEventListener('click', async () => {
-      let r;
-      try {
-        r = await bridge.openReleaseNotes();
-      } catch {
-        r = null;
-      }
-      if (!r || !r.ok) window.UI.toast('Could not open the link.', 'error');
+    notes.addEventListener('click', () => {
+      window.UI.call(() => bridge.openReleaseNotes(), 'Could not open the link.');
     });
     update.addEventListener('click', accept);
     later.addEventListener('click', () => decline('later'));

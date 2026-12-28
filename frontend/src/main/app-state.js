@@ -2,7 +2,7 @@
 
 const path = require('path');
 const {
-  loadConfig, saveConfig, normalizeServerUrl, defaults, MAX_SKIPPED_PER_FOLDER,
+  loadConfig, saveConfig, normalizeServerUrl, defaults, MAX_SKIPPED_PER_FOLDER, CLOSE_ACTIONS,
 } = require('./config');
 const { AppError } = require('./errors');
 const { toId } = require('./engine-common');
@@ -77,6 +77,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
       autoBackup: config.autoBackup,
       autoBackupMigrated: config.autoBackupMigrated,
       notifications: config.notifications,
+      closeAction: config.closeAction,
     };
   }
 
@@ -301,6 +302,10 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     const keys = Object.keys(settings);
     if (keys.length === 0) throw new AppError('invalid_argument');
     for (const key of keys) {
+      if (key === 'closeAction') {
+        if (!CLOSE_ACTIONS.includes(settings[key])) throw new AppError('invalid_argument');
+        continue;
+      }
       if (key !== 'autoBackup' && key !== 'autoBackupMigrated' && key !== 'notifications') {
         throw new AppError('invalid_argument');
       }
@@ -313,6 +318,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     if (keys.includes('autoBackup')) next.autoBackup = settings.autoBackup;
     if (keys.includes('autoBackupMigrated')) next.autoBackupMigrated = settings.autoBackupMigrated;
     if (keys.includes('notifications')) next.notifications = settings.notifications;
+    if (keys.includes('closeAction')) next.closeAction = settings.closeAction;
     commit(next);
     return {};
   }

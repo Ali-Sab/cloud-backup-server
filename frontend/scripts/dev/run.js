@@ -155,6 +155,16 @@ const fakeLoginItem = {
   },
 };
 
+/** A native dialog cannot be answered under xvfb: a flow writes quit-answer.json. */
+async function fakeConfirmQuit(kind) {
+  fs.appendFileSync(path.join(ROOT, 'quit-asked.log'), kind + '\n');
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'quit-answer.json'), 'utf8')).quit === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The item with this label in the application menu or a submenu of it. */
 function findMenuItem(items, label) {
   for (const item of items) {
@@ -170,6 +180,7 @@ function findMenuItem(items, label) {
  * shown under xvfb, so a flow writes { action, nonce } to tray-probe.json; this
  * loop executes the same function the tray menu calls and writes the result.
  * 'close' closes the window. 'menu' clicks the application menu item `label`.
+ * 'info' reads the window's background colour and visibility.
  */
 function startTrayProbe(handles) {
   const probeFile = path.join(ROOT, 'tray-probe.json');
@@ -205,6 +216,12 @@ function startTrayProbe(handles) {
       const [open] = BrowserWindow.getAllWindows();
       answer({ action: 'close', nonce, done: !!open });
       if (open) open.close();
+    } else if (request.action === 'info') {
+      const [open] = BrowserWindow.getAllWindows();
+      answer({
+        action: 'info', nonce, done: !!open,
+        ...(open ? { background: open.getBackgroundColor(), visible: open.isVisible() } : {}),
+      });
     } else if (request.action === 'menu') {
       const menu = Menu.getApplicationMenu();
       const item = menu && findMenuItem(menu.items, request.label);
@@ -341,9 +358,14 @@ async function main() {
     showNotification: (notice) => fs.appendFileSync(
       path.join(ROOT, 'notifications.log'), JSON.stringify(notice) + '\n',
     ),
+    confirmQuit: fakeConfirmQuit,
+    // A native menu cannot be seen under xvfb, so a flow reads this log.
+    popupMenu: (template) => fs.appendFileSync(
+      path.join(ROOT, 'context-menu.log'), JSON.stringify(template) + '\n',
+    ),
     schedulerOpts: FAST_RETRY ? { retryDelaysMs: [500] } : {},
     updaterFactory: FAKE_UPDATER
-      ? ({ send }) => createFakeUpdater({ root: ROOT, send })
+      ? ({ send, confirmInstall }) => createFakeUpdater({ root: ROOT, send, confirmInstall })
       : null,
     // Null means no automatic check, so other flows see no question.
     updateSchedule: UPDATE_PROMPT ? { firstDelayMs: 500, tickMs: 250, everyMs: 1000 } : null,

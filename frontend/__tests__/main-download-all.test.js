@@ -1207,3 +1207,44 @@ describe('newer server files in the list and the start', () => {
     expect(t.newerPaths()).toEqual(['r', 's']);
   });
 });
+
+describe('isRunning', () => {
+  test('is true from the start of a job until its end', async () => {
+    const t = setup(items('a'));
+    const calls = held(t);
+    expect(t.downloader.isRunning()).toBe(false);
+    const started = t.downloader.start(ID, '');
+    // The list is still being read.
+    expect(t.downloader.isRunning()).toBe(true);
+    await started;
+    await waitFor(() => calls.length === 1);
+    expect(t.downloader.isRunning()).toBe(true);
+    calls.ok(0);
+    await finished(t.downloader);
+    expect(t.downloader.isRunning()).toBe(false);
+  });
+
+  test('stays true after cancel until the running file ends', async () => {
+    const t = setup();
+    const calls = held(t);
+    await t.downloader.start(ID, '');
+    await waitFor(() => calls.length === 1);
+    t.downloader.cancel();
+    expect(t.downloader.isRunning()).toBe(true);
+    calls.ok(0);
+    await finished(t.downloader);
+    expect(t.downloader.isRunning()).toBe(false);
+  });
+
+  test('is false when there is nothing to download', async () => {
+    const t = setup([]);
+    await expect(t.downloader.start(ID, '')).resolves.toMatchObject({ started: false, reason: 'nothing' });
+    expect(t.downloader.isRunning()).toBe(false);
+  });
+
+  test('is false after a start that fails', async () => {
+    const t = setup(items('a'), { rootOk: false });
+    await expect(t.downloader.start(ID, '')).rejects.toMatchObject({ code: 'root_unavailable' });
+    expect(t.downloader.isRunning()).toBe(false);
+  });
+});

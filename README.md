@@ -117,8 +117,8 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   **Download** or **Cancel**. Search changes only what you see; Download gets every file in the
   view. They go into the linked folder, with the same paths. A file that is already there is not
   changed, unless it is on the newer list. **Cancel** stops after the current file; download again
-  to get the rest. The download continues when you close the window, and stops when you quit the
-  app, sign out, change the server or stop backing up the folder. To get one file or an earlier
+  to get the rest. The download continues when you close the window (unless closing quits), and
+  stops when you quit the app, sign out, change the server or stop backing up the folder. To get one file or an earlier
   version, use the buttons on the file.
 - **Phone photos:** the import folder's card has an **Import phone photos** button. It appears only
   when the server has phone import turned on. The import runs on the server, and the files are not
@@ -129,6 +129,15 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
 - **Settings:** the theme and auto-backup settings are saved on this PC. Auto-backup carries over
   from an earlier version; the other settings return to their defaults once.
 - **Open Settings:** press Ctrl+, (Cmd+, on macOS), or use the app menu or the tray menu.
+- **Close the window:** by default the app keeps running in the tray (on macOS, in the Dock and the
+  menu bar), and the first time it says so. Settings → **When I close the window** can quit it
+  instead. Where there is no tray, the choice is not shown. On Windows and Linux with no tray, closing
+  the window quits the app and does not ask, also while a backup or download runs.
+- **Quit warnings:** if a backup or a download runs, Quit (and a close that quits, and an update
+  install) asks first. The app never holds an operating system shutdown.
+- **Window:** the app keeps its size, position and maximized state. The smallest size is 320 × 400.
+- **Uninstall:** the Windows uninstaller removes the start-at-login entry and keeps your settings.
+  On macOS, turn off start at sign-in before you delete the app.
 - **Log:** Settings → About → **Show log** opens the folder with the app's log file. The log holds
   event names, codes and counts. Read it before you share it.
 - **Start with the computer:** on Windows and macOS, Settings has the switch

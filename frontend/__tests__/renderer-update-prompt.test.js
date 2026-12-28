@@ -66,7 +66,7 @@ async function load(pending = null, extra = {}) {
   env.push = (state) => { for (const cb of [...env.listeners]) cb(update(state)); };
   env.expire = async () => { for (const cb of [...env.expired]) cb(); await settle(); };
   env.toast = jest.fn();
-  window.UI = { toast: env.toast };
+  window.UI = { toast: env.toast, call: require('../src/renderer/ui').UI.call };
   window.Icons = require('../src/renderer/icons').Icons;
   window.electronAPI = env.bridge;
   require('../src/renderer/update-prompt');
@@ -584,5 +584,80 @@ describe('styles', () => {
     // The generic button hover rule colours the label primary, on the primary fill.
     expect(primaryRules(true)).toMatch(/(^|;)\s*color:\s*var\(--on-accent, #fff\)/);
     expect(CSS).not.toContain('#update-dialog-update');
+  });
+});
+
+describe('a deferred install ("Not now")', () => {
+  const READY = 'The update is ready. Install it in Settings, About tab.';
+  const buttonsShown = () => [...dialog().querySelectorAll('.update-dialog-actions button')]
+    .filter(shown).map((b) => b.textContent);
+
+  async function restarting() {
+    const env = await load(offer());
+    await click('#update-dialog-update');
+    env.push({ phase: 'downloaded', version: '2.0.0', deferred: false });
+    expect(status()).toBe('Restarting to install…');
+    return env;
+  }
+
+  test('the open dialog says where to install, with Close only', async () => {
+    const env = await restarting();
+    env.push({ phase: 'downloaded', version: '2.0.0', deferred: true });
+    expect(status()).toBe(READY);
+    expect(shown(hint())).toBe(false);
+    expect(buttonsShown()).toEqual(['Close']);
+    expect(shown($('#update-dialog-notes'))).toBe(true);
+    await click('#update-dialog-close');
+    expect(dialog()).toBeNull();
+    expect(env.listeners).toHaveLength(0);
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test('a hidden dialog stops following', async () => {
+    const env = await restarting();
+    await click('#update-dialog-close');
+    expect(env.listeners).toHaveLength(1);
+    env.push({ phase: 'downloaded', deferred: true });
+    expect(env.listeners).toHaveLength(0);
+    env.push({ phase: 'error' });
+    expect(env.toast).not.toHaveBeenCalled();
+  });
+
+  test.each(['later', 'never'])('a rejected "%s" answer shows the toast', async (choice) => {
+    const env = await load(offer(), {
+      answerUpdatePrompt: jest.fn(async () => { throw new Error('ipc down'); }),
+    });
+    await click('#update-dialog-' + choice);
+    expect(dialog()).toBeNull();
+    expect(env.toast.mock.calls).toEqual([['Could not save the choice.', 'error']]);
+  });
+});
+
+describe('UI.call', () => {
+  function loadCall() {
+    jest.resetModules();
+    const toast = jest.fn();
+    const { call } = require('../src/renderer/ui').UI;
+    window.UI = { toast, call };
+    return { toast, call };
+  }
+
+  test('an ok reply gives true and no toast, after one run', async () => {
+    const t = loadCall();
+    const run = jest.fn(async () => ok({}));
+    await expect(t.call(run, 'Failed.')).resolves.toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(t.toast).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a refusal', async () => fail('internal_error')],
+    ['a rejection', async () => { throw new Error('ipc down'); }],
+    ['a synchronous throw', () => { throw new Error('no bridge'); }],
+    ['null', async () => null],
+  ])('%s gives false and one error toast', async (_label, run) => {
+    const t = loadCall();
+    await expect(t.call(run, 'Could not do it.')).resolves.toBe(false);
+    expect(t.toast.mock.calls).toEqual([['Could not do it.', 'error']]);
   });
 });

@@ -73,18 +73,20 @@ describe('releaseNotesUrl', () => {
 });
 
 describe('appInfo', () => {
-  test('returns exactly the five fields', () => {
+  test('returns exactly the six fields', () => {
     expect(appInfo({
       version: '0.1.1', versions: { electron: '33.2.0', chrome: '130.0.1', node: '20.1.0' },
       platform: 'darwin', arch: 'arm64',
     })).toStrictEqual({
       version: '0.1.1', electron: '33.2.0', chromium: '130.0.1', platform: 'darwin', arch: 'arm64',
+      repo: 'github.com/Ali-Sab/cloud-backup-server',
     });
   });
 
   test('missing versions are empty strings, and the process gives the system', () => {
     expect(appInfo({ version: undefined, versions: {} })).toStrictEqual({
       version: '', electron: '', chromium: '', platform: process.platform, arch: process.arch,
+      repo: 'github.com/Ali-Sab/cloud-backup-server',
     });
   });
 });

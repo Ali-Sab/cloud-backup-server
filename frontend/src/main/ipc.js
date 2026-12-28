@@ -12,6 +12,7 @@ const { isPlainObject } = require('./file-util');
 const { toId } = require('./engine-common');
 const { UNSUPPORTED_STATE } = require('./updater');
 const { appInfo, linkUrl, releaseNotesUrl } = require('./app-info');
+const { BACKGROUNDS } = require('./window-state');
 
 const CHANNELS = Object.freeze({
   getAppState: 'app:get-state',
@@ -58,6 +59,7 @@ const CHANNELS = Object.freeze({
   takeNavigation: 'app:take-navigation',
   showLog: 'app:show-log',
   openReleaseNotes: 'app:open-release-notes',
+  setWindowBackground: 'window:set-background',
 });
 
 const EVENTS = Object.freeze({
@@ -210,6 +212,8 @@ function createHandlers({
   updatePrompt = NO_PROMPT,
   getAppInfo = () => appInfo({ version: '' }), openExternal = async () => {},
   takeNavigation = () => null, showLog = () => {},
+  setWindowBackground = () => {},
+  windowInfo = () => ({ closeActionSupported: false, platform: process.platform }),
 }) {
   // Single-file downloads that run now. A cancel, a sign-out or an account change aborts them.
   const restores = new Map();
@@ -220,6 +224,7 @@ function createHandlers({
   return {
     [CHANNELS.getAppState]: async () => ({
       ...appState.getState(),
+      ...windowInfo(),
       startAtLoginSupported: loginItem.supported,
       startAtLogin: loginItem.isEnabled(),
     }),
@@ -477,6 +482,12 @@ function createHandlers({
       const url = releaseNotesUrl(updater.state().version);
       if (!url) throw invalidArgument();
       await openExternal(url);
+      return {};
+    },
+
+    [CHANNELS.setWindowBackground]: async (colour) => {
+      if (!BACKGROUNDS.includes(colour)) throw invalidArgument();
+      setWindowBackground(colour);
       return {};
     },
 

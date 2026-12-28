@@ -33,7 +33,7 @@ const fakeSafeStorage = (available = true) => ({
 const config = (extra = {}) => ({
   serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true,
   autoBackupMigrated: false, startAtLogin: false, notifications: true,
-  updatePrompt: { skip: null, later: null }, ...extra,
+  updatePrompt: { skip: null, later: null }, closeAction: 'tray', ...extra,
 });
 
 /**
@@ -153,6 +153,7 @@ describe('creation and state', () => {
     expect(env.state.getState()).toStrictEqual({
       serverUrl: SERVER, account: 'user-1', signedIn: true, signingIn: false, persistent: true,
       configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
+      closeAction: 'tray',
     });
     expect(env.state.getConfig()).toMatchObject({ serverUrl: SERVER, account: ACCOUNT });
   });
@@ -162,6 +163,7 @@ describe('creation and state', () => {
     expect(env.state.getState()).toStrictEqual({
       serverUrl: null, account: null, signedIn: false, signingIn: false, persistent: true,
       configError: false, autoBackup: true, autoBackupMigrated: false, notifications: true,
+      closeAction: 'tray',
     });
     await expect(env.state.setServerUrl(SERVER)).resolves.toStrictEqual({ serverUrl: SERVER, changed: true });
     expect(env.readConfig().serverUrl).toBe(SERVER);
@@ -866,6 +868,7 @@ describe('S15: setSettings', () => {
       startAtLogin: true,
       notifications: true,
       updatePrompt: { skip: null, later: null },
+      closeAction: 'tray',
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: false });
   });
@@ -888,6 +891,7 @@ describe('S15: setSettings', () => {
       startAtLogin: true,
       notifications: true,
       updatePrompt: { skip: null, later: null },
+      closeAction: 'tray',
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: true });
   });
@@ -941,6 +945,32 @@ describe('S15: setSettings', () => {
     const before = fs.readFileSync(env.configPath, 'utf8');
     expect(thrown(() => env.state.setSettings({ autoBackup: true })))
       .toMatchObject(appError('config_unreadable'));
+    expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
+  });
+});
+
+describe('setSettings closeAction', () => {
+  test('is saved alone, both ways, and read back', () => {
+    const env = setup({ config: config() });
+    expect(env.state.setSettings({ closeAction: 'quit' })).toEqual({});
+    expect(env.readConfig()).toEqual(config({ closeAction: 'quit' }));
+    expect(env.state.getState().closeAction).toBe('quit');
+    expect(env.state.getConfig().closeAction).toBe('quit');
+    expect(env.state.setSettings({ closeAction: 'tray' })).toEqual({});
+    expect(env.readConfig().closeAction).toBe('tray');
+    expect(env.state.getState().closeAction).toBe('tray');
+  });
+
+  test.each([
+    ['another word', { closeAction: 'hide' }],
+    ['a boolean', { closeAction: true }],
+    ['null', { closeAction: null }],
+    ['a text for a switch beside it', { closeAction: 'quit', autoBackup: 'quit' }],
+    ['quit for a switch', { notifications: 'quit' }],
+  ])('%s is invalid_argument with no commit', (_label, arg) => {
+    const env = setup({ config: config() });
+    const before = fs.readFileSync(env.configPath, 'utf8');
+    expect(thrown(() => env.state.setSettings(arg))).toMatchObject(appError('invalid_argument'));
     expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
   });
 });

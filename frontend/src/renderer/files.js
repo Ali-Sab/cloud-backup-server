@@ -1187,8 +1187,11 @@ if (typeof module !== 'undefined') {
     actions.appendChild(cancelBtn);
 
     card.appendChild(header);
-    card.appendChild(head);
-    card.appendChild(body);
+    // In a short window this wrapper scrolls, so the summary does not crowd out the list.
+    const scroll = make('div', undefined, { class: 'download-scroll' });
+    scroll.appendChild(head);
+    scroll.appendChild(body);
+    card.appendChild(scroll);
     card.appendChild(actions);
     overlay.appendChild(card);
     document.body.appendChild(overlay);

@@ -151,6 +151,9 @@ class BackupEngine {
     this.tmpdir = tmpdir;
     this.sleep = sleep;
     this.platform = platform;
+    // Running uploads and downloads. Scans and previews are not counted.
+    this._uploads = 0;
+    this._downloads = 0;
     // The last promise of each folder queue. It never rejects, so one failure does not stop the queue.
     this._tails = new Map();
     // Queued or running backupFolder calls, by folder key.
@@ -173,13 +176,25 @@ class BackupEngine {
     const key = String(id);
     if (this._runs.has(key)) return this._runs.get(key);
     const gen = this._cancelGen;
-    const run = this._withFolder(id, () => this._backupFolderUnlocked(id, gen));
+    const run = this._transfer('_uploads', this._withFolder(id, () => this._backupFolderUnlocked(id, gen)));
     this._runs.set(key, run);
     const clear = () => {
       if (this._runs.get(key) === run) this._runs.delete(key);
     };
     run.then(clear, clear);
     return run;
+  }
+
+  _transfer(counter, promise) {
+    this[counter] += 1;
+    const done = () => { this[counter] -= 1; };
+    promise.then(done, done);
+    return promise;
+  }
+
+  /** @returns {{backup:boolean, download:boolean}} The kinds of transfer that run now. */
+  transferKinds() {
+    return { backup: this._uploads > 0, download: this._downloads > 0 };
   }
 
   /**
@@ -197,21 +212,21 @@ class BackupEngine {
   backupFile(folderId, relPath) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => {
+    return this._transfer('_uploads', this._withFolder(id, () => {
       checkPublicPath(relPath);
       const link = this._linkOrThrow(id);
       return this._backupFileUnlocked(id, relPath, link);
-    });
+    }));
   }
 
   /** @returns {Promise<{status:'moved'}>} */
   moveToCloudOnly(folderId, relPath) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => {
+    return this._transfer('_uploads', this._withFolder(id, () => {
       checkPublicPath(relPath);
       return this._moveUnlocked(id, relPath);
-    });
+    }));
   }
 
   /** @returns {Promise<{status:'restored'|'already', preserved:boolean, uploaded:boolean}>} */
@@ -220,7 +235,8 @@ class BackupEngine {
     const hasVersion = versionId !== null && versionId !== undefined;
     const vid = hasVersion ? toId(versionId) : null;
     if (id === null || (hasVersion && vid === null)) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid, { signal }));
+    return this._transfer('_downloads',
+      this._withFolder(id, () => restoreUnlocked(this, id, relPath, vid, { signal })));
   }
 
   /**
@@ -231,12 +247,12 @@ class BackupEngine {
   downloadMissing(folderId, relPath, link, { signal, exclusions } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, async () => {
+    return this._transfer('_downloads', this._withFolder(id, async () => {
       const { status } = await restoreUnlocked(this, id, relPath, null, {
         onlyMissing: true, expectLink: link, signal, exclusions,
       });
       return { status };
-    });
+    }));
   }
 
   /**
@@ -248,12 +264,12 @@ class BackupEngine {
   downloadServerNewer(folderId, relPath, link, { signal, exclusions } = {}) {
     const id = toId(folderId);
     if (id === null) return Promise.reject(new EngineError('invalid_argument'));
-    return this._withFolder(id, async () => {
+    return this._transfer('_downloads', this._withFolder(id, async () => {
       const { status } = await restoreUnlocked(this, id, relPath, null, {
         replaceNewer: true, expectLink: link, signal, exclusions,
       });
       return { status };
-    });
+    }));
   }
 
   /** True while the folder queue has work (a run, a file action or a scan). */

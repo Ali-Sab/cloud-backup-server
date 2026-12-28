@@ -1401,6 +1401,7 @@ input.input-error:focus {
 .download-head .file-search-wrap { flex: 0 0 auto; }
 .download-summary, .download-shown { margin: 0; font-size: 0.86rem; overflow-wrap: anywhere; }
 .download-shown { color: var(--color-muted); }
+.download-scroll { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .download-card .modal-body { flex: 1 1 auto; padding: 8px 24px; }
 .download-list { list-style: none; margin: 0; padding: 0; }
 .download-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0;
@@ -2381,7 +2382,6 @@ html[data-theme="light"] .toast-error .toast-close { color: #991b1b; }
   #toast-container { left: 16px; right: 16px; bottom: 16px; }
   .toast { max-width: none; }
   /* At 320px "Cloud Backup" wraps to two lines without this. */
-  .app-header { padding: 14px 16px; }
   .app-header h1 { white-space: nowrap; }
   #logo-btn { white-space: nowrap; }
   .header-user { gap: 8px; }
@@ -2422,6 +2422,30 @@ button.about-notes[type="button"]:not(.rel-time-btn):hover { color: var(--color-
 @media (max-width: 420px) {
   /* With a scroll bar the header is 305px wide: the user group takes a second line. */
   .app-header { flex-wrap: wrap; }
+}
+
+/* The moon replaces the word "Theme" where the header must fit one row. */
+#theme-btn.has-icon .icon { display: none; }
+@media (max-width: 420px) {
+  .app-header { padding: 14px 12px; }
+  #theme-btn.has-icon { font-size: 0; }
+  #theme-btn.has-icon .icon { display: block; }
+  /* With a scroll bar the header is 305px: this keeps the four items on one row. */
+  .header-activity-btn { padding: 6px 4px; }
+}
+
+/* A short window: every action stays in view and the download list keeps room. */
+@media (max-height: 480px) {
+  /* The offsets cancel the dialog's padding, so nothing shows under the buttons. */
+  .update-dialog-actions {
+    position: sticky; bottom: -24px; margin: 8px 0 -24px; padding: 8px 0 16px;
+    background: var(--color-surface);
+  }
+  .modal-card.download-card { height: calc(100vh - 16px); max-height: calc(100vh - 16px); }
+  .download-scroll { display: block; overflow-y: auto; }
+  .download-card .modal-body { overflow: visible; }
+  .download-card .modal-header { padding: 10px 24px; }
+  .download-card .modal-actions { padding: 10px 24px; }
 }
 
 /* ---- #40 File preview modal ---- */
@@ -2868,7 +2892,7 @@ button.about-notes[type="button"]:not(.rel-time-btn):hover { color: var(--color-
 }
 
 /* ---- Narrow windows (UI-DR-20/21) ----
-   The window has no minimum width, so these widths are reachable. Both rules
+   The minimum window width is 320 px, so these widths are reachable. Both rules
    keep content readable instead of squeezing it beside fixed-width controls. */
 
 /* The folder card's action row does not shrink; before this rule it crushed

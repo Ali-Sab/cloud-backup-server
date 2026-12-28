@@ -5,6 +5,8 @@
 // It has the same API as createUpdater, so run.js can pass it to the app
 // through updaterFactory. It never touches the network or the real updater.
 
+const { gateInstall } = require('../../src/main/updater');
+
 /**
  * Creates the fake updater.
  * Options:
@@ -12,6 +14,7 @@
  * - send: sends an event to the renderer.
  * - fs, path: injected so a flow can control the files it writes.
  * - version: the version the fake offers.
+ * - confirmInstall: returns true (install now) or a promise of a boolean.
  *
  * A flow can change the offer with <root>/update-offer.json {version?, canInstall?}.
  * Each check writes the number of checks to <root>/update-checks.json.
@@ -20,6 +23,7 @@
  */
 function createFakeUpdater({
   root, send = () => {}, fs = require('fs'), path = require('path'), version = '9.9.9',
+  confirmInstall = () => true,
 } = {}) {
   // The version already installed, distinct from the one offered, as on a real
   // update, so a flow proves the title shows the installed version.
@@ -29,6 +33,7 @@ function createFakeUpdater({
   const current = {
     phase: 'idle', version: null, percent: null, errorCode: null,
     canInstall: true, currentVersion: INSTALLED_VERSION,
+    deferred: false,
   };
 
   let checks = 0;
@@ -50,7 +55,7 @@ function createFakeUpdater({
 
   /** One transition, sent to the renderer as a frozen copy. */
   function set(patch) {
-    Object.assign(current, patch);
+    Object.assign(current, { deferred: false }, patch);
     send('update-state', Object.freeze({ ...current }));
   }
 
@@ -90,11 +95,21 @@ function createFakeUpdater({
     return state();
   }
 
+  const gated = gateInstall({
+    confirm: confirmInstall,
+    run: () => {
+      if (current.phase !== 'downloaded' || !current.canInstall) return;
+      fs.writeFileSync(path.join(root, 'update-install.json'),
+        JSON.stringify({ installed: current.version }));
+    },
+    defer: () => { if (current.phase === 'downloaded') set({ deferred: true }); },
+  });
+
   function install() {
     // Install only a completed download this platform allows, as the real updater does.
     if (current.phase !== 'downloaded' || !current.canInstall) return state();
-    fs.writeFileSync(path.join(root, 'update-install.json'),
-      JSON.stringify({ installed: current.version }));
+    if (current.deferred) set({ deferred: false });
+    gated();
     return state();
   }
 

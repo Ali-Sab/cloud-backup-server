@@ -65,7 +65,32 @@ const UNSUPPORTED_STATE = Object.freeze({
   errorCode: null,
   canInstall: false,
   currentVersion: '',
+  deferred: false,
 });
+
+/** One dialog at most. confirm() returns true (go now) or a promise of a boolean. */
+function gateInstall({ confirm, run, defer }) {
+  let asking = false;
+  return () => {
+    if (asking) return;
+    const answer = confirm();
+    if (answer === true) {
+      run();
+      return;
+    }
+    asking = true;
+    Promise.resolve(answer).then(
+      (yes) => {
+        asking = false;
+        if (yes === true) run(); else defer();
+      },
+      () => {
+        asking = false;
+        defer();
+      },
+    );
+  };
+}
 
 /**
  * Creates the updater.
@@ -79,15 +104,16 @@ const UNSUPPORTED_STATE = Object.freeze({
  * - getFeed: returns {serverUrl, token} of the signed-in server, or null.
  * - log: console by default.
  * - allowMacInstall: allows install on macOS; false by default, because the build is unsigned.
+ * - confirmInstall: returns true (install now) or a promise of a boolean.
  *
  * Returns { state, check, download, install, updateNow, openReleasePage, start, stop }.
- * The state is { phase, version, percent, errorCode, canInstall, currentVersion },
+ * The state is { phase, version, percent, errorCode, canInstall, currentVersion, deferred },
  * always a frozen copy.
  */
 function createUpdater({
   autoUpdater = null, app, platform = process.platform, isPackaged = app.isPackaged,
   send = () => {}, openExternal = async () => {}, getFeed = () => null, log = console,
-  allowMacInstall = false,
+  allowMacInstall = false, confirmInstall = () => true,
 } = {}) {
   const supported = Boolean(isPackaged && autoUpdater);
   const canInstall = platform === 'win32' || allowMacInstall;
@@ -96,7 +122,7 @@ function createUpdater({
     : '';
 
   let current = supported
-    ? { phase: 'idle', version: null, percent: null, errorCode: null, canInstall, currentVersion }
+    ? { phase: 'idle', version: null, percent: null, errorCode: null, canInstall, currentVersion, deferred: false }
     : { ...UNSUPPORTED_STATE };
 
   // The server of the last check, and whether "Update" still waits to install.
@@ -110,7 +136,7 @@ function createUpdater({
 
   /** One transition: every send gets its own frozen snapshot. */
   function set(patch) {
-    current = { ...current, ...patch };
+    current = { ...current, deferred: false, ...patch };
     send('update-state', Object.freeze({ ...current }));
   }
 
@@ -219,15 +245,28 @@ function createUpdater({
     return state();
   }
 
-  function install() {
-    // Install only a completed download, never one the renderer claims.
-    if (!supported || current.phase !== 'downloaded' || !current.canInstall) return state();
-    if (!sameFeed()) return state();
+  function runInstall() {
+    // Checked again: the answer to the question can come much later.
+    if (current.phase !== 'downloaded' || !current.canInstall || !sameFeed()) return;
     try {
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
       fail(err);
     }
+  }
+
+  const gated = gateInstall({
+    confirm: confirmInstall,
+    run: runInstall,
+    defer: () => { if (current.phase === 'downloaded') set({ deferred: true }); },
+  });
+
+  function install() {
+    // Install only a completed download, never one the renderer claims.
+    if (!supported || current.phase !== 'downloaded' || !current.canInstall) return state();
+    if (!sameFeed()) return state();
+    if (current.deferred) set({ deferred: false });
+    gated();
     return state();
   }
 
@@ -275,5 +314,5 @@ function createUpdater({
 }
 
 module.exports = {
-  createUpdater, errorCodeOf, safeVersion, VERSION_RULE, safePercent, PHASES, FEED_PATH, UNSUPPORTED_STATE,
+  createUpdater, gateInstall, errorCodeOf, safeVersion, VERSION_RULE, safePercent, PHASES, FEED_PATH, UNSUPPORTED_STATE,
 };

@@ -1,8 +1,8 @@
 'use strict';
 
 // Checks that narrow windows keep content readable instead of squeezing it
-// beside fixed-width controls. The window has no minimum width, so 320 and
-// 560 px are reachable by the user.
+// beside fixed-width controls. The minimum window width is 320 px, so 320
+// and 560 px are reachable by the user.
 //
 // It requires:
 //   - a folder card's body is not crushed and does not overlap its action

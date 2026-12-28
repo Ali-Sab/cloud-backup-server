@@ -196,7 +196,12 @@ function createDownloader({ engine, getConfig, send, fs = require('fs') }) {
     last = null;
   }
 
-  return { start, list, cancel, cancelFolder, forget, state: () => copy(last) };
+  /** True while a job runs. */
+  function isRunning() {
+    return job !== null;
+  }
+
+  return { start, list, cancel, cancelFolder, forget, isRunning, state: () => copy(last) };
 }
 
 module.exports = { createDownloader };

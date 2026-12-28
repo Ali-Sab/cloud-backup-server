@@ -11,7 +11,7 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
 
-const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false, notifications: true, updatePrompt: { skip: null, later: null } };
+const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false, notifications: true, updatePrompt: { skip: null, later: null }, closeAction: 'tray' };
 const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 
 function configFile(value) {
@@ -148,7 +148,7 @@ describe('loadConfig', () => {
 
   test('C4: a good URL is normalized and boolean flags are kept', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h/', autoBackup: false, startAtLogin: true }));
-    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true, notifications: true, updatePrompt: { skip: null, later: null } });
+    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true, notifications: true, updatePrompt: { skip: null, later: null }, closeAction: 'tray' });
   });
 
   test('C4: autoBackupMigrated loads as a boolean, defaults false, and ignores other types', () => {
@@ -280,6 +280,7 @@ describe('saveConfig', () => {
     startAtLogin: true,
     notifications: false,
     updatePrompt: { skip: '2.0.0', later: { version: '2.0.1', at: 1700000000000 } },
+    closeAction: 'tray',
   });
 
   test('C5: save then load round-trips, with no temporary file left', () => {
@@ -308,4 +309,27 @@ describe('saveConfig', () => {
     expect(error && error.code).toMatch(/^(EISDIR|ENOTEMPTY|EEXIST|ENOTDIR|EPERM)$/);
     expect(fs.readdirSync(dir)).toEqual(['config.json']);
   });
+});
+
+describe('closeAction', () => {
+  const load = (closeAction) => {
+    const file = path.join(makeTmp(), 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ closeAction }));
+    return loadConfig(file).closeAction;
+  };
+
+  test('defaults to tray', () => {
+    expect(DEFAULT_CONFIG.closeAction).toBe('tray');
+    expect(loadConfig(path.join(makeTmp(), 'none.json')).closeAction).toBe('tray');
+  });
+
+  test.each(['tray', 'quit'])('loads %s', (value) => {
+    expect(load(value)).toBe(value);
+  });
+
+  test.each([['QUIT'], ['close'], [''], [true], [null], [1], [['quit']], [undefined]])(
+    'a saved value %j gives tray', (value) => {
+      expect(load(value)).toBe('tray');
+    },
+  );
 });

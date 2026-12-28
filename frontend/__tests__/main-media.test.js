@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {
-  SCHEME, MAX_CLOUD_MEDIA_BYTES, MEDIA_TYPES, registerMediaScheme, createMediaStore,
+  SCHEME, MAX_CLOUD_MEDIA_BYTES, MEDIA_TYPES, createMediaStore,
 } = require('../src/main/media');
 const { createLocalFiles } = require('../src/main/local-files');
 const { AppError } = require('../src/main/errors');
@@ -85,7 +85,7 @@ async function drain(reader) {
   }
 }
 
-describe('constants and the scheme', () => {
+describe('constants', () => {
   test('exports the scheme, the cloud limit and the media types', () => {
     expect(SCHEME).toBe('cbmedia');
     expect(MAX_CLOUD_MEDIA_BYTES).toBe(500 * MiB);
@@ -93,13 +93,6 @@ describe('constants and the scheme', () => {
     expect(Object.isFrozen(MEDIA_TYPES)).toBe(true);
   });
 
-  test('registerMediaScheme passes exactly the three privileges', () => {
-    const protocol = { registerSchemesAsPrivileged: jest.fn() };
-    registerMediaScheme(protocol);
-    expect(protocol.registerSchemesAsPrivileged.mock.calls).toStrictEqual([
-      [[{ scheme: 'cbmedia', privileges: { standard: true, secure: true, stream: true } }]],
-    ]);
-  });
 });
 
 describe('local files', () => {

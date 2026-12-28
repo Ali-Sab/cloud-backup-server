@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
-const { startApp, isSamePage } = require('../src/main/app');
+const app = require('../src/main/app');
+const { startApp } = app;
 const { APP_ID } = require('../src/main/app-identity');
 const { BackupEngine } = require('../src/main/engine');
 const { CHANNELS } = require('../src/main/ipc');
@@ -26,6 +27,9 @@ const PAGE = path.join(SRC, 'renderer', 'index.html');
 const SERVER = 'https://backup.example';
 const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 const PERMITTED = 'clipboard-sanitized-write';
+const APP_PAGE = 'cbapp://app/index.html';
+const UI_PARTITION = 'persist:app-ui';
+const CLOSED_PROXY = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: '<-loopback>' };
 
 const started = [];
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -51,7 +55,15 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
   }
   // A temporary home, so that no test can reach the real one.
   const home = makeTmp();
-  const fake = { userData, home, windows: [], handlers: new Map(), storageUses: [] };
+  const fake = { userData, home, windows: [], handlers: new Map(), storageUses: [], order: [] };
+  // Records the order of the session setup and the page load.
+  const step = (name) => jest.fn(() => { fake.order.push(name); });
+  fake.uiSession = {
+    protocol: { handle: jest.fn((scheme) => { fake.order.push('handle:' + scheme); }) },
+    setPermissionRequestHandler: step('permission-request'),
+    setPermissionCheckHandler: step('permission-check'),
+    setProxy: jest.fn(async () => { fake.order.push('setProxy'); }),
+  };
 
   const app = new EventEmitter();
   app.isPackaged = packaged;
@@ -97,7 +109,12 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
         if (this.destroyed) throw new Error('Object has been destroyed');
       });
       this.webContents = webContents;
+      // The app must not use loadFile. It is here so that a use shows as a failed assertion.
       this.loadFile = jest.fn(async () => { this.log.push('loadFile'); });
+      this.loadURL = jest.fn(async () => {
+        this.log.push('loadURL');
+        fake.order.push('loadURL');
+      });
       this.restore = jest.fn();
       this.show = jest.fn();
       this.focus = jest.fn();
@@ -170,6 +187,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
       }),
     },
     session: {
+      fromPartition: jest.fn(() => fake.uiSession),
       defaultSession: {
         setPermissionRequestHandler: jest.fn(),
         setPermissionCheckHandler: jest.fn(),
@@ -191,7 +209,7 @@ function fakeElectron({ lock = true, ready = Promise.resolve(), config, token, p
     win.destroyed = true;
     win.emit('closed');
   };
-  fake.event = (win = fake.windows[fake.windows.length - 1], url = pathToFileURL(PAGE).href) => ({
+  fake.event = (win = fake.windows[fake.windows.length - 1], url = APP_PAGE) => ({
     sender: win.webContents, senderFrame: { url, parent: null },
   });
   fake.invoke = (name, ...args) => fake.handlers.get(CHANNELS[name])(fake.event(), ...args);
@@ -277,7 +295,7 @@ describe('start', () => {
     expect(fake.electron.app.quit).toHaveBeenCalledTimes(times);
   });
 
-  test('W3: the window has the exact options and loads the page file', async () => {
+  test('W3: the window has the exact options and loads the app page', async () => {
     const fake = await boot();
     expect(fake.windows).toHaveLength(1);
     const [win] = fake.windows;
@@ -288,11 +306,12 @@ describe('start', () => {
       title: 'Cloud Backup',
       webPreferences: {
         preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-        webviewTag: false,
+        webviewTag: false, partition: UI_PARTITION,
       },
     });
     expect(fs.existsSync(win.options.webPreferences.preload)).toBe(true);
-    expect(win.loadFile.mock.calls.map((c) => c[0])).toEqual([PAGE]);
+    expect(win.loadURL.mock.calls).toStrictEqual([[APP_PAGE]]);
+    expect(win.loadFile).not.toHaveBeenCalled();
     expect(win.webContents.openDevTools).not.toHaveBeenCalled();
   });
 
@@ -309,14 +328,15 @@ describe('start', () => {
   test('W4: new windows are denied and navigation is blocked, before the page loads', async () => {
     const fake = await boot();
     const [win] = fake.windows;
-    const loadAt = win.log.indexOf('loadFile');
+    const loadAt = win.log.indexOf('loadURL');
+    expect(loadAt).toBeGreaterThanOrEqual(0);
     for (const name of ['window-open', 'will-navigate', 'will-redirect', 'will-attach-webview']) {
       expect(win.log.indexOf(name)).toBeGreaterThanOrEqual(0);
       expect(win.log.indexOf(name)).toBeLessThan(loadAt);
     }
     expect(win.windowOpen({ url: 'https://example.com' })).toStrictEqual({ action: 'deny' });
     for (const name of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
-      for (const url of ['https://example.com', pathToFileURL(PAGE).href]) {
+      for (const url of ['https://example.com', APP_PAGE]) {
         const event = { preventDefault: jest.fn(), url };
         win.webContents.emit(name, event, url);
         expect(event.preventDefault).toHaveBeenCalled();
@@ -330,16 +350,16 @@ describe('start', () => {
     const [win] = fake.windows;
     expect(win.webContents.setWebRTCIPHandlingPolicy.mock.calls).toEqual([['disable_non_proxied_udp']]);
     expect(win.log).toContain('webrtc');
-    expect(win.log.indexOf('webrtc')).toBeLessThan(win.log.indexOf('loadFile'));
+    expect(win.log.indexOf('webrtc')).toBeLessThan(win.log.indexOf('loadURL'));
   });
 
   test('W5: only the sanitized clipboard write is permitted', async () => {
     const fake = await boot();
-    const { defaultSession } = fake.electron.session;
-    expect(defaultSession.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
-    expect(defaultSession.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
-    const [[request]] = defaultSession.setPermissionRequestHandler.mock.calls;
-    const [[allowed]] = defaultSession.setPermissionCheckHandler.mock.calls;
+    const { uiSession } = fake;
+    expect(uiSession.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
+    expect(uiSession.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
+    const [[request]] = uiSession.setPermissionRequestHandler.mock.calls;
+    const [[allowed]] = uiSession.setPermissionCheckHandler.mock.calls;
     const { webContents } = fake.windows[0];
     for (const permission of [PERMITTED, 'notifications', 'media', 'geolocation', 'clipboard-read', 'openExternal']) {
       const callback = jest.fn();
@@ -347,6 +367,59 @@ describe('start', () => {
       expect(callback.mock.calls).toEqual([[permission === PERMITTED]]);
       expect(allowed(webContents, permission)).toBe(permission === PERMITTED);
     }
+  });
+
+  test('the window session is set up before the page loads, and the default session is not', async () => {
+    const fake = await boot();
+    const { fromPartition, defaultSession } = fake.electron.session;
+    expect(fromPartition.mock.calls.length).toBeGreaterThanOrEqual(1);
+    for (const call of fromPartition.mock.calls) expect(call).toEqual([UI_PARTITION]);
+    expect(fake.uiSession.setProxy.mock.calls).toStrictEqual([[CLOSED_PROXY]]);
+    const loadAt = fake.order.indexOf('loadURL');
+    for (const name of ['handle:cbmedia', 'handle:cbapp', 'permission-request', 'permission-check', 'setProxy']) {
+      expect(fake.order).toContain(name);
+      expect(fake.order.indexOf(name)).toBeLessThan(loadAt);
+    }
+    expect(defaultSession.setPermissionRequestHandler).not.toHaveBeenCalled();
+    expect(defaultSession.setPermissionCheckHandler).not.toHaveBeenCalled();
+    expect(fake.electron.protocol.handle).not.toHaveBeenCalled();
+  });
+
+  test('no page loads until the session proxy is set', async () => {
+    const fake = fakeElectron();
+    const proxy = deferred();
+    fake.uiSession.setProxy.mockImplementation(() => proxy.promise);
+    const pending = startApp(fake.electron);
+    pending.catch(() => {});
+    await delay(10);
+    expect(fake.uiSession.setProxy).toHaveBeenCalledTimes(1);
+    fake.electron.app.emit('second-instance');
+    fake.electron.app.emit('activate');
+    expect(fake.windows.flatMap((w) => w.loadURL.mock.calls)).toEqual([]);
+    proxy.resolve();
+    await pending;
+    expect(fake.windows).toHaveLength(1);
+    expect(fake.windows[0].loadURL.mock.calls).toStrictEqual([[APP_PAGE]]);
+  });
+
+  test('a proxy that cannot be set stops the start, and no page loads', async () => {
+    const fake = fakeElectron();
+    fake.uiSession.setProxy.mockImplementation(async () => { throw new Error('proxy refused'); });
+    await expect(startApp(fake.electron)).rejects.toThrow('proxy refused');
+    expect(fake.windows.flatMap((w) => w.loadURL.mock.calls)).toEqual([]);
+  });
+
+  test('the window session serves the packaged page at the app address', async () => {
+    const fake = await boot();
+    const { calls } = fake.uiSession.protocol.handle.mock;
+    expect(calls.map((c) => c[0])).toEqual(['cbmedia', 'cbapp']);
+    const response = await calls[1][1](new Request(APP_PAGE));
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe(fs.readFileSync(PAGE, 'utf8'));
+  });
+
+  test('the app module exports only startApp', () => {
+    expect(Object.keys(app)).toEqual(['startApp']);
   });
 
   test('registers one handler for each channel', async () => {
@@ -372,7 +445,7 @@ describe('tray and keep-alive', () => {
     fake.closeWindow(first);
     tray.menu.find((item) => item.label === 'Open Cloud Backup').click();
     expect(fake.windows).toHaveLength(2);
-    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.windows[1].loadURL).toHaveBeenCalledTimes(1);
 
     tray.menu.find((item) => item.label === 'Quit').click();
     expect(fake.electron.app.quit).toHaveBeenCalledTimes(1);
@@ -412,7 +485,7 @@ describe('tray and keep-alive', () => {
     fake.closeWindow(first);
     fake.electron.app.emit('second-instance');
     expect(fake.windows).toHaveLength(2);
-    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.windows[1].loadURL).toHaveBeenCalledTimes(1);
   });
 
   test('keepAlive with no tray host quits on the last window, not an invisible app', async () => {
@@ -541,8 +614,8 @@ describe('tray and keep-alive', () => {
 });
 
 describe('sender check', () => {
-  const href = pathToFileURL(PAGE).href;
   const forbidden = { ok: false, error: { code: 'forbidden' } };
+  const fileHref = pathToFileURL(PAGE).href;
 
   async function ask(fake, event) {
     return fake.handlers.get(CHANNELS.getAppState)(event);
@@ -550,66 +623,34 @@ describe('sender check', () => {
 
   test('W6: accepts the main frame of the page, with or without a fragment', async () => {
     const fake = await boot();
-    for (const url of [href, href + '#', href + '#section']) {
+    for (const url of [APP_PAGE, APP_PAGE + '#', APP_PAGE + '#section']) {
       await expect(ask(fake, fake.event(fake.windows[0], url))).resolves.toMatchObject({ ok: true });
     }
   });
 
   test.each([
-    ['another sender', (win) => ({ sender: {}, senderFrame: { url: href, parent: null } })],
-    ['a child frame', (win) => ({ sender: win.webContents, senderFrame: { url: href, parent: {} } })],
+    ['another sender', (win) => ({ sender: {}, senderFrame: { url: APP_PAGE, parent: null } })],
+    ['a child frame', (win) => ({ sender: win.webContents, senderFrame: { url: APP_PAGE, parent: {} } })],
     ['a null frame', (win) => ({ sender: win.webContents, senderFrame: null })],
     ['no frame', (win) => ({ sender: win.webContents })],
     ...[
       ['an https page', 'https://backup.example/index.html'],
+      ['an https page with the app host and path', 'https://app/index.html'],
+      ['the page file as a file URL', fileHref],
       ['another file page', pathToFileURL(path.join(SRC, 'renderer', 'other.html')).href],
-      ['the page with a query', href + '?x=1'],
-      ['a file URL with a host', href.replace('file://', 'file://host')],
+      ['a file URL with a host', fileHref.replace('file://', 'file://host')],
+      ['a file page on a share', 'file://fileserver/share/app/src/renderer/index.html'],
+      ['another app file', 'cbapp://app/other.html'],
+      ['another app host', 'cbapp://other/index.html'],
+      ['the page with a query', APP_PAGE + '?x=1'],
       ['a URL that does not parse', 'not a url'],
       ['an empty URL', ''],
     ].map(([label, url]) => [label, (win) => ({ sender: win.webContents, senderFrame: { url, parent: null } })]),
   ])('W6: refuses %s', async (_label, make) => {
     const fake = await boot();
+    // The app page is accepted, so the refusal comes from this sender.
+    await expect(ask(fake, fake.event(fake.windows[0]))).resolves.toMatchObject({ ok: true });
     await expect(ask(fake, make(fake.windows[0]))).resolves.toStrictEqual(forbidden);
-  });
-
-  test('W6: the exact page is accepted when the app path has a space', async () => {
-    const copy = path.join(makeTmp(), 'My App ü', 'src');
-    fs.cpSync(SRC, copy, { recursive: true });
-    const { startApp: startCopy } = require(path.join(copy, 'main', 'app.js'));
-    const fake = fakeElectron();
-    await startCopy(fake.electron);
-    const [win] = fake.windows;
-    const page = path.join(copy, 'renderer', 'index.html');
-    expect(win.loadFile.mock.calls[0][0]).toBe(page);
-    const pageHref = pathToFileURL(page).href;
-    expect(pageHref).toContain('My%20App%20%C3%BC');
-    // Percent escapes in either letter case name the same file.
-    for (const url of [pageHref, pageHref + '#a', pageHref.replace('%C3%BC', '%c3%bc')]) {
-      await expect(ask(fake, fake.event(win, url))).resolves.toMatchObject({ ok: true });
-    }
-    await expect(ask(fake, fake.event(win, href))).resolves.toStrictEqual(forbidden);
-  });
-
-  const SHARE = 'file://fileserver/share/app/src/renderer/index.html';
-  const LOCAL = 'file:///opt/app/src/renderer/index.html';
-
-  test.each([
-    ['the same share page', SHARE, SHARE, true],
-    ['the same share page with a fragment', SHARE + '#x', SHARE, true],
-    ['another server', SHARE.replace('fileserver', 'otherserver'), SHARE, false],
-    ['the share path with no host', 'file:///share/app/src/renderer/index.html', SHARE, false],
-    ['the same local page', LOCAL, LOCAL, true],
-    ['a host for a local page', LOCAL.replace('file://', 'file://host'), LOCAL, false],
-    ['another protocol', 'https://fileserver/share/app/src/renderer/index.html', SHARE, false],
-    ['two pages that are not files', 'https://h/a.html', 'https://h/a.html', false],
-    ['a query', SHARE + '?a', SHARE, false],
-    ['another path', SHARE + '/x', SHARE, false],
-    ['a bad escape', 'file:///opt/%E0%A4%A', 'file:///opt/%E0%A4%A', false],
-    ['an unparsable sender', 'nonsense', LOCAL, false],
-    ['no sender URL', undefined, LOCAL, false],
-  ])('W6: isSamePage with %s', (_label, sender, page, expected) => {
-    expect(isSamePage(sender, page)).toBe(expected);
   });
 });
 
@@ -655,7 +696,7 @@ describe('wiring', () => {
       const fake = await boot({ config: config({ folders: { 7: { localPath: root } } }), token: 'tok-1' });
       const opened = await fake.invoke('openMedia', { folderId: 7, path: 'a.mp4', source: 'local' });
       expect(opened).toMatchObject({ ok: true });
-      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      const [[, handler]] = fake.uiSession.protocol.handle.mock.calls;
       const get = () => handler(new Request(opened.data.url));
       const before = await get();
       expect(before.status).toBe(200);
@@ -663,10 +704,11 @@ describe('wiring', () => {
       return { fake, get };
     }
 
-    test('the app handles the cbmedia scheme once', async () => {
+    test('the window session handles the media scheme and the app scheme, once each', async () => {
       const fake = await boot();
-      expect(fake.electron.protocol.handle.mock.calls).toEqual([['cbmedia', expect.any(Function)]]);
-      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      expect(fake.uiSession.protocol.handle.mock.calls)
+        .toEqual([['cbmedia', expect.any(Function)], ['cbapp', expect.any(Function)]]);
+      const [[, handler]] = fake.uiSession.protocol.handle.mock.calls;
       const response = await handler(new Request('cbmedia://media/00000000-0000-0000-0000-000000000000'));
       expect(response.status).toBe(404);
     });
@@ -755,7 +797,7 @@ describe('wiring', () => {
       expect(late).toMatchObject({ ok: true });
       answer.resolve();
       await expect(signingOut).resolves.toMatchObject({ ok: true });
-      const [[, handler]] = fake.electron.protocol.handle.mock.calls;
+      const [[, handler]] = fake.uiSession.protocol.handle.mock.calls;
       expect((await handler(new Request(late.data.url))).status).toBe(404);
     });
   });
@@ -918,7 +960,7 @@ describe('wiring', () => {
     fake.electron.app.emit('activate');
     await delay(5);
     expect(fake.windows).toHaveLength(2);
-    expect(fake.windows[1].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.windows[1].loadURL).toHaveBeenCalledTimes(1);
     expect(fake.electron.ipcMain.handle).toHaveBeenCalledTimes(count);
     await expect(fake.invoke('getAppState')).resolves.toMatchObject({ ok: true });
   });
@@ -1138,7 +1180,7 @@ describe('start with the computer', () => {
     expect(fake.windows).toHaveLength(0);
     fake.started.trayOpen();
     expect(fake.windows).toHaveLength(1);
-    expect(fake.windows[0].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.windows[0].loadURL).toHaveBeenCalledTimes(1);
   });
 
   test.each(['second-instance', 'activate'])('after a hidden start, %s opens the window', async (event) => {
@@ -1171,7 +1213,7 @@ describe('start with the computer', () => {
   ])('%s opens exactly one window', async (_label, options, deps) => {
     const fake = await boot(options, deps);
     expect(fake.windows).toHaveLength(1);
-    expect(fake.windows[0].loadFile).toHaveBeenCalledTimes(1);
+    expect(fake.windows[0].loadURL).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1189,6 +1231,13 @@ describe('main.js', () => {
 
   test('a start at sign-in passes --hidden on as startHidden', () => {
     expect(source()).toMatch(/startHidden:\s*process\.argv\.includes\(\s*'--hidden'\s*\)/);
+  });
+
+  test('the schemes are registered before the app module starts', () => {
+    const text = source();
+    const registered = text.search(/require\(\s*'\.\/main\/app-scheme'\s*\)\.registerSchemes\(\s*electron\.protocol\s*\)/);
+    expect(registered).toBeGreaterThanOrEqual(0);
+    expect(registered).toBeLessThan(text.indexOf('startApp('));
   });
 
   test('the data folder is pinned before the app module starts', () => {

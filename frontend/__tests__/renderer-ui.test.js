@@ -1880,9 +1880,10 @@ describe('U7: the page files', () => {
     expect(metas).toHaveLength(1);
     const directives = metas[0][1].split(';').map((d) => d.trim()).filter(Boolean);
     expect(directives.sort()).toEqual([
-      "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' blob: data:",
+      "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob: data:",
       'media-src cbmedia:',
-      'object-src blob:', 'frame-src blob:', "connect-src 'none'", "base-uri 'none'", "form-action 'none'",
+      'object-src blob:', 'frame-src blob:', "connect-src 'none'", "font-src 'none'", "worker-src 'none'",
+      "base-uri 'none'", "form-action 'none'",
     ].sort());
     expect(HTML.match(/<!--/g)).toHaveLength(1);
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);

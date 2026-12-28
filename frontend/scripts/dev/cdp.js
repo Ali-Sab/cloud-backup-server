@@ -10,7 +10,7 @@ async function pageTarget(debugBaseUrl) {
   const res = await fetch(debugBaseUrl + '/json/list');
   const targets = await res.json();
   const page = targets.find((t) => t.type === 'page'
-    && (t.url.startsWith('file:') || /^http:\/\/127\.0\.0\.1:\d+\/backup\//.test(t.url)));
+    && (t.url.startsWith('cbapp://app/') || /^http:\/\/127\.0\.0\.1:\d+\/backup\//.test(t.url)));
   if (!page) throw new Error('no page found at ' + debugBaseUrl + ' (is the app running with remote debugging on that URL?)');
   return page;
 }

@@ -3,6 +3,7 @@ module.exports = {
   app: { whenReady: () => Promise.resolve(), on: () => {}, quit: () => {} },
   BrowserWindow: class {
     loadFile() {}
+    loadURL() {}
     on() {}
     webContents = { openDevTools: () => {} };
     static getAllWindows() { return []; }

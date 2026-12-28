@@ -8,13 +8,15 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { pathToFileURL } = require('url');
 const signin = require('./signin');
 const { createTokenStore } = require('./token-store');
 const { createTransport, createPostJson } = require('./transport');
 const { createAppState } = require('./app-state');
 const { createLocalFiles } = require('./local-files');
 const { SCHEME, createMediaStore } = require('./media');
+const {
+  APP_SCHEME, APP_PAGE, UI_PARTITION, CLOSED_PROXY, createAppHandler, isAppPage,
+} = require('./app-scheme');
 const { BackupEngine } = require('./engine');
 const { scanFolder, hashFile } = require('./scanner');
 const { createScheduler } = require('./scheduler');
@@ -36,7 +38,7 @@ async function startApp(electron, {
   keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {}, noticeWindowMs,
   loginItem = null, startHidden = false, electronUpdater = null, updaterFactory = null,
 } = {}) {
-  const { app, BrowserWindow, ipcMain, dialog, shell, net, session, protocol } = electron;
+  const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
   if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -81,9 +83,7 @@ async function startApp(electron, {
   const userData = app.getPath('userData');
   const configPath = path.join(userData, 'config.json');
   const indexDir = path.join(userData, 'index');
-  const pagePath = path.join(__dirname, '..', 'renderer', 'index.html');
   const preloadPath = path.join(__dirname, '..', 'preload.js');
-  const pageHref = pathToFileURL(pagePath).href;
 
   // A send to a closed window or a gone renderer is dropped.
   function send(channel, payload = {}) {
@@ -103,7 +103,7 @@ async function startApp(electron, {
     if (!event || event.sender !== win.webContents) return false;
     const frame = event.senderFrame;
     if (!frame || frame.parent !== null) return false;
-    return isSamePage(frame.url, pageHref);
+    return isAppPage(frame.url);
   }
 
   // Asked in the main process, so a page cannot skip or fake the answer.
@@ -183,7 +183,6 @@ async function startApp(electron, {
   const downloader = createDownloader({ engine, getConfig: () => appState.getConfig(), send });
   const mediaDir = path.join(userData, 'media-tmp');
   const media = createMediaStore({ localFiles, engine, dir: mediaDir });
-  protocol.handle(SCHEME, (request) => media.handle(request));
   const scheduler = createScheduler({
     getConfig: () => appState.getConfig(),
     getToken: () => tokenStore.get(),
@@ -267,10 +266,15 @@ async function startApp(electron, {
     windowMs: noticeWindowMs,
   });
 
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+  // The window has its own session. The main process requests stay on the default session.
+  const ui = session.fromPartition(UI_PARTITION);
+  ui.protocol.handle(SCHEME, (request) => media.handle(request));
+  ui.protocol.handle(APP_SCHEME, createAppHandler({ dir: path.join(__dirname, '..', 'renderer') }));
+  ui.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === PERMITTED);
   });
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
+  ui.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
+  await ui.setProxy(CLOSED_PROXY);
 
   // Updates are optional: the factory (tests) or electron-updater, or nothing.
   const updater = updaterFactory
@@ -313,6 +317,7 @@ async function startApp(electron, {
         nodeIntegration: false,
         webSecurity: true,
         webviewTag: false,
+        partition: UI_PARTITION,
       },
     });
     win = w;
@@ -335,7 +340,7 @@ async function startApp(electron, {
     if (!app.isPackaged && process.env.NODE_ENV === 'development') contents.openDevTools();
     // Limits the network paths that WebRTC can use.
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-    w.loadFile(pagePath).catch((err) => {
+    w.loadURL(APP_PAGE).catch((err) => {
       console.error('[main] page load failed:', err && (err.code || err.name));
     });
     return w;
@@ -404,21 +409,4 @@ async function startApp(electron, {
   return { trayOpen, trayQuit, trayTooltip: () => trayStatus.text() };
 }
 
-/**
- * True only if the sender URL is the app's own page. The fragment is ignored.
- * A UNC share page has a host, so the host is compared too.
- */
-function isSamePage(senderUrl, pageHref) {
-  try {
-    const u = new URL(senderUrl);
-    const page = new URL(pageHref);
-    return u.protocol === 'file:' && page.protocol === 'file:'
-      && u.host === page.host
-      && u.search === ''
-      && decodeURIComponent(u.pathname) === decodeURIComponent(page.pathname);
-  } catch (err) {
-    return false;
-  }
-}
-
-module.exports = { startApp, isSamePage };
+module.exports = { startApp };

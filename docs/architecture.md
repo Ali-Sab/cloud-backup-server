@@ -194,6 +194,9 @@ content share one blob file.
   of WebRTC. A change of server needs a confirmation in a system dialog that the main process shows.
 - The renderer is sandboxed and uses a fixed preload surface. Each IPC request is checked against an
   allow list and the sender is checked.
+- The window loads the packaged files through the `cbapp:` scheme, in its own session. HTTP and
+  WebRTC connections from that session go to a closed local address. The main process makes all
+  server requests.
 - Folder links come only from the folder dialog that the main process shows.
 - The app compares the server's account ID at each sign-in. A new ID unlinks all folders. A new user
   name with the same ID keeps them.

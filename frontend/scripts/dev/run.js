@@ -15,7 +15,7 @@ const net = require('net');
 const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const { startApp } = require('../../src/main/app');
-const { registerMediaScheme } = require('../../src/main/media');
+const { registerSchemes } = require('../../src/main/app-scheme');
 const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
 const { createFakeUpdater } = require('./fake-updater');
@@ -23,7 +23,7 @@ const { TOKEN, SUBJECT, ACCOUNT_ID, DEVICE_NAME, SEED_V1_TEXT, SERVER_ONLY_TEXT,
   PHONE_FILES, SERVER_DAY_FILES, DELETE_WARNING_FILES } = require('./consts');
 
 // Must run before the app is ready.
-registerMediaScheme(require('electron').protocol);
+registerSchemes(require('electron').protocol);
 
 const { root: ROOT, userData: USER_DATA, debugPort: DEBUG_PORT } =
   bootstrap(app, path.join(__dirname, '.harness'));

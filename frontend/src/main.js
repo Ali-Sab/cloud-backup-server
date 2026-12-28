@@ -14,7 +14,7 @@ if (!electron.app.isPackaged && process.env.NODE_ENV === 'development') {
 }
 
 // Must run before the app is ready.
-require('./main/media').registerMediaScheme(electron.protocol);
+require('./main/app-scheme').registerSchemes(electron.protocol);
 
 // The shipped app keeps running after the window closes: the tray is the way
 // back in, and auto-backup runs with no window. The harness overrides this.

@@ -16,13 +16,6 @@ const MEDIA_TYPES = Object.freeze({ mp4: 'video/mp4', m4v: 'video/mp4', mov: 'vi
 const PREFIX = `${SCHEME}://media/`;
 const ADDRESS = new RegExp(`^${PREFIX}([0-9a-f-]{36})$`);
 
-/** Must run before Electron is ready. */
-function registerMediaScheme(protocol) {
-  protocol.registerSchemesAsPrivileged([
-    { scheme: SCHEME, privileges: { standard: true, secure: true, stream: true } },
-  ]);
-}
-
 /**
  * Gives the renderer short-lived addresses for video files. It holds no file open between reads.
  * @returns {{
@@ -178,4 +171,4 @@ function createMediaStore({ localFiles, engine, dir, fs = require('fs'), randomI
   return { open, close, releaseAll, handle };
 }
 
-module.exports = { SCHEME, MAX_CLOUD_MEDIA_BYTES, MEDIA_TYPES, registerMediaScheme, createMediaStore };
+module.exports = { SCHEME, MAX_CLOUD_MEDIA_BYTES, MEDIA_TYPES, createMediaStore };

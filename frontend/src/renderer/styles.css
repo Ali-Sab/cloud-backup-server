@@ -2897,3 +2897,31 @@ html[data-theme="paper"] #theme-panel .swatch[data-family="aurora"] { display: n
   #theme-panel .theme-cards { grid-template-columns: 1fr; }
   #theme-panel .swatches { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---- "Update available" dialog ---- */
+.update-dialog {
+  /* The global reset removes the margin that centres a dialog. */
+  margin: auto;
+  width: min(460px, calc(100vw - 32px));
+  padding: 24px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+.update-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.update-dialog p { margin-top: 8px; }
+.update-dialog-hint { color: var(--color-muted); }
+.update-dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+/* The generic button rule would override the filled variant. */
+.update-dialog .modal-action-btn.btn-primary[type="button"] {
+  background: var(--color-primary-fill);
+  color: var(--on-accent, #fff);
+  border-color: var(--color-primary-fill);
+}
+.update-dialog .modal-action-btn.btn-primary[type="button"]:hover {
+  background: var(--color-primary-fill-h);
+  border-color: var(--color-primary-fill-h);
+  color: var(--on-accent, #fff);
+}

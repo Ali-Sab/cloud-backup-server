@@ -1675,6 +1675,7 @@ describe('updates', () => {
       check: jest.fn(),
       download: jest.fn(),
       install: jest.fn(),
+      updateNow: jest.fn(() => INJECTED),
       openReleasePage: jest.fn(),
     };
   }
@@ -1727,8 +1728,12 @@ describe('updates', () => {
     autoUpdater.checkForUpdates = jest.fn(async () => {});
     autoUpdater.downloadUpdate = jest.fn(async () => []);
     autoUpdater.quitAndInstall = jest.fn();
+    autoUpdater.setFeedURL = jest.fn();
 
-    const fake = await boot({ packaged: true }, { electronUpdater: { autoUpdater } });
+    const fake = await boot(
+      { packaged: true, config: config(), token: 'tok' },
+      { electronUpdater: { autoUpdater }, updateSchedule: null },
+    );
     await expect(fake.invoke('getUpdateState'))
       .resolves.toMatchObject({ ok: true, data: { phase: 'idle' } });
     expect(autoUpdater.autoDownload).toBe(false);
@@ -1736,5 +1741,88 @@ describe('updates', () => {
 
     await fake.invoke('checkForUpdates');
     expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    // The feed is the signed-in server, with its token.
+    expect(autoUpdater.setFeedURL.mock.calls).toEqual([[
+      { provider: 'generic', url: SERVER + '/backup/api/releases/files/' },
+    ]]);
+    expect(autoUpdater.requestHeaders).toEqual({ Authorization: 'Bearer tok' });
+  });
+
+  describe('the update question', () => {
+    const FAST = { firstDelayMs: 5, tickMs: 5, everyMs: 1 };
+
+    /** An updater whose check offers 2.0.0 at once, through the send it was given. */
+    async function bootPrompt(options = { config: config(), token: 'tok' }, deps = {}) {
+      let current = { ...INJECTED, phase: 'idle', version: null };
+      let send;
+      const updater = fakeUpdater();
+      updater.state.mockImplementation(() => ({ ...current }));
+      updater.check.mockImplementation(() => {
+        current = { ...INJECTED };
+        send('update-state', { ...current });
+      });
+      const fake = await boot(options, {
+        updaterFactory: (given) => { send = given.send; return updater; },
+        updateSchedule: FAST,
+        ...deps,
+      });
+      const prompts = () => sent(fake.windows[0]).filter(([channel]) => channel === 'update-prompt');
+      return { fake, updater, prompts };
+    }
+
+    const saved = (fake) => JSON.parse(fs.readFileSync(path.join(fake.userData, 'config.json'), 'utf8'));
+    const OFFER = { version: '2.0.0', currentVersion: '1.0.0', canInstall: true };
+
+    test('an automatic check asks the window once, and the answer reaches the config file', async () => {
+      const { fake, prompts } = await bootPrompt();
+      await waitFor(() => prompts().length > 0);
+      expect(prompts()).toEqual([['update-prompt', OFFER]]);
+      // The state still reaches the window.
+      expect(sent(fake.windows[0]).some(([channel]) => channel === 'update-state')).toBe(true);
+      await expect(fake.invoke('getUpdatePrompt')).resolves.toStrictEqual({ ok: true, data: OFFER });
+
+      await expect(fake.invoke('answerUpdatePrompt', 'never')).resolves.toMatchObject({ ok: true });
+      expect(saved(fake).updatePrompt).toEqual({ skip: '2.0.0', later: null });
+      await expect(fake.invoke('getUpdatePrompt')).resolves.toStrictEqual({ ok: true, data: null });
+      fake.electron.app.emit('before-quit');
+    });
+
+    test('updateRemindMs sets the time of the next question', async () => {
+      const { fake, prompts } = await bootPrompt(undefined, { updateRemindMs: 5000 });
+      await waitFor(() => prompts().length > 0);
+      const before = Date.now();
+      await fake.invoke('answerUpdatePrompt', 'later');
+      const after = Date.now();
+      const { later } = saved(fake).updatePrompt;
+      expect(later.version).toBe('2.0.0');
+      expect(later.at).toBeGreaterThanOrEqual(before + 5000);
+      expect(later.at).toBeLessThanOrEqual(after + 5000);
+      fake.electron.app.emit('before-quit');
+    });
+
+    test('before-quit stops the automatic check', async () => {
+      const { fake, updater } = await bootPrompt({ config: config(), token: 'tok' }, {
+        updateSchedule: { firstDelayMs: 200, tickMs: 200, everyMs: 1 },
+      });
+      fake.electron.app.emit('before-quit');
+      await delay(500);
+      expect(updater.check).not.toHaveBeenCalled();
+      // Positive control: without the quit the same schedule checks.
+      const live = await bootPrompt({ config: config(), token: 'tok' }, {
+        updateSchedule: { firstDelayMs: 200, tickMs: 200, everyMs: 1 },
+      });
+      await waitFor(() => live.updater.check.mock.calls.length > 0);
+      live.fake.electron.app.emit('before-quit');
+    });
+
+    test('a signed-out app does not check', async () => {
+      const signedOut = await bootPrompt({ config: config() });
+      const signedInApp = await bootPrompt();
+      await waitFor(() => signedInApp.updater.check.mock.calls.length > 0);
+      await delay(50);
+      expect(signedOut.updater.check).not.toHaveBeenCalled();
+      signedOut.fake.electron.app.emit('before-quit');
+      signedInApp.fake.electron.app.emit('before-quit');
+    });
   });
 });

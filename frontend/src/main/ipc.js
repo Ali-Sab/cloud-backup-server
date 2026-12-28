@@ -50,6 +50,8 @@ const CHANNELS = Object.freeze({
   downloadUpdate: 'updates:download',
   installUpdate: 'updates:install',
   openReleasePage: 'updates:release-page',
+  getUpdatePrompt: 'updates:prompt',
+  answerUpdatePrompt: 'updates:answer',
 });
 
 const EVENTS = Object.freeze({
@@ -60,6 +62,7 @@ const EVENTS = Object.freeze({
   DOWNLOAD_PROGRESS: 'download-progress',
   FOLDER_CHANGES: 'folder-changes',
   UPDATE_STATE: 'update-state',
+  UPDATE_PROMPT: 'update-prompt',
 });
 
 const API_PREFIX = '/backup/api/';
@@ -166,6 +169,12 @@ const NO_UPDATER = Object.freeze({
   openReleasePage: () => ({}),
 });
 
+// No question is asked unless the app passes a real prompt.
+const NO_PROMPT = Object.freeze({
+  pending: () => null,
+  answer: () => UNSUPPORTED_STATE,
+});
+
 /** Starts a scan of one folder without waiting for it; its failure is ignored. */
 function refreshChanges(changeScan, folderId) {
   if (folderId === null) return;
@@ -191,6 +200,7 @@ function createHandlers({
   appState, localFiles, engine, scheduler, transport, dialog, getWindow, media,
   loginItem = NO_LOGIN_ITEM, trackRun = () => () => {}, downloader = NO_DOWNLOADER,
   changeScan = NO_CHANGE_SCAN, updater = NO_UPDATER,
+  updatePrompt = NO_PROMPT,
 }) {
   // Single-file downloads that run now. A cancel, a sign-out or an account change aborts them.
   const restores = new Map();
@@ -436,6 +446,13 @@ function createHandlers({
     [CHANNELS.installUpdate]: async () => updater.install(),
 
     [CHANNELS.openReleasePage]: async () => updater.openReleasePage(),
+
+    [CHANNELS.getUpdatePrompt]: async () => updatePrompt.pending(),
+
+    [CHANNELS.answerUpdatePrompt]: async (choice) => {
+      if (choice !== 'update' && choice !== 'later' && choice !== 'never') throw invalidArgument();
+      return updatePrompt.answer(choice);
+    },
   };
 }
 

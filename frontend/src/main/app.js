@@ -27,6 +27,7 @@ const { createLoginItem } = require('./login-item');
 const { createDownloader } = require('./download-all');
 const { createChangeScan } = require('./change-scan');
 const { createUpdater } = require('./updater');
+const { createUpdatePrompt, DAY_MS, SCHEDULE } = require('./update-prompt');
 const { CHANNELS, EVENTS, createHandlers, registerIpc } = require('./ipc');
 const { APP_ID } = require('./app-identity');
 
@@ -37,6 +38,7 @@ async function startApp(electron, {
   startSignIn = signin.startSignIn, hostname = os.hostname, seedToken = null, keepAlive = false,
   keepAliveWithoutTray = false, showNotification = null, schedulerOpts = {}, noticeWindowMs,
   loginItem = null, startHidden = false, electronUpdater = null, updaterFactory = null,
+  updateSchedule = SCHEDULE, updateRemindMs = DAY_MS,
 } = {}) {
   const { app, BrowserWindow, ipcMain, dialog, shell, net, session } = electron;
 
@@ -146,6 +148,8 @@ async function startApp(electron, {
     hostname,
     onAuthExpired: () => {
       send(EVENTS.AUTH_EXPIRED);
+      // Drops an open update question, so that checks start again after the next sign-in.
+      if (updatePrompt) updatePrompt.pending();
       downloader.cancel();
       changeScanForIpc.reset();
       scheduler.stop();
@@ -276,15 +280,37 @@ async function startApp(electron, {
   ui.setPermissionCheckHandler((_webContents, permission) => permission === PERMITTED);
   await ui.setProxy(CLOSED_PROXY);
 
+  // Updates come from the signed-in server, with the device token.
+  const getFeed = () => {
+    const { serverUrl } = appState.getConfig();
+    const token = tokenStore.get();
+    return serverUrl && token ? { serverUrl, token } : null;
+  };
+  // The question for the user follows the same states that the window gets.
+  let updatePrompt = null;
+  const sendUpdate = (channel, payload) => {
+    send(channel, payload);
+    if (channel === EVENTS.UPDATE_STATE && updatePrompt) updatePrompt.onState(payload);
+  };
   // Updates are optional: the factory (tests) or electron-updater, or nothing.
   const updater = updaterFactory
-    ? updaterFactory({ send, app, openExternal })
+    ? updaterFactory({ send: sendUpdate, app, openExternal })
     : createUpdater({
       autoUpdater: electronUpdater ? electronUpdater.autoUpdater : null,
       app,
-      send,
+      send: sendUpdate,
       openExternal,
+      getFeed,
     });
+  updatePrompt = createUpdatePrompt({
+    updater,
+    isSignedIn: () => getFeed() !== null,
+    getPrefs: () => appState.getConfig().updatePrompt,
+    setPrefs: appState.setUpdatePrompt,
+    send,
+    schedule: updateSchedule,
+    remindMs: updateRemindMs,
+  });
 
   const handlers = createHandlers({
     appState, localFiles, engine, scheduler, transport, dialog, getWindow: () => win, media,
@@ -293,9 +319,11 @@ async function startApp(electron, {
     downloader,
     changeScan: changeScanForIpc,
     updater,
+    updatePrompt,
   });
   registerIpc({ ipcMain, handlers, isTrustedSender });
   updater.start();
+  updatePrompt.start();
 
   if (seedToken) {
     // Harness-only: start from a known token, so the scheduler runs before the
@@ -395,6 +423,7 @@ async function startApp(electron, {
   app.on('before-quit', () => {
     scheduler.stop();
     changeScan.stop();
+    updatePrompt.stop();
     updater.stop();
   });
   // Synchronous: the process can exit before an async removal ends.

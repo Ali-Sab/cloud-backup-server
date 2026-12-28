@@ -1310,8 +1310,11 @@ describe('the update channels', () => {
       downloadUpdate: 'updates:download',
       installUpdate: 'updates:install',
       openReleasePage: 'updates:release-page',
+      getUpdatePrompt: 'updates:prompt',
+      answerUpdatePrompt: 'updates:answer',
     });
     expect(EVENTS.UPDATE_STATE).toBe('update-state');
+    expect(EVENTS.UPDATE_PROMPT).toBe('update-prompt');
   });
 
   test.each([
@@ -1338,5 +1341,44 @@ describe('the update channels', () => {
     for (const name of ['checkForUpdates', 'downloadUpdate', 'installUpdate', 'openReleasePage']) {
       await handlers[CHANNELS[name]]('https://evil.example');
     }
+  });
+});
+
+describe('update prompt', () => {
+  const OFFER = { version: '2.0.0', currentVersion: '1.0.0', canInstall: true };
+
+  function withPrompt() {
+    const updatePrompt = { pending: jest.fn(() => OFFER), answer: jest.fn(() => 'answered') };
+    const handlers = createHandlers({ ...makeDeps(), updatePrompt });
+    return { updatePrompt, handlers };
+  }
+
+  test('getUpdatePrompt returns the pending offer, and the renderer cannot add to it', async () => {
+    const { updatePrompt, handlers } = withPrompt();
+    await expect(handlers[CHANNELS.getUpdatePrompt]({ version: '9.9.9' })).resolves.toBe(OFFER);
+    expect(updatePrompt.pending.mock.calls).toEqual([[]]);
+  });
+
+  test.each(['update', 'later', 'never'])('answerUpdatePrompt passes %j on', async (choice) => {
+    const { updatePrompt, handlers } = withPrompt();
+    await expect(handlers[CHANNELS.answerUpdatePrompt](choice, 'extra')).resolves.toBe('answered');
+    expect(updatePrompt.answer.mock.calls).toEqual([[choice]]);
+  });
+
+  test.each([
+    ['an unknown word', 'x'], ['a number', 1], ['an object', {}], ['nothing', undefined],
+    ['null', null], ['an array of a good word', ['later']], ['another case', 'Later'],
+  ])('answerUpdatePrompt with %s is invalid_argument', async (_label, choice) => {
+    const { updatePrompt, handlers } = withPrompt();
+    await expect(handlers[CHANNELS.answerUpdatePrompt](choice))
+      .rejects.toMatchObject(invalidArgument);
+    expect(updatePrompt.answer).not.toHaveBeenCalled();
+  });
+
+  test('without a prompt nothing is pending, and an answer gives the unsupported state', async () => {
+    const handlers = createHandlers(makeDeps());
+    await expect(handlers[CHANNELS.getUpdatePrompt]()).resolves.toBeNull();
+    await expect(handlers[CHANNELS.answerUpdatePrompt]('later'))
+      .resolves.toMatchObject({ phase: 'unsupported' });
   });
 });

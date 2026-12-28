@@ -14,7 +14,7 @@ const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1].replace(/<script\b[\s\
 const SCRIPTS = [
   'api-client.js', 'icons.js', 'api.js', 'ui.js', 'diff.js', 'folder-state-text.js',
   'date-format.js', 'phone-import.js',
-  'dashboard.js', 'files.js', 'history.js', 'auth.js', 'account.js', 'settings.js', 'app.js',
+  'dashboard.js', 'files.js', 'history.js', 'auth.js', 'account.js', 'settings.js', 'update-prompt.js', 'app.js',
 ];
 const sourceOf = (name) => fs.readFileSync(path.join(RENDERER, name), 'utf8');
 const dateFormat = require('../src/renderer/date-format');
@@ -1634,7 +1634,7 @@ describe('settings', () => {
         ok(update({ phase: 'available', version: '9.9.9', canInstall: false })),
       );
       await click(action());
-      expect(text(action())).toBe('Open release page');
+      expect(text(action())).toBe('Open download page');
       await click(action());
       expect(env.bridge.openReleasePage).toHaveBeenCalledTimes(1);
       expect(env.bridge.downloadUpdate).not.toHaveBeenCalled();
@@ -1667,6 +1667,22 @@ describe('settings', () => {
       env.pushUpdate(update({ phase: 'error', errorCode: 'signature' }));
       expect(status()).toContain('Could not check for updates.');
       expect(status()).not.toContain('Check your connection.');
+    });
+
+    test.each([
+      ['signed_out', 'Sign in to check for updates.'],
+      ['no_release', 'Your server has no release yet.'],
+    ])('an error with %s reads as its own text, with Try again', async (errorCode, words) => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'error', errorCode }));
+      expect(status()).toBe(words);
+      expect(text(action())).toBe('Try again');
+    });
+
+    test('a downloaded update that cannot install offers the download page', async () => {
+      const env = await openSettings();
+      env.pushUpdate(update({ phase: 'downloaded', version: '9.9.9', canInstall: false }));
+      expect(text(action())).toBe('Open download page');
     });
 
     test('S8: unsupported says so with no button', async () => {
@@ -1741,7 +1757,7 @@ describe('settings', () => {
     test('LOGIC-3: canInstall must be exactly true to offer Download', async () => {
       const env = await openSettings();
       env.pushUpdate(update({ phase: 'available', version: '9.9.9', canInstall: 'yes' }));
-      expect(text(action())).toBe('Open release page');
+      expect(text(action())).toBe('Open download page');
     });
 
     test('LOGIC-3: not-available offers another check', async () => {
@@ -1889,7 +1905,7 @@ describe('U7: the page files', () => {
     expect(HTML).not.toMatch(/localhost|127\.0\.0\.1/);
   });
 
-  test('the page loads exactly the fifteen listed scripts, in order', () => {
+  test('the page loads exactly the sixteen listed scripts, in order', () => {
     const tags = [...HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     expect(tags.map((t) => (/src="([^"]*)"/.exec(t[1]) || [])[1])).toEqual(SCRIPTS);
     expect(tags.map((t) => t[2].trim()).join('')).toBe('');

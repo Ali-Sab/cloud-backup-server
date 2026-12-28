@@ -171,8 +171,9 @@ Publish the draft by hand on the Releases page. The feed files `latest.yml` (Win
 `latest-mac.yml` points at the ZIP, so the ZIP must ship with it, not only the DMG.
 
 The builds are unsigned. On macOS the first open needs Control-click → Open. On Windows SmartScreen
-may warn. An update on macOS opens the Releases page (button **Open release page**) instead of
-installing itself, because the build is unsigned.
+may warn. The app takes updates from the signed-in server, which mirrors the published release, so
+`latest.yml` and `latest-mac.yml` must still ship. An update on macOS opens the server's web page
+(button **Open download page**) instead of installing itself, because the build is unsigned.
 
 Release steps:
 

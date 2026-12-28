@@ -11,6 +11,7 @@
 
   if (typeof document !== 'undefined') {
     document.addEventListener('DOMContentLoaded', async function () {
+      if (window.UpdatePrompt) window.UpdatePrompt.init();
       // The setting must be migrated before the first session check can start a backup.
       try {
         await window.Settings.migrateAutoBackup();

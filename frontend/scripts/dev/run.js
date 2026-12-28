@@ -52,6 +52,8 @@ const PHONE_FOLDERS = process.env.HARNESS_PHONE_FOLDERS === '1';
 const FAST_RETRY = process.env.HARNESS_FAST_RETRY === '1';
 // Turns on the fake updater, so a flow can check, download and install.
 const FAKE_UPDATER = process.env.HARNESS_FAKE_UPDATER === '1';
+// Turns on the automatic check with a short schedule, so a flow can see the question.
+const UPDATE_PROMPT = FAKE_UPDATER && process.env.HARNESS_UPDATE_PROMPT === '1';
 // Seeded Documents files for the desktop delete-warning flow.
 const DELETE_WARNINGS = process.env.HARNESS_DELETE_WARNINGS === '1';
 // Fully conditional, so every other flow boots with the same server shape
@@ -319,6 +321,9 @@ async function main() {
     updaterFactory: FAKE_UPDATER
       ? ({ send }) => createFakeUpdater({ root: ROOT, send })
       : null,
+    // Null means no automatic check, so other flows see no question.
+    updateSchedule: UPDATE_PROMPT ? { firstDelayMs: 500, tickMs: 250, everyMs: 1000 } : null,
+    updateRemindMs: Number(process.env.HARNESS_REMIND_MS) || undefined,
   });
   if (TRAY_PROBE && handles) startTrayProbe(handles);
 

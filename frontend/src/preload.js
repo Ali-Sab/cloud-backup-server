@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: invoke('updates:download', 0),
   installUpdate: invoke('updates:install', 0),
   openReleasePage: invoke('updates:release-page', 0),
+  getUpdatePrompt: invoke('updates:prompt', 0),
+  answerUpdatePrompt: invoke('updates:answer', 1),
 
   onAuthExpired: on('auth-expired'),
   onBackupProgress: on('backup-progress'),
@@ -63,4 +65,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDownloadProgress: on('download-progress'),
   onFolderChanges: on('folder-changes'),
   onUpdateState: on('update-state'),
+  onUpdatePrompt: on('update-prompt'),
 });

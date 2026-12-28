@@ -6,15 +6,15 @@
  * no updater string or path crosses the boundary.
  */
 
-const RELEASES_URL = 'https://github.com/Ali-Sab/cloud-backup-server/releases/latest';
 const PHASES = Object.freeze([
   'unsupported', 'idle', 'checking', 'available', 'downloading', 'downloaded',
   'not-available', 'error',
 ]);
 
+// The mirrored release on the signed-in server.
+const FEED_PATH = '/backup/api/releases/files/';
 // A version is shown in the renderer, so it may hold only these characters.
-const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
-const MAX_VERSION = 64;
+const VERSION_RULE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
 // A check is allowed from these phases only.
 const CHECKABLE = new Set(['idle', 'available', 'not-available', 'error']);
 // Only these errnos mean the update feed could not be reached.
@@ -22,6 +22,8 @@ const NETWORK_CODES = new Set([
   'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED',
   'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH',
 ]);
+// Chromium's names for the same failures. A certificate error is not one of them.
+const NET_ERROR = /net::ERR_(CONNECTION_[A-Z_]+|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|NETWORK_ACCESS_DENIED|ADDRESS_UNREACHABLE|TIMED_OUT|EMPTY_RESPONSE|PROXY_CONNECTION_FAILED)\b/;
 
 /**
  * The version in info when it matches /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/, else null.
@@ -30,8 +32,7 @@ const NETWORK_CODES = new Set([
 function safeVersion(info) {
   if (!info || typeof info !== 'object') return null;
   const version = info.version;
-  if (typeof version !== 'string' || version.length > MAX_VERSION) return null;
-  return VERSION.test(version) ? version : null;
+  return typeof version === 'string' && VERSION_RULE.test(version) ? version : null;
 }
 
 /** A whole percent between 0 and 100; 0 when the value is not a finite number. */
@@ -40,14 +41,20 @@ function safePercent(value) {
   return Math.min(100, Math.max(0, Math.round(value)));
 }
 
-/** A fixed code for an error (network, signature, checksum or update_failed), never its message. */
+/**
+ * A fixed code for an error (network, signature, checksum, signed_out, no_release
+ * or update_failed), never its message.
+ */
 function errorCodeOf(err) {
   const code = err && typeof err.code === 'string' ? err.code : '';
   const message = err && typeof err.message === 'string' ? err.message : '';
   const text = `${code} ${message}`;
+  // A bare 401 can be part of a file name, so the words around it must match.
+  if (/HTTP_ERROR_401|\bstatus 401\b|\b401\b.*Unauthorized/.test(text)) return 'signed_out';
+  if (/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/.test(text)) return 'no_release';
   if (/signature/i.test(text)) return 'signature';
   if (/checksum|sha512|sha256/i.test(text)) return 'checksum';
-  if (NETWORK_CODES.has(code)) return 'network';
+  if (NETWORK_CODES.has(code) || NET_ERROR.test(message)) return 'network';
   return 'update_failed';
 }
 
@@ -69,17 +76,17 @@ const UNSUPPORTED_STATE = Object.freeze({
  * - isPackaged: app.isPackaged by default.
  * - send: sends an event to the renderer.
  * - openExternal: opens a URL in the user's browser.
- * - releasesUrl: the release page; a constant by default.
+ * - getFeed: returns {serverUrl, token} of the signed-in server, or null.
  * - log: console by default.
  * - allowMacInstall: allows install on macOS; false by default, because the build is unsigned.
  *
- * Returns { state, check, download, install, openReleasePage, start, stop }.
+ * Returns { state, check, download, install, updateNow, openReleasePage, start, stop }.
  * The state is { phase, version, percent, errorCode, canInstall, currentVersion },
  * always a frozen copy.
  */
 function createUpdater({
   autoUpdater = null, app, platform = process.platform, isPackaged = app.isPackaged,
-  send = () => {}, openExternal = async () => {}, releasesUrl = RELEASES_URL, log = console,
+  send = () => {}, openExternal = async () => {}, getFeed = () => null, log = console,
   allowMacInstall = false,
 } = {}) {
   const supported = Boolean(isPackaged && autoUpdater);
@@ -91,6 +98,10 @@ function createUpdater({
   let current = supported
     ? { phase: 'idle', version: null, percent: null, errorCode: null, canInstall, currentVersion }
     : { ...UNSUPPORTED_STATE };
+
+  // The server of the last check, and whether "Update" still waits to install.
+  let checkedServer = null;
+  let installWhenReady = false;
 
   /** A frozen copy of the state, so a caller cannot change the machine. */
   function state() {
@@ -107,39 +118,60 @@ function createUpdater({
   function fail(err) {
     const code = errorCodeOf(err);
     log.error(`[updater] ${code}`);
+    installWhenReady = false;
     // No stalled progress bar on an error; the version stays for the message.
     set({ phase: 'error', errorCode: code, percent: null });
   }
 
   const events = {
     'checking-for-update': () => set({ phase: 'checking', errorCode: null }),
-    'update-available': (info) => set({
-      phase: 'available', version: safeVersion(info), percent: null, errorCode: null,
-    }),
-    'update-not-available': () => set({
-      phase: 'not-available', version: null, percent: null, errorCode: null,
-    }),
+    'update-available': (info) => {
+      set({ phase: 'available', version: safeVersion(info), percent: null, errorCode: null });
+      if (installWhenReady) download();
+    },
+    'update-not-available': () => {
+      installWhenReady = false;
+      set({ phase: 'not-available', version: null, percent: null, errorCode: null });
+    },
     'download-progress': (progress) => set({
       phase: 'downloading', percent: safePercent(progress && progress.percent), errorCode: null,
     }),
-    'update-downloaded': (info) => set({
-      phase: 'downloaded',
-      version: safeVersion(info) || current.version,
-      percent: 100,
-      errorCode: null,
-    }),
+    'update-downloaded': (info) => {
+      set({
+        phase: 'downloaded',
+        version: safeVersion(info) || current.version,
+        percent: 100,
+        errorCode: null,
+      });
+      if (installWhenReady) {
+        installWhenReady = false;
+        install();
+      }
+    },
     error: (err) => fail(err),
   };
 
-  function check() {
-    if (!supported || !CHECKABLE.has(current.phase)) return state();
+  /** Asks the feed of the signed-in server. Leaves installWhenReady as it is. */
+  function startCheck() {
+    if (!supported || !CHECKABLE.has(current.phase)) return;
+    const feed = getFeed();
+    if (!feed) {
+      installWhenReady = false;
+      set({ phase: 'error', errorCode: 'signed_out', version: null, percent: null });
+      return;
+    }
     set({ phase: 'checking', errorCode: null });
     try {
+      autoUpdater.setFeedURL({ provider: 'generic', url: feed.serverUrl + FEED_PATH });
+      autoUpdater.requestHeaders = { Authorization: 'Bearer ' + feed.token };
+      checkedServer = feed.serverUrl;
       const pending = autoUpdater.checkForUpdates();
       if (pending && typeof pending.then === 'function') {
         pending.then((result) => {
+          if (result !== null) return;
+          installWhenReady = false;
           // A null result leaves the phase as it was: the user can retry.
-          if (result === null && current.phase === 'checking') {
+          if (current.phase === 'checking') {
             set({ phase: 'not-available', version: null, percent: null, errorCode: null });
           }
         }, (err) => fail(err));
@@ -147,12 +179,36 @@ function createUpdater({
     } catch (err) {
       fail(err);
     }
+  }
+
+  function check() {
+    if (!supported || !CHECKABLE.has(current.phase)) return state();
+    installWhenReady = false;
+    startCheck();
     return state();
+  }
+
+  /**
+   * True while the app is still on the server that was checked. A token must never
+   * go to another server, so a change drops the offer and the header.
+   */
+  function sameFeed() {
+    const feed = getFeed();
+    if (!feed || feed.serverUrl !== checkedServer) {
+      autoUpdater.requestHeaders = null;
+      installWhenReady = false;
+      set({ phase: 'idle', version: null, percent: null, errorCode: null });
+      return false;
+    }
+    // The token can change on the same server, for example after a new sign-in.
+    autoUpdater.requestHeaders = { Authorization: 'Bearer ' + feed.token };
+    return true;
   }
 
   function download() {
     // A download needs an offered update and an install this platform allows.
     if (!supported || current.phase !== 'available' || !current.canInstall) return state();
+    if (!sameFeed()) return state();
     set({ phase: 'downloading', percent: 0, errorCode: null });
     try {
       const pending = autoUpdater.downloadUpdate();
@@ -166,6 +222,7 @@ function createUpdater({
   function install() {
     // Install only a completed download, never one the renderer claims.
     if (!supported || current.phase !== 'downloaded' || !current.canInstall) return state();
+    if (!sameFeed()) return state();
     try {
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
@@ -174,9 +231,23 @@ function createUpdater({
     return state();
   }
 
+  /** Downloads and installs what the server has now, not what an old offer named. */
+  function updateNow() {
+    if (!supported) return state();
+    if (!current.canInstall) return openReleasePage();
+    if (current.phase === 'downloaded') return install();
+    // Set before the check: its events can fire at once.
+    installWhenReady = true;
+    if (current.phase !== 'checking' && current.phase !== 'downloading') startCheck();
+    return state();
+  }
+
   function openReleasePage() {
+    const feed = getFeed();
+    if (!feed) return state();
     try {
-      const pending = openExternal(releasesUrl);
+      // The web page has the download buttons and asks for sign-in if needed.
+      const pending = openExternal(feed.serverUrl + '/backup/');
       if (pending && typeof pending.catch === 'function') pending.catch((err) => fail(err));
     } catch (err) {
       fail(err);
@@ -188,6 +259,9 @@ function createUpdater({
     if (!supported) return false;
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
+    // No blockmap files and no multi-range requests to the server.
+    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.disableWebInstaller = true;
     for (const [name, handler] of Object.entries(events)) autoUpdater.on(name, handler);
     return true;
   }
@@ -197,9 +271,9 @@ function createUpdater({
     for (const [name, handler] of Object.entries(events)) autoUpdater.removeListener(name, handler);
   }
 
-  return { state, check, download, install, openReleasePage, start, stop };
+  return { state, check, download, install, updateNow, openReleasePage, start, stop };
 }
 
 module.exports = {
-  createUpdater, errorCodeOf, safeVersion, safePercent, PHASES, RELEASES_URL, UNSUPPORTED_STATE,
+  createUpdater, errorCodeOf, safeVersion, VERSION_RULE, safePercent, PHASES, FEED_PATH, UNSUPPORTED_STATE,
 };

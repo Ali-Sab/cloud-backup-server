@@ -317,6 +317,11 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     return {};
   }
 
+  /** Saves the answer to the update question. The renderer state does not hold it. */
+  function setUpdatePrompt(value) {
+    commit({ ...config, updatePrompt: value });
+  }
+
   return {
     getConfig,
     getState,
@@ -332,6 +337,7 @@ function createAppState({ configPath, indexDir, tokenStore, getTransport, startS
     getFolderLinks,
     setSkipped,
     setSettings,
+    setUpdatePrompt,
   };
 }
 

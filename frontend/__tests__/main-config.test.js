@@ -11,7 +11,7 @@ const { makeTmp, cleanupTmp, onWindows } = require('./helpers/tmp');
 
 afterEach(cleanupTmp);
 
-const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false, notifications: true };
+const DEFAULTS = { serverUrl: null, account: null, folders: {}, autoBackup: true, autoBackupMigrated: false, startAtLogin: false, notifications: true, updatePrompt: { skip: null, later: null } };
 const ACCOUNT = { id: 'a'.repeat(32), name: 'user-1' };
 
 function configFile(value) {
@@ -148,7 +148,7 @@ describe('loadConfig', () => {
 
   test('C4: a good URL is normalized and boolean flags are kept', () => {
     const cfg = loadConfig(configFile({ serverUrl: 'https://h/', autoBackup: false, startAtLogin: true }));
-    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true, notifications: true });
+    expect(cfg).toEqual({ serverUrl: 'https://h', account: null, folders: {}, autoBackup: false, autoBackupMigrated: false, startAtLogin: true, notifications: true, updatePrompt: { skip: null, later: null } });
   });
 
   test('C4: autoBackupMigrated loads as a boolean, defaults false, and ignores other types', () => {
@@ -224,6 +224,52 @@ describe('defaults', () => {
   });
 });
 
+describe('updatePrompt', () => {
+  const load = (updatePrompt) => loadConfig(configFile({ updatePrompt })).updatePrompt;
+  const NONE = { skip: null, later: null };
+
+  test('a good skip and later are kept, each on its own', () => {
+    expect(load({ skip: '2.0.0-beta.1+b5', later: null })).toEqual({ skip: '2.0.0-beta.1+b5', later: null });
+    expect(load({ later: { version: 'a'.repeat(64), at: 0 } }))
+      .toEqual({ skip: null, later: { version: 'a'.repeat(64), at: 0 } });
+    // A bad value does not drop the good one beside it.
+    expect(load({ skip: '1.0.0', later: 'soon' })).toEqual({ skip: '1.0.0', later: null });
+    expect(load({ skip: 7, later: { version: '1.0.0', at: 5 } }))
+      .toEqual({ skip: null, later: { version: '1.0.0', at: 5 } });
+  });
+
+  test.each(['<b>1</b>', '', ' 1.0.0', '1.0.0 ', '-1', '/a/b', 'a'.repeat(65), 5, true, ['1.0.0'], {}])(
+    'a skip of %j is dropped', (skip) => {
+      expect(load({ skip, later: null })).toEqual(NONE);
+    },
+  );
+
+  test.each([
+    'x', 5, [], {}, { version: '1.0.0' }, { at: 5 }, { version: '<b>', at: 5 },
+    { version: 'a'.repeat(65), at: 5 }, { version: 2, at: 5 }, { version: '1.0.0', at: -1 },
+    { version: '1.0.0', at: '5' }, { version: '1.0.0', at: null },
+  ])('a later of %j is dropped', (later) => {
+    expect(load({ skip: null, later })).toEqual(NONE);
+  });
+
+  test('a later with an infinite time is dropped', () => {
+    const file = configFile('{"updatePrompt":{"later":{"version":"1.0.0","at":1e999}}}');
+    expect(loadConfig(file).updatePrompt).toEqual(NONE);
+  });
+
+  test.each([null, 'x', 5, []])('an updatePrompt of %j gives the defaults', (value) => {
+    expect(load(value)).toEqual(NONE);
+  });
+
+  test('each call of defaults has its own updatePrompt, and the constant is frozen', () => {
+    const first = defaults();
+    first.updatePrompt.skip = '9.0.0';
+    expect(defaults().updatePrompt).toEqual(NONE);
+    expect(DEFAULT_CONFIG.updatePrompt).toEqual(NONE);
+    expect(Object.isFrozen(DEFAULT_CONFIG.updatePrompt)).toBe(true);
+  });
+});
+
 describe('saveConfig', () => {
   const sample = () => ({
     serverUrl: 'https://h',
@@ -233,6 +279,7 @@ describe('saveConfig', () => {
     autoBackupMigrated: true,
     startAtLogin: true,
     notifications: false,
+    updatePrompt: { skip: '2.0.0', later: { version: '2.0.1', at: 1700000000000 } },
   });
 
   test('C5: save then load round-trips, with no temporary file left', () => {

@@ -104,6 +104,16 @@ instead seeds `autoBackup: true, autoBackupMigrated: false`, writes
 `notes/migrate-preboot.txt` before boot and seeds the token, so the scheduler
 must hold the catch-up until the renderer migrates.
 
+`HARNESS_FAKE_UPDATER=1` puts `fake-updater.js` in place of the updater. It offers
+9.9.9 (installed: 0.1.0). Write `<root>/update-offer.json` as `{version?, canInstall?}`
+to change the next offer. Each check writes `{count}` to `<root>/update-checks.json`,
+install writes `update-install.json`, and the download page writes `release-page.json`.
+
+With the fake on, `HARNESS_UPDATE_PROMPT=1` turns on the automatic check (first after
+0.5 s, then every second), so the "Update available" dialog opens by itself. Without it
+there is no automatic check. `HARNESS_REMIND_MS` sets how long "Remind me later" waits
+(default one day).
+
 The harness never adds a real login entry: `run.js` passes a stand-in
 `loginItem` that keeps its state in `<root>/login-item.json`.
 
@@ -221,6 +231,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `cancel-download` | a server-only 300 KiB file whose response stalls after 64 KiB (`stall` rule): clicks the cloud icon of its row, waits for `Cancel` and `Downloading…`, clicks Cancel, downloads it again with no stall; then opens a folder of three files stalled on the second, clicks Download and Cancel in the bar, and runs it again | the row turns to `Cancel` (title `Cancel download`) and back with the toast `Download cancelled` and no red toast, the fake counts one closed download connection well before the 25 s stall ends, no file and no `.cbtmp-` name stays on the PC, the server record is unchanged, the plain download matches the server sha and drops the cloud icon; the bar says `Cancelled. 1 of 3 downloaded.` at once, the job record reads `done` 1, `failed` 0 and no failures, only the finished file exists, and the rerun gets the other two; Cancel clicks on the row repeat until the row takes one, as the row ignores a click in its first 400 ms |
 | `backup-failure-notice` | `HARNESS_FAST_RETRY=1`: auto-backup on, fails two uploads of `notify.txt`, turns the Notifications switch off in Settings, fails two uploads of `notify2.txt` | two failed runs give one notice that names the folder, the recovery gives no second one, the switch is saved to the config and read back, and with it off two failed runs give no notice |
 | `update-settings` | `HARNESS_FAKE_UPDATER=1`: opens Settings, checks for updates, downloads and installs the fake 9.9.9, then closes and reopens Settings | the version and the idle text show first; Check turns the action into Download; Download passes 50% and ends ready to install; Install writes `<root>/update-install.json` with `{"installed":"9.9.9"}`; the reopened panel still says ready to install |
+| `update-prompt` | `HARNESS_FAKE_UPDATER=1`, `HARNESS_UPDATE_PROMPT=1`, `HARNESS_REMIND_MS=4000`: waits for the dialog, answers "Remind me later", then "Don't ask again", then changes `<root>/update-offer.json`, answers "Update", revokes its own device with the dialog open, signs in again and answers "Update" | the dialog opens with no click for 9.9.9 over 0.1.0; later is saved in `config.json` with a time at most 4 s ahead and no question follows the next checks; it asks again after that time; a skipped version is not asked again; a newer version is; without install, Update writes `release-page.json`; an expired sign-in closes the dialog, and the next sign-in asks again; with install, `update-install.json` names the version the feed has at the click, not the one in the dialog |
 | `newer-server-conflict` | backs up Documents, writes a newer `notes/todo.md` on the server, scans changes, downloads it from the row, edits `readme.txt` and `versions.txt` locally with newer server versions, backs up each, and resolves the conflicts keep-local then use-server | a newer server file is offer-only (card `Newer on server · 1 file` in `warn`, nothing uploaded, local bytes and index base unchanged until the download click, then local bytes and server `mtime_ms` match the server); a two-sided edit stops the backup with the toast `1 file changed here and on the server`, card `Conflict · 1 file changed here and on the server` in `warn`, unchanged server current/count and local bytes, and the index keeps the baseline base; the modal shows the local size and Modified date, the server version, size and Modified date, labels both `On this PC` and `On the server`, and offers `Keep this PC's version` and `Use the server version`; keep-local uploads this PC's version as the new current and keeps the old server version in history; use-server restores the server version locally with its mtime, keeps the local edit as a version, and updates the index base with no `pendingRestore` |
 
 ### Tray probe
@@ -413,6 +424,12 @@ assert fires, revert. All of these are recorded here.
 | `web-folders-status` | `app.js` `heroBlock`: the all-fine title says `checked in the last 7 days` | `the summary is "All 5 folders checked in the last 7 days.", expected "All 5 folders checked or updated in the last 7 days."` |
 | `start-at-login` | `ipc.js`: remove the `loginItem.set` call | `timed out waiting for login-item.json to say true` |
 | `update-settings` | `settings.js`: make `renderUpdate` return early | `timed out waiting for: document.getElementById('update-title').textContent.includes('0.1.0')` |
+| `update-prompt` | `update-prompt.js` (main) `onState`: remove the `skip === version` return | `the dialog came back after "Don't ask again"` |
+| `update-prompt` | `update-prompt.js` (renderer) `init`: remove the `onAuthExpired` line | `timed out waiting for: !document.getElementById('update-dialog')` |
+| `update-prompt` | `app.js` `onAuthExpired`: remove the `updatePrompt.pending()` call | `timed out waiting for:` the dialog for 9.9.11 after the second sign-in |
+| `update-prompt` | `fake-updater.js` `updateNow`: call `download()` in place of the fresh check | `installed "9.9.11", expected 9.9.12` |
+| `main-updater` Jest | `updater.js` `NET_ERROR`: also match `CERT_` errors | `errorCodeOf › a bad certificate` — `Expected: "update_failed"`, received `"network"` |
+| `main-updater` Jest | `updater.js` `errorCodeOf`: match a bare `401` | `errorCodeOf › 401 in a file name` — `Expected: "update_failed"`, received `"signed_out"` |
 | `dashboard-live-state` | `folderCardStatus`: drop the `running` / `queued` branch | `timed out waiting for:` the card poll for `Backing up` |
 | `missing-files` | `folderCardStatus`: let `missing_count` change the status | `timed out waiting for:` the card poll for `Checked …` |
 | `backup-summary` | `app.js`: do not pass `trackRun` to `createHandlers` | `timed out waiting for:` the Documents card poll for `Backup failed` |

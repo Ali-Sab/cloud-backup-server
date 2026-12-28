@@ -36,7 +36,7 @@
   const UPDATE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
   const MAX_UPDATE_VERSION = 64;
   // The fixed error codes the main process can send.
-  const UPDATE_ERROR_CODES = new Set(['network', 'signature', 'checksum', 'update_failed']);
+  const UPDATE_ERROR_CODES = new Set(['network', 'signature', 'checksum', 'signed_out', 'no_release', 'update_failed']);
 
   let _returnToFiles = false;
   // The last auto-backup value the main process confirmed, for rollback on a failed write.
@@ -293,11 +293,11 @@
       case 'available':
         return state.canInstall
           ? { label: 'Download', run: () => bridge.downloadUpdate() }
-          : { label: 'Open release page', run: () => bridge.openReleasePage() };
+          : { label: 'Open download page', run: () => bridge.openReleasePage() };
       case 'downloaded':
         return state.canInstall
           ? { label: 'Install and restart', run: () => bridge.installUpdate() }
-          : { label: 'Open release page', run: () => bridge.openReleasePage() };
+          : { label: 'Open download page', run: () => bridge.openReleasePage() };
       case 'error':
         return { label: 'Try again', run: () => bridge.checkForUpdates() };
       default:
@@ -307,6 +307,12 @@
 
   /** The hint under the title: the phase text, plus the version or progress. */
   function updateStatusText(state) {
+    if (state.phase === 'error' && state.errorCode === 'signed_out') {
+      return 'Sign in to check for updates.';
+    }
+    if (state.phase === 'error' && state.errorCode === 'no_release') {
+      return 'Your server has no release yet.';
+    }
     if (state.phase === 'downloading') {
       return `Downloading… ${state.percent === null ? 0 : state.percent}%`;
     }

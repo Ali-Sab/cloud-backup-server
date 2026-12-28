@@ -32,7 +32,8 @@ const fakeSafeStorage = (available = true) => ({
 
 const config = (extra = {}) => ({
   serverUrl: SERVER, account: ACCOUNT, folders: {}, autoBackup: true,
-  autoBackupMigrated: false, startAtLogin: false, notifications: true, ...extra,
+  autoBackupMigrated: false, startAtLogin: false, notifications: true,
+  updatePrompt: { skip: null, later: null }, ...extra,
 });
 
 /**
@@ -864,6 +865,7 @@ describe('S15: setSettings', () => {
       autoBackupMigrated: false,
       startAtLogin: true,
       notifications: true,
+      updatePrompt: { skip: null, later: null },
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: false });
   });
@@ -885,6 +887,7 @@ describe('S15: setSettings', () => {
       autoBackupMigrated: true,
       startAtLogin: true,
       notifications: true,
+      updatePrompt: { skip: null, later: null },
     });
     expect(env.state.getState()).toMatchObject({ autoBackup: false, autoBackupMigrated: true });
   });
@@ -939,6 +942,26 @@ describe('S15: setSettings', () => {
     expect(thrown(() => env.state.setSettings({ autoBackup: true })))
       .toMatchObject(appError('config_unreadable'));
     expect(fs.readFileSync(env.configPath, 'utf8')).toBe(before);
+  });
+});
+
+describe('setUpdatePrompt', () => {
+  const PREFS = { skip: '2.0.0', later: { version: '2.0.1', at: 1700000000000 } };
+
+  test('writes the prefs to the config file and keeps every other field', () => {
+    const env = setup({ config: config({ autoBackup: false }) });
+    env.state.setUpdatePrompt(PREFS);
+    expect(env.readConfig()).toEqual(config({ autoBackup: false, updatePrompt: PREFS }));
+    expect(env.state.getConfig().updatePrompt).toEqual(PREFS);
+    expect(loadConfig(env.configPath).updatePrompt).toEqual(PREFS);
+  });
+
+  test('the prefs stay after setSettings, and the renderer state does not hold them', () => {
+    const env = setup({ config: config() });
+    env.state.setUpdatePrompt(PREFS);
+    env.state.setSettings({ notifications: false });
+    expect(env.readConfig().updatePrompt).toEqual(PREFS);
+    expect(env.state.getState()).not.toHaveProperty('updatePrompt');
   });
 });
 

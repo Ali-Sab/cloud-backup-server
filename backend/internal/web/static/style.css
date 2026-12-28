@@ -181,7 +181,7 @@ main { outline: none; }
   backdrop-filter: blur(14px) saturate(1.25);
 }
 [data-theme="paper"] .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; }
-body[data-signedout="1"] .signout { display: none; }
+body[data-signedout="1"] .signout, body[data-signedout="1"] .getapp { display: none; }
 
 .brand {
   display: inline-flex; align-items: center; gap: 9px;
@@ -275,6 +275,16 @@ body[data-signedout="1"] .signout { display: none; }
 }
 @media (max-width: 330px) {
   .brandname { display: none; }
+}
+/* With "Get the app", Theme and Sign out keep only their icons on a phone. */
+@media (max-width: 520px) {
+  .has-app .theme-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .has-app .theme-btn { width: 44px; padding: 0; gap: 0; justify-content: center; }
+  .has-app .signout span { display: none; }
+  .has-app .signout { width: 44px; padding: 0; justify-content: center; }
+}
+@media (max-width: 379px) {
+  .has-app .brandname { display: none; }
 }
 
 /* ---------- 5. Theme panel ------------------------------------------------ */
@@ -708,8 +718,16 @@ a.chip { text-decoration: none; }
 
 .note { margin: 10px 2px 0; font-size: 12px; color: var(--muted); }
 .apppanel { margin-top: 14px; }
-.apppanel p { margin: 0; }
+.apppanel p { margin: 0; max-width: 72ch; }
+.apppanel .note { font-size: 13px; }
+.apppanel h2:focus { outline: none; }
 .apppanel-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+@media (max-width: 879px) {
+  .apppanel-actions .btn { width: 100%; }
+}
+@media (min-width: 880px) {
+  .apppanel { scroll-margin-top: 86px; }  /* the sticky topbar */
+}
 
 /* ---------- 13. Folder layout: list + rail (calendar, manage) -------------- */
 .foldergrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }

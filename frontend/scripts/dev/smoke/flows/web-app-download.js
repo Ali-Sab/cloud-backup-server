@@ -14,7 +14,7 @@ const FILES = [
 const HREFS = FILES.map((f) => '/backup/api/releases/files/' + f.name);
 const NOTE = 'The apps are not signed, so your computer may warn you. On a Mac, open the file and drag '
   + 'Cloud Backup to Applications. If macOS blocks it, open System Settings, Privacy & Security, and '
-  + 'choose Open Anyway.';
+  + 'choose Open Anyway. On Windows, if you see "Windows protected your PC", choose More info, then Run anyway.';
 
 const PANEL = "document.querySelector('#view .apppanel')";
 
@@ -50,6 +50,23 @@ async function panelIs(t, where) {
   if (!got.links.every((l) => l.download && l.shown)) t.fail(where + ': the links are ' + js(got.links));
 }
 
+const LINK = "document.getElementById('appLink')";
+
+/** The header link is on screen, and the header does not overflow. */
+async function linkShown(t, where) {
+  await t.wait(`!${LINK}.hidden`);
+  const got = await t.eval(`(() => {
+    const r = ${LINK}.getBoundingClientRect();
+    const out = document.getElementById('signoutBtn').getBoundingClientRect();
+    const bar = document.getElementById('topbar').getBoundingClientRect();
+    return { text: ${LINK}.textContent, width: r.width, inside: out.right <= bar.right,
+      oneRow: Math.abs(r.top - out.top) < 2 };
+  })()`);
+  if (got.text !== 'Get the app' || !got.width || !got.inside || !got.oneRow) {
+    t.fail(where + ': the header link is ' + js(got));
+  }
+}
+
 module.exports = {
   name: 'web-app-download',
   web: true,
@@ -63,6 +80,7 @@ module.exports = {
     // --- A folder page with folders.
     await t.wait(`!!(${PANEL}) && !!document.querySelector('#view .ledger')`);
     await panelIs(t, 'with folders');
+    await linkShown(t, 'on Folders');
 
     // --- The server agrees, and each link gives the seeded bytes.
     const latest = await t.api('GET', 'releases/latest');
@@ -83,6 +101,42 @@ module.exports = {
     }
     await t.eval(`${PANEL}.scrollIntoView({block: 'center', behavior: 'instant'}); true`);
     await t.shot('web-app-download');
+
+    // --- From a folder, the header link lands on the panel.
+    await t.eval("document.querySelector('#view a.fname').click(); true");
+    await t.wait("location.hash.startsWith('#/f/') && !document.querySelector('#view .apppanel')");
+    // A load that starts on a folder shows the link without a visit to Folders.
+    await t.reload();
+    await t.wait(`location.hash.startsWith('#/f/') && !!document.querySelector('#view h1')`);
+    await linkShown(t, 'on a folder');
+    await t.eval(`${LINK}.click(); true`);
+    await t.wait(`location.hash === '#/' && document.activeElement.id === 'appTitle'`);
+    const box = await t.eval(`(() => {
+      const r = document.activeElement.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, height: innerHeight };
+    })()`);
+    if (box.top < 0 || box.bottom > box.height) t.fail('the panel heading is out of view: ' + js(box));
+
+    // --- No release: no header link and no panel.
+    const stub = await t.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const real = window.fetch;
+        window.fetch = (url, opts) => (String(url).endsWith('/releases/latest')
+          ? Promise.resolve(new Response('{"release":null}', { status: 200 }))
+          : real(url, opts));
+        window.__noRelease = true;
+      })()`,
+    });
+    await t.reload();
+    await t.wait("window.__noRelease && !!document.querySelector('#view .ledger')");
+    const none = await t.eval(`({
+      link: ${LINK}.getClientRects().length,
+      panel: !!${PANEL},
+    })`);
+    if (none.link || none.panel) t.fail('with no release: ' + js(none));
+    await t.cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: stub.identifier });
+    await t.reload();
+    await t.wait(`!window.__noRelease && !!(${PANEL})`);
 
     // --- The empty state has the panel too.
     const folders = await t.api('GET', 'folders');

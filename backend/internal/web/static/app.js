@@ -4,6 +4,8 @@
   var view = document.getElementById('view');
   var nav = document.getElementById('mainNav');
   var tabbar = document.getElementById('tabbar');
+  var appLink = document.getElementById('appLink');
+  var appWanted = false;  // "Get the app" waits for the Folders screen to show the panel
   var dialogOpen = false;
   var routeToken = 0;
   var currentRouteOpts = null;
@@ -2219,6 +2221,9 @@
     var path = qIndex === -1 ? hash : hash.slice(0, qIndex);
     var query = new URLSearchParams(qIndex === -1 ? '' : hash.slice(qIndex + 1));
     markNav(path);
+    if (path !== '#/' && path !== '') {
+      appWanted = false;
+    }
 
     if (!/^#\/f\/\d+\/type$/.test(path) && !(/^#\/f\/\d+\/file$/.test(path) && query.has('type')) &&
         !(/^#\/f\/\d+$/.test(path) && isDayDir(query.get('dir') || ''))) {
@@ -2504,16 +2509,38 @@
     return frag;
   }
 
+  function showAppLink(release) {
+    appLink.hidden = !release;
+    // The class makes room in a narrow header.
+    document.getElementById('topbar').classList.toggle('has-app', Boolean(release));
+  }
+
+  function goToAppPanel() {
+    var title = document.getElementById('appTitle');
+    if (!title) {
+      return false;
+    }
+    title.parentNode.scrollIntoView({block: 'start', behavior: 'instant'});
+    title.focus({preventScroll: true});
+    return true;
+  }
+
   function appendAppPanel(token, body) {
     // No error handling on screen: the folder list must not depend on this call.
     api('GET', '/releases/latest').then(function (data) {
-      if (token !== routeToken || !data.release) {
+      if (token !== routeToken) {
+        return;
+      }
+      showAppLink(data.release);
+      if (!data.release) {
+        appWanted = false;
         return;
       }
       var panel = el('section', 'panel apppanel');
       panel.setAttribute('aria-labelledby', 'appTitle');
       var title = el('h2', 'h2', 'Desktop app');
       title.id = 'appTitle';
+      title.tabIndex = -1;
       panel.appendChild(title);
       panel.appendChild(el('p', '', 'Version ' + data.release.version + '. Cloud Backup backs up folders on your computer.'));
       var actions = el('div', 'apppanel-actions');
@@ -2530,9 +2557,17 @@
         });
       });
       panel.appendChild(actions);
-      panel.appendChild(el('p', 'note', 'The apps are not signed, so your computer may warn you. On a Mac, open the file and drag Cloud Backup to Applications. If macOS blocks it, open System Settings, Privacy & Security, and choose Open Anyway.'));
+      panel.appendChild(el('p', 'note', 'The apps are not signed, so your computer may warn you. On a Mac, open the file and drag Cloud Backup to Applications. If macOS blocks it, open System Settings, Privacy & Security, and choose Open Anyway. On Windows, if you see "Windows protected your PC", choose More info, then Run anyway.'));
       body.appendChild(panel);
-    }).catch(function () {});
+      if (appWanted) {
+        appWanted = false;
+        goToAppPanel();
+      }
+    }).catch(function () {
+      if (token === routeToken) {
+        appWanted = false;
+      }
+    });
   }
 
   function viewFolders(token) {
@@ -2580,6 +2615,7 @@
       if (token !== routeToken) {
         return;
       }
+      appWanted = false;
       view.setAttribute('aria-busy', 'false');
       setHead(head, 'Folders', []);
       body.textContent = '';
@@ -4555,5 +4591,17 @@
     route();
   });
 
+  appLink.addEventListener('click', function (event) {
+    event.preventDefault();
+    if (!goToAppPanel()) {
+      appWanted = true;
+      navigate('#/');
+    }
+  });
+
   route();
+  // The header link shows on every screen, so ask once without the Folders screen.
+  api('GET', '/releases/latest').then(function (data) {
+    showAppLink(data.release);
+  }).catch(function () {});
 }());

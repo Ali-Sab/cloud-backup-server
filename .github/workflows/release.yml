@@ -8,7 +8,22 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  draft:
+    name: Create the draft release
+    runs-on: ubuntu-latest
+    steps:
+      # Why: electron-builder uploads files in parallel. With no release yet, each
+      # upload can make its own draft, and the files end up in two releases.
+      - name: Create the draft if it does not exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --draft --verify-tag --title "${TAG#v}" --notes ""
   build:
+    needs: draft
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false

@@ -2504,6 +2504,37 @@
     return frag;
   }
 
+  function appendAppPanel(token, body) {
+    // No error handling on screen: the folder list must not depend on this call.
+    api('GET', '/releases/latest').then(function (data) {
+      if (token !== routeToken || !data.release) {
+        return;
+      }
+      var panel = el('section', 'panel apppanel');
+      panel.setAttribute('aria-labelledby', 'appTitle');
+      var title = el('h2', 'h2', 'Desktop app');
+      title.id = 'appTitle';
+      panel.appendChild(title);
+      panel.appendChild(el('p', '', 'Version ' + data.release.version + '. Cloud Backup backs up folders on your computer.'));
+      var actions = el('div', 'apppanel-actions');
+      ['windows', 'mac'].forEach(function (platform) {
+        data.release.files.forEach(function (f) {
+          if (f.platform !== platform) {
+            return;
+          }
+          var a = link('/backup/api/releases/files/' + encodeURIComponent(f.name), '', 'btn secondary');
+          a.setAttribute('download', '');
+          a.appendChild(icon('download', 17));
+          a.appendChild(document.createTextNode(platform === 'mac' ? 'Download for Mac' : 'Download for Windows'));
+          actions.appendChild(a);
+        });
+      });
+      panel.appendChild(actions);
+      panel.appendChild(el('p', 'note', 'The apps are not signed, so your computer may warn you. On a Mac, open the file and drag Cloud Backup to Applications. If macOS blocks it, open System Settings, Privacy & Security, and choose Open Anyway.'));
+      body.appendChild(panel);
+    }).catch(function () {});
+  }
+
   function viewFolders(token) {
     clearView();
     view.setAttribute('aria-busy', 'true');
@@ -2536,12 +2567,14 @@
           text: 'Folders appear here when the Cloud Backup app on a computer makes its first backup. This page updates as soon as one arrives.',
           actions: check
         }));
+        appendAppPanel(token, body);
         settleRoute(token, false);
         return;
       }
       setHead(head, 'Folders', subFoldersParts(folders));
       body.appendChild(heroBlock(folders, now));
       body.appendChild(ledgerTable(folders, folders, now));
+      appendAppPanel(token, body);
       settleRoute(token, false);
     }).catch(function (err) {
       if (token !== routeToken) {

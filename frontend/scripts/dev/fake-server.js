@@ -222,6 +222,7 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
   let nextDeviceId = SESSION_ID + 2;
   const scenarioConsumed = new Map(); // rule index -> times fired
   let phone = null;
+  let release = null; // {version, published_at, files:[{platform, name, data}]}
   const imported = new Map(); // folder id -> Set of paths
 
   // Sessions and devices are one thing here: a token names one device. The real
@@ -558,6 +559,26 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
       if (live.length === 0) return json(res, 404, { error: 'not found' });
       for (const f of live) f.trashed = true;
       return json(res, 200, { trash_id: nextTrashId++, kind: 'all' });
+    }
+    if (p === 'releases/latest' && m === 'GET') {
+      return json(res, 200, {
+        release: release && {
+          ...release,
+          files: release.files.map((file) => ({ platform: file.platform, name: file.name, size: file.data.length })),
+        },
+      });
+    }
+    if (p.startsWith('releases/files/') && m === 'GET') {
+      const name = p.slice('releases/files/'.length);
+      const file = release && release.files.find((candidate) => candidate.name === name);
+      if (!file) return json(res, 404, { error: 'not found' });
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="' + file.name + '"',
+        'content-length': file.data.length,
+        'cache-control': 'no-store',
+      });
+      return res.end(file.data);
     }
     if (p === 'bin' && m === 'GET') return json(res, 200, { items: [], total_size: 0 });
     if (p === 'folders' && m === 'GET') {
@@ -985,6 +1006,10 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
     /** Turns the import routes on. files: [{path:string, data:Buffer}], at least one. */
     setImport: (folderId, files) => {
       phone = { folderId, files, polls: 0, status: idleStatus(folderId) };
+    },
+    /** The mirrored release. files: [{platform, name, data:Buffer}]. */
+    setRelease: ({ version, files }) => {
+      release = { version, published_at: now, files };
     },
     addDir: (dirPath, folderId) => {
       treeOf(folderId ?? firstFolderId()).dirs.set(dirPath, null);

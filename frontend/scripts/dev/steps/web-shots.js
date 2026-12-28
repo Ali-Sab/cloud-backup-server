@@ -4,8 +4,8 @@
 //
 //   node scripts/dev/steps/web-shots.js <out-dir>
 //
-// It writes the Folders list and a folder page (Camera, By day) at 390 light,
-// 390 dark and 1280 light into <out-dir>. The harness is the shipping web page
+// It writes the Folders list, its Desktop app panel and a folder page (Camera,
+// By day) at 390 light, 390 dark and 1280 light into <out-dir>. The harness is the shipping web page
 // against the fake server, with a session cookie in place of sign-in and
 // generated media only. It starts one Electron and stops it before exit.
 // Under a headless machine it wraps Electron in xvfb-run itself.
@@ -55,7 +55,7 @@ async function startHarness(root, port) {
     cwd: path.resolve(DEV, '..', '..'),
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HARNESS_ROOT: root, HARNESS_DEBUG_PORT: String(port) },
+    env: { ...process.env, HARNESS_ROOT: root, HARNESS_DEBUG_PORT: String(port), HARNESS_RELEASE: '1' },
   });
 
   let pending = '';
@@ -117,6 +117,10 @@ async function main() {
       await wait(cdp, "document.querySelector('#view .ledger a.fname')");
       await new Promise((resolve) => setTimeout(resolve, 250));
       await shot(cdp, path.join(outDir, 'folders-' + view.tag + '.png'));
+
+      await wait(cdp, "document.querySelector('#view .apppanel')");
+      await evaluate(cdp, "document.querySelector('#view .apppanel').scrollIntoView({block: 'center', behavior: 'instant'}); true");
+      await shot(cdp, path.join(outDir, 'app-' + view.tag + '.png'));
 
       await evaluate(cdp, `(() => {
         const a = Array.from(document.querySelectorAll('#view a.fname'))

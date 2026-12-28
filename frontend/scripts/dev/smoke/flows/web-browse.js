@@ -77,27 +77,6 @@ async function listsIs(t, count, what) {
   if (lists !== count) t.fail(what + ': the page read the file list ' + lists + ' times, expected ' + count);
 }
 
-/** The page can have no script context for a moment during a reload. */
-async function waitReloaded(t) {
-  const deadline = Date.now() + 10000;
-  for (;;) {
-    t.checkCancelled();
-    try {
-      await t.wait('window.__beforeReload === undefined');
-      return;
-    } catch (err) {
-      if (Date.now() > deadline) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 100)); // poll interval
-    }
-  }
-}
-
-async function reload(t) {
-  await t.eval('window.scrollTo(0, 0); window.__beforeReload = true; true');
-  await t.cdp.send('Page.reload');
-  await waitReloaded(t);
-}
-
 async function rows(t, names, expression = ROW_NAMES) {
   try {
     await t.wait(`JSON.stringify(${expression}) === ${js(js(names))}`);
@@ -352,7 +331,7 @@ module.exports = {
     // --- The browser keeps the sort choice.
     await up(t);
     await rows(t, DAY_OLDEST);
-    await reload(t);
+    await t.reload();
     await rows(t, DAY_OLDEST);
     await sortIs(t, 'oldest');
     await setSort(t, 'newest');
@@ -543,7 +522,7 @@ module.exports = {
     await step(t, 'photo-prev');
     await fileIs(t, '2026-03-15/VID_0002.MP4');
     await navIs(t, 'Video 1 of 2', true, false);
-    await reload(t);
+    await t.reload();
     await fileIs(t, '2026-03-15/VID_0002.MP4');
     await navIs(t, 'Video 1 of 2', true, false);
     await t.eval('history.back(); true');

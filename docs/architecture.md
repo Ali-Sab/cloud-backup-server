@@ -16,6 +16,8 @@ and browse their files. The same server also serves a built-in web page.
 | `internal/store` | SQLite metadata, versions, scans and the bin |
 | `internal/blobstore` | Blob files: receive, hash, commit and remove |
 | `internal/importer` | Phone import: reads a staging directory and adds its files to one folder |
+| `internal/releases` | Keeps a verified copy of the newest published release |
+| `internal/reponame` | Checks an `owner/name` repository name |
 | `internal/httpjson` | Writes JSON responses. Every JSON answer uses it |
 | `internal/config` | Reads and checks the environment |
 | `internal/fsutil` | Flushes files and directories to disk |
@@ -31,6 +33,7 @@ The data directory holds:
 ├── snapshots/                      daily copies of db.sqlite (owner-only)
 ├── quarantine/                     damaged blob files moved by verify
 ├── exports/                        folders written by export
+├── releases/                       the mirrored release: current and <version>/
 ├── server.lock                     held while a server or a maintenance command runs
 └── recovery-needed                 marker: old snapshots are kept while it exists
 ```
@@ -367,6 +370,22 @@ sends to the server (a non-GET request), and when the route leaves the type list
 
 The remaining risk is a flaw in the browser's image or video decoder. Other file types are downloaded
 only. The desktop app previews files in its own sandboxed window without the cookie.
+
+---
+
+## Release mirror
+
+With `RELEASE_REPO` set, the server asks GitHub for the newest published release at start and then
+each hour. It takes the two installers and the two feed files.
+
+- **Verification:** each file must have the size and the SHA-256 that GitHub lists. A feed may hold
+  only the lines that electron-builder writes and only the names of this release, so it cannot point
+  the app at another host. One missing or bad file refuses the whole release.
+- **Atomic switch:** files are downloaded into a temporary directory, which is renamed into place.
+  Then `releases/current` is replaced.
+- **One release:** the older release is removed after the switch.
+- **Limit:** the check protects against corruption, not against a compromised GitHub account or
+  server. The builds are unsigned. A changed file under the same version is ignored.
 
 ---
 

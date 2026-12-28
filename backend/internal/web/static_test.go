@@ -102,6 +102,8 @@ func TestAppJSContainsExactTextsAndEndpoints(t *testing.T) {
 		"'/auth/logout'",
 		"'/file/content?path='",
 		"'/file/preview?path='",
+		"'/releases/latest'",
+		"'/backup/api/releases/files/'",
 	} {
 		require.Contains(t, src, want)
 	}

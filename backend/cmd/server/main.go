@@ -19,6 +19,7 @@ import (
 	"github.com/ali-sab/cloudbackupserver/backend/internal/blobstore"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/config"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/importer"
+	"github.com/ali-sab/cloudbackupserver/backend/internal/releases"
 	"github.com/ali-sab/cloudbackupserver/backend/internal/store"
 )
 
@@ -141,6 +142,16 @@ func run(ctx context.Context, getenv func(string) string) error {
 		})
 		s.SetImporter(imp)
 	}
+	var mirror *releases.Mirror
+	if cfg.ReleaseRepo != "" {
+		mirror, err = releases.New(releases.Options{
+			Repo: cfg.ReleaseRepo, DataDir: cfg.DataDir, Free: bs.FreeBytes, MinFreeBytes: cfg.MinFreeBytes,
+		})
+		if err != nil {
+			return err
+		}
+		s.SetReleases(mirror)
+	}
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -163,6 +174,14 @@ func run(ctx context.Context, getenv func(string) string) error {
 		defer close(snapshotDone)
 		snapshotLoop(bgCtx, st, cfg.DataDir)
 	}()
+	var mirrorDone chan struct{}
+	if mirror != nil {
+		mirrorDone = make(chan struct{})
+		go func() {
+			defer close(mirrorDone)
+			mirror.Run(bgCtx)
+		}()
+	}
 
 	// No read or write timeout, because uploads and downloads stream.
 	srv := &http.Server{Handler: s.Routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
@@ -190,6 +209,9 @@ func run(ctx context.Context, getenv func(string) string) error {
 	<-checkerDone
 	<-houseDone
 	<-snapshotDone
+	if mirror != nil {
+		<-mirrorDone
+	}
 	if serve != nil && !errors.Is(serve, http.ErrServerClosed) {
 		return serve
 	}

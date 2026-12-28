@@ -275,6 +275,16 @@ func TestLoadRejectsImportSettings(t *testing.T) {
 	}
 }
 
+func TestLoadReleaseRepo(t *testing.T) {
+	require.Empty(t, loadOK(t, nil).ReleaseRepo, "mirroring is off by default")
+	for _, repo := range []string{"a/b", "Ali-Sab/cloud-backup-server"} {
+		require.Equal(t, repo, loadOK(t, map[string]string{"RELEASE_REPO": repo}).ReleaseRepo)
+	}
+	for _, repo := range []string{"a", "a/b/c", "a/..", "https://x/y", "owner-marker/name?x"} {
+		requireInvalid(t, "RELEASE_REPO", repo, map[string]string{"RELEASE_REPO": repo})
+	}
+}
+
 func TestLimits(t *testing.T) {
 	limits := func(m map[string]string) (int64, int64, error) {
 		return Limits(func(k string) string { return m[k] })

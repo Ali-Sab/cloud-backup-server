@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/ali-sab/cloudbackupserver/backend/internal/reponame"
 )
 
 // DefaultDataDir is the data directory when DATA_DIR is not set.
@@ -25,6 +27,7 @@ type Config struct {
 	ImportEnabled                                bool
 	ImportStagingDir                             string // set only when ImportEnabled
 	ImportFolderID                               int64  // set only when ImportEnabled
+	ReleaseRepo                                  string // "" means mirroring is off
 }
 
 // Load reads and validates the configuration. An error names the variable and never contains its value.
@@ -87,6 +90,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	if err := c.loadImport(getenv); err != nil {
 		return nil, err
 	}
+	if err := c.loadRelease(getenv); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -113,6 +119,16 @@ func (c *Config) loadImport(getenv func(string) string) error {
 		return err
 	}
 	c.ImportEnabled, c.ImportStagingDir, c.ImportFolderID = true, filepath.Clean(dir), id
+	return nil
+}
+
+// loadRelease reads RELEASE_REPO. Empty turns mirroring off.
+func (c *Config) loadRelease(getenv func(string) string) error {
+	v := getenv("RELEASE_REPO")
+	if v != "" && !reponame.Valid(v) {
+		return invalid("RELEASE_REPO", errors.New("must be owner/name"))
+	}
+	c.ReleaseRepo = v
 	return nil
 }
 

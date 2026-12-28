@@ -75,6 +75,9 @@ Session means a bearer token or a valid cookie.
 | DELETE `/backup/api/bin` | session | `{confirm}` | 204 |
 | GET `/backup/api/import` | session (owner of the import folder) | | 200 import status |
 | POST `/backup/api/import` | session (owner of the import folder) | | 202 import status |
+| GET `/backup/api/releases/latest` | session | | `{release}`, see [Releases](#releases) |
+| GET `/backup/api/releases/files/{name}` | session | optional `Range` | the file bytes |
+| HEAD `/backup/api/releases/files/{name}` | session | | headers of the file |
 
 Any other path under `/backup/` answers 404.
 
@@ -342,6 +345,28 @@ await (await fetch('/backup/api/import')).json()                     // status
 
 Run these in the browser console while signed in. The second call is the same as the first without
 `method`.
+
+---
+
+## Releases
+
+The server mirrors the newest published release when `RELEASE_REPO` is set.
+
+`GET /backup/api/releases/latest` answers `{"release": null}` when mirroring is off or nothing is
+mirrored yet. Else:
+
+```json
+{"release": {"version": "1.2.3", "published_at": 1797760800000,
+  "files": [{"platform": "windows", "name": "CloudBackup-1.2.3-win-setup.exe", "size": 1},
+            {"platform": "mac", "name": "CloudBackup-1.2.3-mac.dmg", "size": 1}]}}
+```
+
+`GET` and `HEAD /backup/api/releases/files/{name}` serve the file, or answer 404
+`{"error":"not found"}`. For version V the valid names are `latest.yml`, `latest-mac.yml`,
+`CloudBackup-V-win-setup.exe` and `CloudBackup-V-mac.dmg`.
+
+The server checks each file against the SHA-256 that GitHub gives. This protects against
+corruption, not against a compromised GitHub account or server. The builds are unsigned.
 
 ---
 

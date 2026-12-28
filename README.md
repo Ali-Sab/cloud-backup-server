@@ -60,6 +60,7 @@ The server reads these variables from the environment. Required variables have n
 | `COOKIE_SECURE` | `true` | Only the value `false` turns it off. Use `false` for plain http on localhost |
 | `MIN_FREE_BYTES` | `1073741824` | Bytes that must stay free after an upload |
 | `MAX_UPLOAD_BYTES` | `10737418240` | Largest accepted file |
+| `RELEASE_REPO` | *(empty)* | GitHub repository (`owner/name`) whose newest published release the server mirrors. Off when empty |
 | `IMPORT_ENABLED` | `false` | Set to `true` to turn on the phone import. Other values fail to start |
 | `IMPORT_STAGING_DIR` | *(required if import is on)* | Absolute path to the staging directory the import reads. The container needs a read-only mount of it |
 | `IMPORT_FOLDER_ID` | *(required if import is on)* | ID of the live folder that receives the files |
@@ -157,6 +158,8 @@ to play the motion, with no sound. When a browser cannot show a HEIC Live Photo 
 motion, the page shows the clip with **Play motion**. Some computer browsers cannot play iPhone video, so use Download
 for those files. Other files download as attachments only. Every server delete goes to the bin first. Delete forever and empty
 bin free space. Destructive actions ask for a typed confirmation.
+When the server mirrors a release, the Folders page has buttons to download the desktop app for
+Windows and Mac.
 
 ---
 

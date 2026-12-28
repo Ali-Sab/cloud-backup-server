@@ -1354,3 +1354,60 @@ describe('folder deletion', () => {
     expect((await deleteFolder(folder.id, { confirm_name: 'Documents' })).status).toBe(404);
   });
 });
+
+describe('releases', () => {
+  const EXE = 'CloudBackup-9.9.9-win-setup.exe';
+  const DMG = 'CloudBackup-9.9.9-mac.dmg';
+  const auth = { authorization: 'Bearer ' + TOKEN };
+
+  function setRelease() {
+    fake.setRelease({
+      version: '9.9.9',
+      files: [
+        { platform: 'windows', name: EXE, data: Buffer.from('windows bytes') },
+        { platform: 'mac', name: DMG, data: Buffer.from('mac') },
+      ],
+    });
+  }
+
+  async function latest() {
+    const res = await fetch(url('releases/latest'), { headers: auth });
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+
+  test('answers a null release until one is set', async () => {
+    expect(await latest()).toEqual({ release: null });
+  });
+
+  test('describes the set release and serves its files', async () => {
+    setRelease();
+    expect(await latest()).toEqual({
+      release: {
+        version: '9.9.9',
+        published_at: expect.any(Number),
+        files: [
+          { platform: 'windows', name: EXE, size: 13 },
+          { platform: 'mac', name: DMG, size: 3 },
+        ],
+      },
+    });
+    for (const [name, text] of [[EXE, 'windows bytes'], [DMG, 'mac']]) {
+      const res = await fetch(url('releases/files/' + name), { headers: auth });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/octet-stream');
+      expect(res.headers.get('content-disposition')).toBe('attachment; filename="' + name + '"');
+      expect(await res.text()).toBe(text);
+    }
+  });
+
+  test('an unknown name answers 404, and no token answers 401', async () => {
+    setRelease();
+    expect((await fetch(url('releases/files/' + EXE), { headers: auth })).status).toBe(200);
+    const res = await fetch(url('releases/files/other.exe'), { headers: auth });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not found' });
+    expect((await fetch(url('releases/files/' + EXE))).status).toBe(401);
+    expect((await fetch(url('releases/latest'))).status).toBe(401);
+  });
+});

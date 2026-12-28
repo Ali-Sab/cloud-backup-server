@@ -68,6 +68,26 @@ class SmokeClient {
     return { status: res.status, body };
   }
 
+  /**
+   * Reloads the page from the top, so that there is no scroll position to restore. The page can
+   * have no script context for a moment during a reload, so this polls until the new one answers.
+   */
+  async reload() {
+    await this.eval("window.scrollTo({ top: 0, behavior: 'instant' }); window.__beforeReload = true; true");
+    await this.cdp.send('Page.reload');
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      this.checkCancelled();
+      try {
+        await this.wait('window.__beforeReload === undefined');
+        return;
+      } catch (err) {
+        if (Date.now() > deadline) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 100)); // poll interval
+      }
+    }
+  }
+
   async autoConfirm() {
     await this.eval('window.confirm = () => true; true');
   }

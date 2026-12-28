@@ -49,6 +49,15 @@ async function recordClip(win) {
 }
 
 function seed(fake, mp4) {
+  if (process.env.HARNESS_RELEASE === '1') {
+    fake.setRelease({
+      version: '9.9.9',
+      files: [
+        { platform: 'windows', name: 'CloudBackup-9.9.9-win-setup.exe', data: Buffer.from('fake windows installer') },
+        { platform: 'mac', name: 'CloudBackup-9.9.9-mac.dmg', data: Buffer.from('fake mac installer') },
+      ],
+    });
+  }
   const folder = fake.addFolder('Phone photos');
   const add = (name, data) => fake.addVersion(folder.id, '2026-11/' + name, data);
   add('IMG_0001.JPG', bitmap(1200, 900, [180, 120, 60]).toJPEG(85));

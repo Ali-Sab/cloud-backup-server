@@ -161,6 +161,9 @@ The installer configuration is the `build` field of `frontend/package.json`. The
 `npm run dist:mac` needs macOS, and `npm run dist:win` needs Windows or Wine. Neither runs on the
 Pi.
 
+The installers are named `CloudBackup-<version>-mac.dmg` (and `.zip`) and
+`CloudBackup-<version>-win-setup.exe`. The server builds these names from the version.
+
 A release is a `vX.Y.Z` tag equal to the package version, pushed from `main`. The tag starts
 `.github/workflows/release.yml`. It builds both installers and publishes a **draft** release.
 Publish the draft by hand on the Releases page. The feed files `latest.yml` (Windows) and
@@ -170,6 +173,19 @@ Publish the draft by hand on the Releases page. The feed files `latest.yml` (Win
 The builds are unsigned. On macOS the first open needs Control-click → Open. On Windows SmartScreen
 may warn. An update on macOS opens the Releases page (button **Open release page**) instead of
 installing itself, because the build is unsigned.
+
+Release steps:
+
+1. From `main`, tag the package version and push the tag, for example
+   `git tag v0.1.0 && git push origin v0.1.0`.
+2. Watch the workflow with `gh run watch`.
+3. Check that the draft has the DMG, the ZIP, the Windows setup, `latest.yml` and `latest-mac.yml`.
+4. Publish the draft (not as a pre-release).
+5. Restart the server container, or wait up to 1 hour. The log says `release: mirrored <version>`.
+
+The server mirrors releases only when `RELEASE_REPO` is set (`owner/name`). To withdraw the only
+release, remove `data/releases` and restart. Unpublish it on GitHub too, or the server fetches it
+again.
 
 The data folder stays `cloud-backup-client`, so an update keeps the settings, the device token and
 the local index.
@@ -185,6 +201,8 @@ backend/internal/auth/       sign-in, sessions and revocation
 backend/internal/store/      SQLite metadata, versions, scans and the bin
 backend/internal/blobstore/  blob files
 backend/internal/importer/   phone camera-roll import
+backend/internal/releases/   mirror of the newest published release
+backend/internal/reponame/   repository name check
 backend/internal/httpjson/   JSON responses
 backend/internal/config/     environment reading and checks
 backend/internal/fsutil/     file and directory sync

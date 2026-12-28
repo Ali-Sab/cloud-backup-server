@@ -53,3 +53,11 @@ describe('checkTag', () => {
     expect(bad.stderr).toContain(VERSION);
   });
 });
+
+// The Pi mirror builds these names from the version, and a space in a name
+// would differ between the GitHub asset and latest*.yml.
+test('the installers have fixed names without spaces', () => {
+  const { build } = require('../package.json');
+  expect(build.mac.artifactName).toBe('CloudBackup-${version}-mac.${ext}');
+  expect(build.nsis.artifactName).toBe('CloudBackup-${version}-win-setup.${ext}');
+});

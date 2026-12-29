@@ -249,7 +249,8 @@ function createUpdater({
     // Checked again: the answer to the question can come much later.
     if (current.phase !== 'downloaded' || !current.canInstall || !sameFeed()) return;
     try {
-      autoUpdater.quitAndInstall(false, true);
+      // Silent: an update must not open the setup wizard again. Then start the app.
+      autoUpdater.quitAndInstall(true, true);
     } catch (err) {
       fail(err);
     }

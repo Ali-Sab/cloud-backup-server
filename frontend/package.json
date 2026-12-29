@@ -1,7 +1,7 @@
 {
   "name": "cloud-backup-client",
   "productName": "Cloud Backup",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Cloud Backup desktop client built with Electron",
   "author": "Alison Sabuwala <alison.sabuwala1024@gmail.com>",
   "main": "src/main.js",

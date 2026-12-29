@@ -147,7 +147,7 @@ do not play on some computers. For a file on this PC, **Open on this PC** opens 
   `~/Library/LaunchAgents/com.cloud-backup.desktop.plist`; delete that file to remove the entry by
   hand. macOS can tell you that a background item was added.
 - **Install:** get the installer from the web page (header link **Get the app**), or from the Releases
-  page. On macOS, open the DMG and drag the app to Applications. On Windows, run the NSIS setup. The
+  page. On macOS, open the DMG and drag the app to Applications. On Windows, run the NSIS setup. Later updates install without the setup window. The
   macOS build is unsigned, so the first open needs Control-click → Open. If macOS says the app is
   damaged, run `xattr -cr "/Applications/Cloud Backup.app"`.
 - **Updates:** the app gets updates from your server. While you are signed in, it checks at start and

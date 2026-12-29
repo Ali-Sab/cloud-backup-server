@@ -216,7 +216,7 @@ describe('createUpdater', () => {
     });
   });
 
-  test('U7: the Windows flow ends in quitAndInstall(false, true)', async () => {
+  test('U7: the Windows flow ends in quitAndInstall(true, true)', async () => {
     const { autoUpdater, updater } = setup({ platform: 'win32' });
     updater.start();
 
@@ -232,7 +232,7 @@ describe('createUpdater', () => {
     expect(updater.state()).toMatchObject({ phase: 'downloaded', percent: 100, version: '2.0.0' });
 
     updater.install();
-    expect(autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(autoUpdater.quitAndInstall.mock.calls).toEqual([[true, true]]);
   });
 
   test('U8: on darwin an unsigned build cannot download or install', async () => {
@@ -264,7 +264,7 @@ describe('createUpdater', () => {
 
     autoUpdater.emit('update-downloaded', { version: '2.0.0' });
     updater.install();
-    expect(autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(autoUpdater.quitAndInstall.mock.calls).toEqual([[true, true]]);
   });
 
   test.each([
@@ -557,7 +557,7 @@ describe('createUpdater: updateNow', () => {
     expect(t.updater.state()).toMatchObject({ phase: 'downloading', version: '2.0.1' });
     expect(quits(t)).toBe(0);
     t.autoUpdater.emit('update-downloaded', { version: '2.0.1' });
-    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[true, true]]);
     t.autoUpdater.emit('update-downloaded', { version: '2.0.1' });
     expect(quits(t)).toBe(1);
   });
@@ -768,7 +768,7 @@ describe('createUpdater: confirmInstall', () => {
     t.updater.download();
     t.autoUpdater.emit('update-downloaded', { version: '2.0.0' });
     t.updater.install();
-    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[true, true]]);
     expect(confirmInstall).toHaveBeenCalledTimes(1);
   });
 
@@ -779,7 +779,7 @@ describe('createUpdater: confirmInstall', () => {
     expect(t.confirmInstall).toHaveBeenCalledTimes(1);
     expect(quits(t)).toBe(0);
     await answer(t, true);
-    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[false, true]]);
+    expect(t.autoUpdater.quitAndInstall.mock.calls).toEqual([[true, true]]);
   });
 
   test('nothing is asked without a downloaded update', () => {

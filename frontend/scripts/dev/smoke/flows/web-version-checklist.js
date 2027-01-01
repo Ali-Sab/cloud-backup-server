@@ -129,6 +129,74 @@ async function setViewport(t, width, height, dpr, mobile) {
   await frames(t);
 }
 
+/** Scroll the window so the last version row is on screen, below the pinned toolbar. */
+async function scrollToLastVersion(t) {
+  await t.eval(`(() => {
+    const rows = document.querySelectorAll('#view .vrow');
+    rows[rows.length - 1].scrollIntoView({ block: 'end', behavior: 'instant' });
+    return true;
+  })()`);
+  await t.wait(`(() => {
+    const rows = document.querySelectorAll('#view .vrow');
+    const r = rows[rows.length - 1].getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight + 1 && window.scrollY > 0;
+  })()`);
+}
+
+/** The selected toolbar stays pinned in the viewport while old rows are on screen. */
+async function stickyToolbar(t, what, expectedTop) {
+  const state = await t.eval(`(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
+    const bar = document.querySelector('#view .vselbar');
+    const btn = bar && bar.querySelector('.vselgo');
+    const count = bar && bar.querySelector('.vselcount');
+    const topbar = document.getElementById('topbar');
+    const rows = document.querySelectorAll('#view .vrow');
+    if (!bar || !btn || !count || rows.length === 0) return null;
+    const style = getComputedStyle(bar);
+    return {
+      position: style.position,
+      top: style.top,
+      innerHeight: window.innerHeight,
+      scrollY: window.scrollY,
+      count: count.textContent,
+      buttonDisabled: btn.disabled,
+      bar: box(bar),
+      button: box(btn),
+      topbar: topbar ? box(topbar) : null,
+      last: box(rows[rows.length - 1]),
+    };
+  })()`);
+  if (!state) t.fail('on ' + what + ', the Versions toolbar, bulk button or last row is missing');
+  if (state.position !== 'sticky') {
+    t.fail('on ' + what + ', the Versions toolbar is not sticky: ' + js(state));
+  }
+  if (expectedTop !== undefined) {
+    if (Math.abs(state.bar.top - expectedTop) > 1) {
+      t.fail('on ' + what + ', the pinned toolbar top is ' + js(state.bar.top) + ', expected ' + expectedTop + ' (+/-1): ' + js(state));
+    }
+  }
+  if (state.scrollY <= 0 || state.last.top < 0 || state.last.bottom > state.innerHeight + 1) {
+    t.fail('on ' + what + ', the last version row did not scroll into view: ' + js(state));
+  }
+  if (state.count === '0 selected' || state.buttonDisabled) {
+    t.fail('on ' + what + ', the toolbar has no enabled bulk action: ' + js(state));
+  }
+  const visible = (b) => b.top >= 0 && b.bottom <= state.innerHeight && b.width > 0 && b.height > 0;
+  if (!visible(state.bar) || !visible(state.button)) {
+    t.fail('on ' + what + ', the Versions toolbar or bulk button left the viewport: ' + js(state));
+  }
+  if (expectedTop !== undefined && !state.topbar) {
+    t.fail('on ' + what + ', the topbar is missing: ' + js(state));
+  }
+  if (state.topbar && state.bar.top < state.topbar.bottom - 0.5) {
+    t.fail('on ' + what + ', the Versions toolbar covers the topbar: ' + js(state));
+  }
+  if (state.bar.bottom > state.last.top) {
+    t.fail('on ' + what + ', the Versions toolbar overlaps the last version row: ' + js(state));
+  }
+}
+
 module.exports = {
   name: 'web-version-checklist',
   web: true,
@@ -210,6 +278,13 @@ module.exports = {
     await layout(t, 'phone 390');
     await t.shot('web-version-checklist-phone-selection');
 
+    // F1: on a phone, the selected toolbar stays pinned above the old rows.
+    await scrollToLastVersion(t);
+    await stickyToolbar(t, 'phone 390 scrolled to the last version');
+    await t.shot('web-version-checklist-phone-sticky');
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); true");
+    await t.wait('window.scrollY === 0');
+
     await openBulkDialog(t);
     await dialogIs(t, 'two versions', {
       title: 'Move 2 versions to the bin?',
@@ -229,6 +304,31 @@ module.exports = {
     await setViewport(t, 1280, 900, 1, false);
     await layout(t, 'desktop 1280');
     await t.shot('web-version-checklist-desktop');
+
+    // F1 desktop: with v3 and v2 selected, the pinned toolbar stays below the
+    // topbar while the oldest rows are on screen. The viewport is short enough
+    // that scrolling to the last row reaches the toolbar's sticky offset.
+    await setViewport(t, 1280, 360, 1, false);
+    await toolbarIs(t, 'desktop many.txt with v3 and v2', {
+      allLabel: 'Select all except current',
+      allChecked: false,
+      allIndeterminate: true,
+      allDisabled: false,
+      count: '2 selected',
+      countLive: 'polite',
+      button: BULK,
+      buttonDisabled: false,
+      rowLabels: [
+        'Select version 5 (current)', 'Select version 4', 'Select version 3',
+        'Select version 2', 'Select version 1',
+      ],
+      rowChecked: [false, false, true, true, false],
+    });
+    await scrollToLastVersion(t);
+    await stickyToolbar(t, 'desktop 1280 scrolled to the last version', 100);
+    await t.shot('web-version-checklist-desktop-sticky');
+    await t.eval("window.scrollTo({ top: 0, behavior: 'instant' }); true");
+    await t.wait('window.scrollY === 0');
     await setViewport(t, 390, 844, 2, true);
 
     // Select all except current from the partial selection.

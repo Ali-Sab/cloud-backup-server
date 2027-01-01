@@ -340,6 +340,12 @@ Destructive actions ask for a typed confirmation: the folder name, `DELETE ALL` 
 delete dialogs warn when a file was on a computer at the last backup. Delete forever of a folder, or
 of all data, names the items listed separately in the bin that are deleted with it.
 
+In the Versions panel of a file page, each row has a checkbox. **Select all except current** selects
+the older versions, and **Move selected to bin…** confirms once and deletes the selected versions one
+at a time, oldest first. The confirmation warns when the current version or every version is selected.
+A failure after some moved reloads the page and names how many moved. The single-version Delete stays.
+The Bin tab lists items with Restore, Delete forever… and Empty bin… (typed `EMPTY BIN`).
+
 The page shows JPG, PNG and HEIC photos, and MOV and MP4 videos. JPG and PNG use an `<img>` element.
 Videos use a `<video>` element with controls. The server sets the type from the file signature, not
 from the file name, and returns 415 for any other content, including SVG and HTML. The response stays

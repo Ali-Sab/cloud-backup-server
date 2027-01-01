@@ -242,7 +242,7 @@ func TestAppJSFolderActionsOnlyAtTheTop(t *testing.T) {
 // the version request.
 func TestAppJSDeleteVersionWarnsAndRequestsVersionDelete(t *testing.T) {
 	src := readStatic(t, "static/app.js")
-	block := appSection(t, src, "function deleteVersion(", "function viewSearch(")
+	block := appSection(t, src, "function deleteVersion(", "function bulkDeleteVersions(")
 
 	require.Contains(t, block, "'This is the only remaining version. The whole file goes to the bin.'")
 	// The current version gets the warning that fits the devices of all the versions.
@@ -252,6 +252,80 @@ func TestAppJSDeleteVersionWarnsAndRequestsVersionDelete(t *testing.T) {
 	requireInOrder(t, block, "token !== routeToken", "api('DELETE', '/folders/' + id + '/versions/' + v.id)")
 	// Untyped confirmation: a fixed phrase here would need typed input.
 	require.NotContains(t, block, "{confirm:")
+}
+
+// TestAppJSVersionChecklistMarkupAndState pins the checkbox column and select-all toolbar
+// of the Versions panel: only multi-version files get it, select-all leaves the current
+// row alone, and the bulk button follows the selection.
+func TestAppJSVersionChecklistMarkupAndState(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "var versionsPanel = el('section', 'panel fversions')", "var frail = el('aside'")
+
+	require.Contains(t, block, "var pickable = versions.length > 1;")
+	require.Contains(t, block, "if (pickable) {")
+	require.Contains(t, block, "'vselbar'")
+	require.Contains(t, block, "'Select all except current'")
+	require.Contains(t, block, "'Move selected to bin\\u2026'")
+	require.Contains(t, block, "'vselcount'")
+	require.Contains(t, block, "setAttribute('aria-live', 'polite')")
+	require.Contains(t, block, "'Select version ' + v.version")
+	require.Contains(t, block, "' (current)'")
+	require.GreaterOrEqual(t, strings.Count(block, "vid === current.id"), 2,
+		"select-all must leave the current row out")
+	require.Contains(t, block, "allBox.indeterminate = oldPicked > 0 && oldPicked < oldCount;")
+	require.Contains(t, block, "bulkButton.disabled = selected.size === 0;")
+	require.Contains(t, block, "deleteVersion(token, id, file, versions, v, back, deleteVersionButton)")
+	require.Contains(t, block, "aria-label', 'Delete version")
+}
+
+// TestAppJSBulkVersionDeleteDialogAndRequests pins the bulk confirmation, the sequential
+// oldest-first deletes, the whole-file outcome and the partial-failure banner.
+func TestAppJSBulkVersionDeleteDialogAndRequests(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "function bulkDeleteVersions(", "function viewSearch(")
+
+	require.NotContains(t, block, "This is the only remaining version")
+	require.Contains(t, block, "'All ' + versions.length + ' versions are selected. The whole file goes to the bin.'")
+	require.Contains(t, block, "trigger.lastChild.nodeValue = 'Moving selected\\u2026';")
+	require.Contains(t, block, "trigger.lastChild.nodeValue = 'Move selected to bin\\u2026';")
+	require.Regexp(t, `file\.missing_since === null[\s\S]*warns\.push\(computerWarning\(versions\)\)`, block)
+	require.Contains(t, block, "currentPicked")
+	require.Contains(t, block, "title: title")
+	require.Contains(t, block, "ok: 'Move to bin'")
+	require.Contains(t, block, "api('DELETE', '/folders/' + id + '/versions/' + versionID)")
+	requireInOrder(t, block, "token !== routeToken", "api('DELETE', '/folders/' + id + '/versions/' + versionID)")
+	require.NotContains(t, block, "Promise.all")
+	require.Contains(t, block, "next();")
+	require.Contains(t, block, "resp && resp.kind === 'file'")
+	require.Contains(t, block, "toast('Moved ' + name + ' to the bin.')")
+	require.Contains(t, block, "navigate(back)")
+	require.Contains(t, block, "reloadCurrent();")
+	require.Contains(t, block, "showBanner(bulkPartialMessage(err, done, count))")
+	requireInOrder(t, block, "route();", "showBanner(")
+	require.Contains(t, block, "if (done === 0) {")
+	require.Contains(t, block, "if (err && err.signedOut) {")
+	require.NotContains(t, block, "{confirm:")
+}
+
+// TestAppJSBulkPartialFailureMessage pins both branches of the partial-failure banner.
+func TestAppJSBulkPartialFailureMessage(t *testing.T) {
+	src := readStatic(t, "static/app.js")
+	block := appSection(t, src, "function bulkPartialMessage(", "\n  }\n")
+
+	require.Contains(t, block, "var moved = 'Moved ' + done + ' of ' + total + ' versions to the bin. ';")
+	require.Regexp(t, `if \(status === 0\) \{\s*return moved \+ 'Then the connection was lost\.';\s*\}\s*return moved \+ 'Then the server answered HTTP ' \+ status \+ '\.';`, block)
+}
+
+// TestAppJSVersionChecklistCSS pins the toolbar, checkbox and mobile touch-target rules.
+func TestAppJSVersionChecklistCSS(t *testing.T) {
+	css := readStatic(t, "static/style.css")
+
+	require.Regexp(t, `\.vselbar\s*\{[^}]*display:\s*flex`, css)
+	require.Regexp(t, `\.vselbar\s*\{[^}]*flex-wrap:\s*wrap`, css)
+	require.Regexp(t, `\.vselbar \.vselgo\s*\{[^}]*margin-left:\s*auto`, css)
+	require.Regexp(t, `\.vpick\s*\{[^}]*min-width:\s*30px`, css)
+	require.Regexp(t, `\.vmeta\s*\{[^}]*flex:\s*1 1 170px`, css)
+	require.Regexp(t, `@media \(max-width: 879px\) \{[^@]*\.vselbar \.vselgo \{[^}]*width:\s*100%[^@]*\.vpick \{[^}]*min-width:\s*44px`, css)
 }
 
 // TestAppJSDeleteFileWarnsAndRequestsFileDelete pins the still-on-a-computer warning to
@@ -334,8 +408,14 @@ func TestAppJSDestructiveFlowsGuardAgainstStaleRoute(t *testing.T) {
 		{
 			"version delete",
 			"function deleteVersion(",
-			"function viewSearch(",
+			"function bulkDeleteVersions(",
 			"api('DELETE', '/folders/' + id + '/versions/' + v.id)",
+		},
+		{
+			"bulk version delete",
+			"function bulkDeleteVersions(",
+			"function viewSearch(",
+			"api('DELETE', '/folders/' + id + '/versions/' + versionID)",
 		},
 		{
 			"device revoke",

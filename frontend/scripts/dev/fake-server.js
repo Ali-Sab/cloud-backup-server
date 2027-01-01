@@ -92,6 +92,10 @@ function scenarioInfo(req, url) {
   if (/^folders\/(\d+)\/files$/.test(p) && req.method === 'GET') {
     return { route: 'list-files', path: '', version_id: null };
   }
+  const version = /^folders\/(\d+)\/versions\/(\d+)$/.exec(p);
+  if (version && req.method === 'DELETE') {
+    return { route: 'delete-version', path: '', version_id: version[2] };
+  }
   return null;
 }
 
@@ -927,8 +931,9 @@ function createFakeServer({ accountId, subject, token, deviceName = DEVICE_NAME,
         if (idx === -1) continue;
         const removed = versions.splice(idx, 1)[0];
         content.delete(removed.id);
-        if (versions.length === 0) tree.files.delete(filePath);
-        return json(res, 200, { trash_id: nextTrashId++, kind: 'version' });
+        const last = versions.length === 0;
+        if (last) tree.files.delete(filePath);
+        return json(res, 200, { trash_id: nextTrashId++, kind: last ? 'file' : 'version' });
       }
       return json(res, 404, { error: 'not found' });
     }

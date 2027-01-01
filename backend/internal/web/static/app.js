@@ -3516,12 +3516,97 @@
     verH2.appendChild(document.createTextNode('Versions '));
     verH2.appendChild(el('span', 'count', String(versions.length)));
     versionsPanel.appendChild(verH2);
+    var pickable = versions.length > 1;
+    var selected = new Set();
+    var rowBoxes = new Map();
+    var allBox = null;
+    var countSpan = null;
+    var bulkButton = null;
+    function syncPicks() {
+      var oldCount = 0;
+      var oldPicked = 0;
+      rowBoxes.forEach(function (box, vid) {
+        if (vid === current.id) {
+          return;
+        }
+        oldCount += 1;
+        if (selected.has(vid)) {
+          oldPicked += 1;
+        }
+      });
+      if (allBox === null) {
+        return;
+      }
+      allBox.disabled = oldCount === 0;
+      allBox.checked = oldCount > 0 && oldPicked === oldCount;
+      allBox.indeterminate = oldPicked > 0 && oldPicked < oldCount;
+      countSpan.textContent = selected.size + ' selected';
+      bulkButton.disabled = selected.size === 0;
+    }
+    if (pickable) {
+      var selbar = el('div', 'vselbar');
+      var selall = el('label', 'vselall');
+      allBox = el('input');
+      allBox.type = 'checkbox';
+      selall.appendChild(allBox);
+      selall.appendChild(el('span', '', 'Select all except current'));
+      selbar.appendChild(selall);
+      countSpan = el('span', 'vselcount', '0 selected');
+      countSpan.setAttribute('aria-live', 'polite');
+      selbar.appendChild(countSpan);
+      bulkButton = el('button', 'btn danger-ghost sm vselgo');
+      bulkButton.type = 'button';
+      bulkButton.disabled = true;
+      bulkButton.appendChild(icon('trash', 15));
+      bulkButton.appendChild(document.createTextNode('Move selected to bin\u2026'));
+      selbar.appendChild(bulkButton);
+      allBox.addEventListener('change', function () {
+        rowBoxes.forEach(function (box, vid) {
+          if (vid === current.id) {
+            return;
+          }
+          box.checked = allBox.checked;
+          if (allBox.checked) {
+            selected.add(vid);
+          } else {
+            selected.delete(vid);
+          }
+        });
+        syncPicks();
+      });
+      bulkButton.addEventListener('click', function () {
+        var picked = versions.filter(function (v) {
+          return selected.has(v.id);
+        }).sort(function (a, b) {
+          return a.version - b.version;
+        });
+        bulkDeleteVersions(token, id, file, versions, picked, back, bulkButton);
+      });
+      versionsPanel.appendChild(selbar);
+    }
     var vlist = el('div', 'vlist');
     versions.slice().sort(function (a, b) {
       return b.version - a.version;
     }).forEach(function (v) {
       var isCur = v.id === current.id;
       var row = el('div', 'vrow' + (isCur ? ' cur' : ''));
+      if (pickable) {
+        var pickLabel = el('label', 'vpick');
+        var pickBox = el('input');
+        pickBox.type = 'checkbox';
+        pickBox.setAttribute('aria-label', 'Select version ' + v.version + (isCur ? ' (current)' : ''));
+        pickBox.addEventListener('change', function () {
+          if (pickBox.checked) {
+            selected.add(v.id);
+          } else {
+            selected.delete(v.id);
+          }
+          syncPicks();
+        });
+        pickLabel.appendChild(pickBox);
+        row.appendChild(pickLabel);
+        rowBoxes.set(v.id, pickBox);
+      }
       row.appendChild(el('span', 'vtag', 'v' + v.version));
       var meta = el('span', 'vmeta');
       meta.appendChild(el('span', 'vdate', fmtDateTime(v.created_at)));
@@ -3558,6 +3643,7 @@
       vlist.appendChild(row);
     });
     versionsPanel.appendChild(vlist);
+    syncPicks();
 
     var frail = el('aside', 'frail');
     frail.setAttribute('aria-label', 'File details and actions');
@@ -3673,6 +3759,105 @@
         actionError(err);
       });
     });
+  }
+
+  function bulkDeleteVersions(token, id, file, versions, picked, back, trigger) {
+    var count = picked.length;
+    if (count === 0) {
+      return;
+    }
+    var name = baseName(file.path);
+    var left = versions.length - count;
+    var currentPicked = picked.some(function (v) {
+      return v.id === file.current.id;
+    });
+    var warns = [];
+    if (count === versions.length) {
+      warns.push('All ' + versions.length + ' versions are selected. The whole file goes to the bin.');
+    }
+    if (currentPicked && (file.missing_since === null || file.missing_since === undefined)) {
+      warns.push(computerWarning(versions));
+    }
+    var desc = el('span');
+    if (count === 1) {
+      desc.appendChild(el('strong', '', 'v' + picked[0].version));
+      desc.appendChild(document.createTextNode(' of ' + name));
+      desc.appendChild(document.createTextNode(' goes to the bin. The other ' + left + (left === 1 ? ' version stays' : ' versions stay') + ' in the backup.'));
+    } else {
+      desc.appendChild(el('strong', '', count + ' versions'));
+      desc.appendChild(document.createTextNode(' of ' + name + ' go to the bin.'));
+      if (left === 0) {
+        desc.appendChild(document.createTextNode(' The whole file goes to the bin.'));
+      } else {
+        desc.appendChild(document.createTextNode(' The other ' + left + (left === 1 ? ' version stays' : ' versions stay') + ' in the backup.'));
+      }
+    }
+    var title = count === 1 ? 'Move version ' + picked[0].version + ' to the bin?' : 'Move ' + count + ' versions to the bin?';
+    askDialog({
+      tone: 'danger', icon: 'trash', title: title,
+      desc: desc, warn: warns.join(' '),
+      ok: 'Move to bin', okTone: 'danger'
+    }).then(function (result) {
+      if (!result.ok || token !== routeToken) {
+        return;
+      }
+      trigger.disabled = true;
+      trigger.setAttribute('aria-busy', 'true');
+      trigger.lastChild.nodeValue = 'Moving selected\u2026';
+      var done = 0;
+      function next() {
+        if (token !== routeToken) {
+          return;
+        }
+        if (done === count) {
+          closeToast();
+          toast('Moved ' + count + (count === 1 ? ' version' : ' versions') + ' to the bin.');
+          reloadCurrent();
+          return;
+        }
+        var versionID = picked[done].id;
+        api('DELETE', '/folders/' + id + '/versions/' + versionID).then(function (resp) {
+          if (token !== routeToken) {
+            return;
+          }
+          done += 1;
+          if (resp && resp.kind === 'file') {
+            closeToast();
+            toast('Moved ' + name + ' to the bin.');
+            navigate(back);
+            return;
+          }
+          next();
+        }).catch(function (err) {
+          if (token !== routeToken) {
+            return;
+          }
+          if (err && err.signedOut) {
+            return;
+          }
+          if (done === 0) {
+            trigger.disabled = false;
+            trigger.removeAttribute('aria-busy');
+            trigger.lastChild.nodeValue = 'Move selected to bin\u2026';
+            actionError(err);
+            return;
+          }
+          route();
+          showBanner(bulkPartialMessage(err, done, count));
+        });
+      }
+      next();
+    });
+  }
+
+  // Names how many versions moved before the bulk delete stopped.
+  function bulkPartialMessage(err, done, total) {
+    var status = err && typeof err.status === 'number' ? err.status : 0;
+    var moved = 'Moved ' + done + ' of ' + total + ' versions to the bin. ';
+    if (status === 0) {
+      return moved + 'Then the connection was lost.';
+    }
+    return moved + 'Then the server answered HTTP ' + status + '.';
   }
 
   /* ---------- Search screen ---------- */

@@ -823,13 +823,24 @@ a.chip { text-decoration: none; }
   background: var(--panel-3); color: var(--text); white-space: nowrap;
 }
 .vrow.cur .vtag { background: var(--fill); color: var(--on-fill); }
-.vmeta { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12.5px; color: var(--muted); }
+.vmeta { flex: 1 1 170px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12.5px; color: var(--muted); }
 .vmeta .vdate { color: var(--text); font-weight: 550; font-size: 13px; }
 .vacts { display: flex; gap: 6px; margin-left: auto; }
 @media (max-width: 879px) {
   .vacts { margin-left: 0; width: 100%; }
   .vacts .btn { flex: 1 1 0; }
   .vrow.cur { margin: 0; }
+}
+.vselbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 2px 0 8px; }
+.vselall { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; font-size: 12.5px; color: var(--text); }
+.vselcount { font-size: 12px; color: var(--muted); }
+.vselbar .vselgo { margin-left: auto; }
+.vpick { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 30px; margin-left: -6px; cursor: pointer; }
+.vpick input, .vselall input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent-text); cursor: pointer; }
+@media (max-width: 879px) {
+  .vselall { min-height: 44px; }
+  .vselbar .vselgo { margin-left: 0; width: 100%; }
+  .vpick { min-width: 44px; min-height: 44px; margin-left: -10px; }
 }
 
 /* ---------- 15. Bin -------------------------------------------------------- */

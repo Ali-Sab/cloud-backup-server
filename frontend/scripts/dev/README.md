@@ -150,6 +150,11 @@ one missing file; in the desktop harness it seeds `consts.DELETE_WARNING_FILES`
 into **Documents** (`warn-phone.txt`, `warn-mixed.txt`, `warn-computer.txt`,
 two versions each).
 
+`HARNESS_VERSIONS_CHECKLIST=1` (used by `web-version-checklist` in the web
+harness) adds the folder `Versions` with `many.txt` (5 versions), `single.txt`
+(1), `allsel.txt` (2), `partial.txt` (3) and `missing.txt` (2, marked missing
+from the computer).
+
 State lives in `scripts/dev/.smoke/`: the suite writes `results.json` there,
 and each flow gets its own `scripts/dev/.smoke/<flow>/` for `shots/` and the
 harness root, which is git-ignored. A failing flow leaves a screenshot at
@@ -222,6 +227,7 @@ DR-16 ring — verified on this harness 2026-12-09.
 | `media-preview` | writes recorded H.264 clips and JPGs, one video over 60 MiB, into Documents: previews a video, a JPG and a HEIC Live Photo, a JPG with no clip and a broken video; then moves the video and one clip to cloud only and previews them again | the video plays from a `cbmedia:` address with no temporary copy, the motion plays muted only after a press, a broken video says so, a cloud file plays from one temporary copy with the server's bytes, and close removes it |
 | `web-folder-actions` | `web: true`, phone viewport: opens a day folder of Camera, then the top, opens and cancels the delete, opens the empty folder, deletes Camera with the typed name, opens Rename and Delete on Papers, types the names of two folders with quotes and deletes one, then Delete all my data and Revoke | only the top of a backup folder (also an empty one) has Rename and Delete from server, the delete names the folder and its file count, each dialog has its title, text and input label, OK stays disabled until the exact name (also after a reopen; curly and straight quotes match each other), the server drops only the confirmed folders, the empty state and the Manage panel do not touch (phone and 1280, where the buttons stay in the rail), Rename opens ready, and a dialog with no input is not left disabled |
 | `web-delete-warning` | `web: true`, phone viewport: opens and cancels the file and version delete dialogs of the `Warnings` files and reads their titles and warning boxes | a file that only phone import added gets the conditional warning, a file that a computer sent a version of gets the computer warning, a missing file (`gone.txt`, its file delete and its version 1) and an older version get none, and Cancel leaves the files on the server |
+| `web-version-checklist` | `web: true`, phone viewport, `HARNESS_VERSIONS_CHECKLIST=1`: checks the Versions panel of `single.txt`, selects rows and uses select-all on `many.txt`, reads each bulk dialog and cancels it, checks the missing file dialog, fails the second delete of `partial.txt` with a 500, moves two versions of `many.txt`, then selects every version of `allsel.txt` and confirms, checking the phone (390), narrow (320) and desktop (1280) layouts | a one-version file has no checklist and keeps its single Delete, the select-all label and count are right, select-all skips the current row, the box is checked/indeterminate as the rows change, the dialog names the count, file, what stays and the computer/all-selected warnings, Cancel leaves the server untouched, a partial failure reloads and names how many moved before the HTTP 500, a normal move leaves the expected versions, and the whole-file move goes back to the folder with the toast while another file stays live |
 | `delete-warning` | `HARNESS_DELETE_WARNINGS=1`: opens Documents, writes the matching local copies, opens and cancels the file and version delete dialogs of `warn-phone.txt`, `warn-mixed.txt`, `warn-computer.txt` | a file whose versions all came from `phone import` gets the conditional warning, a mixed file and a computer file keep the computer warning, an older version gets none, and Cancel leaves all six versions on the server |
 | `web-day-browse` | `web: true`, phone viewport, `HARNESS_DAY_EXTRAS=1`: reads the month headings of Camera and jumps to months with the month chips, focuses and clicks a day row, opens days, steps across days with the buttons and with touch events, deletes two files from a day, opens files from Search and from unknown day addresses, signs out | days have readable names under month headings that follow the sort, the jump scrolls to its month, puts the focus on the heading and marks its chip, a row is tappable and has its focus ring across its width, a day shows its photos, videos and clips with no photo (not `Live`, `Video` or clips of a photo), Previous and Next cross days with a count for each day, only a flat one-finger swipe of 60 px or more, under 800 ms, away from the screen edges and the video controls steps, a delete returns to the day, and the folder top returns to the day once and not after a sign-out; the folder top path is `Folders` and the folder name, and a day page path adds the day; in day browsing the step row has the day over the count, and the line under the heading has the day with or without a step row; a kept file list that lacks the file is read once more; a step onto a file that is gone gives Back and a new list; and a failed video takes a swipe anywhere in its box |
 | `server-folders` | `HARNESS_PHONE_FOLDERS=1`: opens Projects, expands one day and its `Live`, redraws, opens a day, searches for the other day, opens it from the result and deletes its photo | a server-only parent is a `Cloud only` folder row, each level of the open tree is 20 px further in with its 16x16 arrow in the body text colour visible and the actions on one right edge, two folders with one name expand one by one, a search keeps the folder and offers no backup, a name click clears the search, and the delete confirm has only the base sentence and the server answers 404; then both days open, sorted by Size and Modified in both directions | and the top-level day rows read in the order worked out from the files: a folder sorts by the sum of the sizes and the newest date inside it |
@@ -282,7 +288,8 @@ Neither opens under xvfb. The harness appends each link URL to
 A flow can make the fake server fail on purpose with `<HARNESS_ROOT>/scenario.json`
 (written by `t.writeScenario(rules)`, removed by `t.clearScenario()`). The fake
 re-reads the file on every request and keeps the use count in memory, so one
-rule fires `count` times (default 1) and no new HTTP route is added.
+rule fires `count` times (default 1) and no new HTTP route is added. The web
+harness (`web-run.js`) gives the fake server the same `<HARNESS_ROOT>/scenario.json`.
 
 ```json
 {
@@ -296,10 +303,12 @@ rule fires `count` times (default 1) and no new HTTP route is added.
 }
 ```
 
-`match` may name `route`, `path` and, for `get-file-content`, `version_id`; every
-field that is present must match. Routes are `put-file-content`,
-`get-file-content`, `get-file`, `delete-account-data`, `get-folders` and
-`list-files` (the paginated file list of one folder, which the card scan reads).
+`match` may name `route`, `path` and, for `get-file-content` and
+`delete-version`, `version_id`; every field that is present must match. Routes
+are `put-file-content`, `get-file-content`, `get-file`, `delete-account-data`,
+`get-folders`, `list-files` (the paginated file list of one folder, which the
+card scan reads) and `delete-version` (a version delete, with the version id in
+`version_id`).
 
 | `action.type` | Fields | Effect |
 |---|---|---|
@@ -337,6 +346,9 @@ assert fires, revert. All of these are recorded here.
 
 | Flow | Mutation | Expected failure |
 |---|---|---|
+| `web-version-checklist` | `backend/internal/web/static/app.js`: remove the `if (vid === current.id) { return; }` skip in the select-all handler | `timed out waiting for: (document.querySelector('#view .vselcount') || {}).textContent === "4 selected"` |
+| `web-version-checklist` | `backend/internal/web/static/app.js`: remove `showBanner(bulkPartialMessage(err, done, count));` from the `bulkDeleteVersions` catch | `timed out waiting for: (document.querySelector('#view .banner p') || {}).textContent === "Moved 1 of 2 versions to the bin. Then the server answered HTTP 500."` |
+| `web-version-checklist` | `frontend/scripts/dev/fake-server.js`: return `kind: 'version'` unconditionally on version delete | `timed out waiting for: location.hash === "#/f/12?dir="` |
 | `backup` | return the wrong sha for the empty file in the fake | `smoke-empty.bin sha is …` |
 | `preview` | make the engine return an empty preview buffer | `preview text is "", expected "12 bytes txt"` |
 | `preview` | force `version_not_found` from the engine | `preview showed an error: "…Could not find this version on the server."` |

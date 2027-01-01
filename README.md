@@ -172,7 +172,9 @@ page. A Live Photo with its motion backed up has a **Play motion** button above 
 to play the motion, with no sound. When a browser cannot show a HEIC Live Photo but can play its
 motion, the page shows the clip with **Play motion**. Some computer browsers cannot play iPhone video, so use Download
 for those files. Other files download as attachments only. Every server delete goes to the bin first. Delete forever and empty
-bin free space. Destructive actions ask for a typed confirmation.
+bin free space. On a file page, tick old versions (or **Select all except current**) and choose
+**Move selected to bin…** to clear several at once. The **Bin** tab lists what is in the bin, with
+**Restore**, **Delete forever…** and **Empty bin…**. Destructive actions ask for a typed confirmation.
 When the server mirrors a release, the Folders page has buttons to download the desktop app for
 Windows and Mac.
 

@@ -11,7 +11,7 @@ const { bootstrap } = require('./bootstrap');
 const { createFakeServer } = require('./fake-server');
 const { TOKEN, SUBJECT, ACCOUNT_ID } = require('./consts');
 
-bootstrap(app, path.join(__dirname, '.harness', 'web'));
+const { root } = bootstrap(app, path.join(__dirname, '.harness', 'web'));
 
 /** A flat colour image. */
 function bitmap(width, height, bgr) {
@@ -169,11 +169,26 @@ function seed(fake, mp4) {
     addVersion('gone.txt', 'one\n');
     fake.markFileMissing('gone.txt', warnings.id);
   }
+  // For web-version-checklist: many versions, a one-version file, a file where every version is selected,
+  // a failed second delete, and a missing file
+  if (process.env.HARNESS_VERSIONS_CHECKLIST === '1') {
+    const checklist = fake.addFolder('Versions');
+    const addVersions = (name, texts) => texts.forEach((t) => fake.addVersion(checklist.id, name, Buffer.from(t)));
+    addVersions('many.txt', ['m1\n', 'm2\n', 'm3\n', 'm4\n', 'm5\n']);
+    addVersions('single.txt', ['only\n']);
+    addVersions('allsel.txt', ['a1\n', 'a2\n']);
+    addVersions('partial.txt', ['p1\n', 'p2\n', 'p3\n']);
+    addVersions('missing.txt', ['x1\n', 'x2\n']);
+    fake.markFileMissing('missing.txt', checklist.id);
+  }
 }
 
 async function main() {
   await app.whenReady();
-  const fake = createFakeServer({ accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN });
+  const fake = createFakeServer({
+    accountId: ACCOUNT_ID, subject: SUBJECT, token: TOKEN,
+    scenarioFile: path.join(root, 'scenario.json'),
+  });
   const win = new BrowserWindow({ width: 1280, height: 900 });
   await win.loadURL('about:blank');
   seed(fake, await recordClip(win));
